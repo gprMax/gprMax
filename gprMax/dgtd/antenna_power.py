@@ -71,11 +71,22 @@ def _terminal(port, identifier, frequencies, resolution):
             values, frequencies, trace.attrs["SampleInterval"],
             time_offset=trace.attrs["TimeSampleOffset"],
         )
-        frill = "InnerConductorRadius" in port.attrs
-        v, i, incoming = applied_terminal_spectra(
-            v, voltage("Vgenerator") if frill else None, generator, z,
-            matched="Vinc" in port, frill=frill,
-        )
+        if network:
+            dv, di = port.attrs["GeneratorFeedthrough"]
+            delta = generator - voltage("Vgenerator")
+            v += dv * delta
+            i = -voltage("Inetwork") + di * delta
+            incoming = (v + z * i) / 2 if driven else np.zeros_like(v)
+        elif port.attrs.get("MeasuredCurrent", False):
+            i = voltage("Itotal")
+            incoming = generator if "Vinc" in port else generator / 2
+            v = 2 * incoming - z * i
+        else:
+            frill = "InnerConductorRadius" in port.attrs
+            v, i, incoming = applied_terminal_spectra(
+                v, voltage("Vgenerator") if frill else None, generator, z,
+                matched="Vinc" in port, frill=frill,
+            )
     else:
         i = engineering_dft(
             -current[:] if network else current[:], frequencies, dt,

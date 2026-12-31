@@ -387,20 +387,30 @@ standalone HDF5 file ``out``.
 For a subgrid, use ``out["dgtd/tls/tl1"]``. Inspect ``source_valid``
 and ``mesh_valid`` separately to see why a frequency was excluded.
 
-When you specify ``start`` and ``stop`` on a transmission line, magnetic
-frill or finite-resistance voltage source, the port also records
-``Vgenerator_applied`` in volts. Each entry is the mean drive applied
-over an integration interval. For a planar resistance this is a half-step.
+A short pulse can fall entirely between two output samples. For a gated
+drive or a solver that takes several steps per output interval, read
+``Vgenerator_applied`` to see what the solver applied. Transmission
+lines, magnetic frills, finite-resistance voltage sources and driven
+networks with a ``NetworkPort`` record this history in volts. Each
+entry gives the mean drive over one integration step. A planar
+resistance uses a half-step.
 The dataset's ``SampleInterval`` and ``TimeSampleOffset`` locate each
 entry at the interval midpoint. The transform includes only intervals
 completed by the final output sample.
 
 ``Vgenerator`` and ``Vinc`` retain their instantaneous output samples.
-A short pulse can fall entirely between these samples. The incident
-and total current spectra use the applied drive and the measured port
-response so the pulse still contributes. Check the port attribute
-``GeneratorSpectrumSampling="interval_mean"`` for this convention.
-The incident signal and mesh validity masks still apply.
+When ``GeneratorSpectrumSampling="interval_mean"``, the solver uses
+the applied drive and the measured terminal response to calculate the
+spectra. The convergence monitor and antenna power calculation use
+the same convention.
+
+For a 3D hard voltage source driven by an impulse or a user function,
+the prescribed part of the reaction current depends on the change in
+voltage since the preceding output sample. The initial clamp sets the
+reference voltage. A 1 pF gap discharging by 1 V in 1 ps contributes
+−1 A over that step, or −0.125 A averaged over an 8 ps output interval.
+A rise and fall within one interval can cancel. Use a shorter output
+interval to resolve both transitions.
 
 For lines, voltage sources and network port outputs, ``spectrum_limit=10``
 stops the reported spectrum at the mesh limit for ten polynomial intervals

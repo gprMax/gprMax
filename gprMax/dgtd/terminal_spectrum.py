@@ -19,10 +19,16 @@ def applied_terminal_spectra(voltage, instantaneous, applied, resistance, *, mat
     return voltage, (2 * incident - voltage) / resistance, incident
 
 
+def applied_fft(values, step, dt, count, frequencies):
+    """Interval means are centred half a fine tick after the first field sample."""
+    spectrum = step * np.fft.rfft(values, n=round(dt / step) * count)[:len(frequencies)]
+    return spectrum * np.exp(-1j * np.pi * frequencies * step)
+
+
 def terminal_spectrum(
     op, voltage, current, dt, reference, limit, *, samples=None, current_offset=0.0,
     network=False, driven=True, incident_voltage=None, applied_voltage=None,
-    applied_dt=None, matched=False, frill=False,
+    applied_dt=None, matched=False, frill=False, measured=False, network_drive=None,
 ):
     """Current enters the EM domain. Apply its actual sampling time before forming waves."""
     count = samples or len(voltage)
@@ -39,13 +45,24 @@ def terminal_spectrum(
     if applied_voltage is not None:
         # Keep exactly the output bins, including zero-padding for a stopped study.
         # The applied history ends at the last observed sample, with no extra step.
-        ticks = round(dt / applied_dt)
-        applied = applied_dt * np.fft.rfft(applied_voltage, n=ticks * count)[:len(f)]
-        applied *= np.exp(-1j * np.pi * f * applied_dt)
-        instantaneous = dt * np.fft.rfft(incident_voltage, n=count)[keep] if frill else None
-        v, i, inc = applied_terminal_spectra(
-            v, instantaneous, applied, reference, matched=matched, frill=frill
-        )
+        applied = applied_fft(applied_voltage, applied_dt, dt, count, f)
+    if network_drive is not None:
+        generator, (dv, di) = network_drive
+        generator_spectrum = dt * np.fft.rfft(generator, n=count)[keep]
+        if applied_voltage is not None:
+            delta = applied - generator_spectrum
+            v += dv * delta
+            i += di * delta
+            generator_spectrum = applied
+    if applied_voltage is not None and not network:
+        if measured:
+            inc = applied if matched else applied / 2
+            v = 2 * inc - reference * i
+        else:
+            instantaneous = dt * np.fft.rfft(incident_voltage, n=count)[keep] if frill else None
+            v, i, inc = applied_terminal_spectra(
+                v, instantaneous, applied, reference, matched=matched, frill=frill
+            )
         ref = v - inc
     elif incident_voltage is None:
         inc, ref = (v + reference * i) / 2, (v - reference * i) / 2
@@ -72,6 +89,8 @@ def terminal_spectrum(
         valid_zin=reliable & zok, valid_yin=reliable & yok, incident_relative_db=db,
         cells_per_minimum_wavelength=resolution[keep], tail_relative_db=tail_db,
     )
+    if network_drive is not None:
+        result["generator_spectrum"] = generator_spectrum
     metadata = dict(
         GapCorrection="none", TailRelativeLevelDB=tail_db, IncidentFloorDB=DEFAULT_INCIDENT_FLOOR_DB,
         MinimumWavelengthCells=minimum, SpectrumLimitMode="nyquist" if full else "minimum_wavelength_cells",

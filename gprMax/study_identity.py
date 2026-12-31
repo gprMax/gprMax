@@ -1,12 +1,15 @@
 """Identify the linear experiment behind a restartable multiport aggregate."""
 
 import json
+import marshal
 from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import fields, is_dataclass
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from types import FunctionType, ModuleType
+from uuid import uuid4
 
 import h5py
 import numpy as np
@@ -57,21 +60,48 @@ def declarations(cases, objects):
     return fingerprint(schedule, settings)
 
 
+def _callable_signature(func):
+    """Half-step samples alone miss gated, shifted and subcycled evaluations."""
+    if isinstance(func, FunctionType):
+        # Include captured pulse parameters and referenced module-level constants.
+        names = {}
+        for key in func.__code__.co_names:
+            if key in func.__globals__:
+                value = func.__globals__[key]
+                names[key] = value.__name__ if isinstance(value, ModuleType) else value
+        try:
+            return fingerprint(
+                sha256(marshal.dumps(func.__code__)).hexdigest(),
+                func.__defaults__, func.__kwdefaults__, names,
+                tuple(cell.cell_contents for cell in func.__closure__ or ()),
+            )
+        except (TypeError, ValueError, RecursionError):
+            pass
+    # Opaque callables may depend on state that cannot be compared across runs.
+    # Allow a fresh study but do not reuse its columns in another invocation.
+    return uuid4().hex
+
+
 def _waveforms(grid):
+    from scipy.interpolate import interp1d
+
     # User functions and imported samples must be compared by value, independently
     # of Python object identity or a path whose contents might have changed.
     waves = []
     for wave in grid.waveforms:
         samples = None
         if wave.type == "user":
-            if hasattr(wave.userfunc, "x") and hasattr(wave.userfunc, "y"):
-                samples = (wave.userfunc.x, wave.userfunc.y)
+            if isinstance(wave.userfunc, interp1d):
+                table = wave.userfunc
+                samples = (table.x, table.y, table._kind, table.fill_value,
+                           getattr(getattr(table, "_spline", None), "k", None))
             else:
                 samples = np.fromiter(
                     (wave.calculate_value(i * grid.dt / 2, grid.dt)
                      for i in range(2 * grid.iterations - 1)),
                     dtype=float,
                 )
+                samples = (_callable_signature(wave.userfunc), samples)
         waves.append((wave.ID, wave.type, wave.amp, wave.freq, samples))
     return waves
 
@@ -81,6 +111,7 @@ def _operator(op):
     return (
         op.mesh_hash if hasattr(op, "mesh_hash") else op.mesh.mesh_hash,
         spec.order, spec.time_integrator, spec.boundaries, spec.mode, spec.precision,
+        getattr(spec, "terminal_sheets", None), getattr(spec, "terminal_columns", ()),
         spec.receiver_trace, spec.virtual_lines, spec.origin, spec.bounds,
         op.bulk.groups, op.bulk.inverse_by_group, op.bulk.verlet_blocks,
         getattr(getattr(op, "hp", None), "orders", None),
@@ -102,6 +133,16 @@ def bind_dgtd(plan):
     )
 
 
+def yee_volumes(grid):
+    """Material coefficients alone cannot distinguish tag locations in uniform media."""
+    return [
+        (family, source.polarisation, source.volume)
+        for family in ("voltagesources", "transmissionlines", "networkterminals")
+        for source in getattr(grid, family, ())
+        if getattr(source, "volume", None) is not None
+    ]
+
+
 def bind_fdtd(study, model):
     """Include the discrete Yee update and the child operators of coupled models."""
     if study._identity is not None:
@@ -117,15 +158,10 @@ def bind_fdtd(study, model):
             _operator(op) if op is not None else None,
             getattr(geometry, "dt", None), getattr(geometry, "strides", None),
         )
-        # Moving a tag within a uniform material need not change any Yee
-        # coefficient. Include the actual projection and current support,
-        # retaining the original signature for grids without volume feeds.
-        volumes = [
-            (family, source.polarisation, source.volume)
-            for family in ("voltagesources", "transmissionlines", "networkterminals")
-            for source in getattr(grid, family, ())
-            if getattr(source, "volume", None) is not None
-        ]
+        for owner in getattr(grid, "dgtd_extra", ()):
+            child = owner.dgtd_geometry
+            signature += ((owner.dgtd_region.id, _operator(child.op), child.dt, child.strides),)
+        volumes = yee_volumes(grid)
         grids.append((*signature, volumes) if volumes else signature)
     study._identity = fingerprint("fdtd", study._declarations, grids)
 

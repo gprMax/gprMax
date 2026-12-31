@@ -512,16 +512,9 @@ def evaluate_port_power_spectrum(
                 grid.dt,
                 time_offset=output.hard_current_time_offset,
             )
-            gap_admittance = _hard_source_gap_admittance(
-                output,
-                frequency,
-                grid.dt,
-                complex_dtype,
-            )
-            terminal_current = np.asarray(
-                loop_current - gap_admittance * terminal_voltage,
-                dtype=complex_dtype,
-            )
+            # The edge loop already excludes the local parallel current.
+            # Volume feeds store the full constraint reaction instead.
+            terminal_current = loop_current
             incident_voltage = np.asarray(
                 0.5 * (terminal_voltage + output.reference_impedance * terminal_current),
                 dtype=complex_dtype,
@@ -1878,9 +1871,9 @@ class VoltageSourcePortMonitor:
             grid.dt,
             complex_dtype,
         )
-        terminal_current = np.asarray(
-            loop_spectrum - gap_admittance * total_spectrum, dtype=complex_dtype
-        )
+        # The surrounding H loop measures the current leaving the Yee edge.
+        # Add the local shunt only to recover the source-plane reaction.
+        terminal_current = loop_spectrum
         if self.volume:
             # Ampere's law gives Iloop = Idrive - C*dV/dt - G*V for
             # V = -dl*sum(w*E). Recover the reaction of the hard voltage
@@ -1902,7 +1895,9 @@ class VoltageSourcePortMonitor:
             )
             terminal_current = np.asarray(reaction[selection], dtype=complex_dtype)
 
-        source_current = terminal_current if self.volume else loop_spectrum
+        source_current = terminal_current if self.volume else np.asarray(
+            loop_spectrum + gap_admittance * total_spectrum, dtype=complex_dtype
+        )
         incident_source = np.asarray(
             0.5 * (total_spectrum + self.reference_impedance * source_current),
             dtype=complex_dtype,

@@ -28,7 +28,8 @@ def region_inputs(scene):
             continue
         local = (*host, *region.children)
         referenced = {
-            obj.kwargs["waveform_id"] for obj in local if "waveform_id" in getattr(obj, "kwargs", {})
+            obj.kwargs[key] for obj in local for key in ("waveform_id", "waveform")
+            if key in getattr(obj, "kwargs", {})
         }
         shared = tuple(w for w in waves if w.kwargs.get("id") in referenced and w not in region.children)
         if _frequency((*local, *shared), region.solver.convergence) is None:

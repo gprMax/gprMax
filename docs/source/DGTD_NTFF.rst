@@ -219,12 +219,16 @@ power. Only active feeds contribute external incident power. Inspect
 ``mesh_valid``, ``terminal_valid`` and ``source_valid`` before comparing
 ``gain_valid`` and ``realized_gain_valid``. The incident reference includes
 the peak of each driven terminal's stored spectrum, even for a single
-requested frequency. When a gated feed stores ``Vgenerator_applied``,
-the antenna and absorption calculations use that history and its fine
-sample times to include pulses between output samples. The solver evaluates each
-terminal's wavelength resolution at the requested frequencies, including
-between native FFT bins. A near-zero net accepted power can invalidate
-gain while realised gain remains defined.
+requested frequency. When a gated or subcycled feed stores
+``Vgenerator_applied``, the antenna and absorption calculations use
+the fine time steps in that history to include pulses between output samples.
+
+By default, the gain calculation checks each terminal's wavelength
+resolution at the requested frequencies, including those between FFT
+bins. Setting ``spectrum_limit="nyquist"`` on a terminal disables this
+check for gain. The terminal's own FFT still reports ``mesh_valid``.
+Check that mask before interpreting high-frequency results. A near-zero
+net accepted power can invalidate gain while realised gain remains defined.
 
 Checking the power balance
 --------------------------

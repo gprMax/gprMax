@@ -610,6 +610,15 @@ class AbsorptionReference:
             self._source_window = _window(self.window_name, samples.size, np.float64)
 
     def _build_source_samples(self):
+        for grid in self._model_grids():
+            if getattr(grid, "dgtd_regions", ()):
+                from gprMax.dgtd.radiation_sources import has_patch_drive
+
+                if has_patch_drive(grid, {w.ID: w for w in grid.waveforms}, waveform_id=self.waveform_id):
+                    raise ValueError(
+                        f"SAR waveform {self.waveform_id!r} must identify exactly one active "
+                        "Yee source and cannot also drive a DGTD subgrid"
+                    )
         bindings = self._yee_bindings()
         if not bindings:
             raise ValueError(

@@ -146,18 +146,7 @@ def _drive_end(ports, waves, times, tolerance, dipoles=(), *, ab_startup=None):
 def terminal_spectrum(port, frequencies, dt, start, stop):
     """Use the resident time traces and stream only a bounded block of inputs."""
     if getattr(port, "applied", None) is not None:
-        from gprMax.ntff.conventions import engineering_dft
-
-        # Count each generator interval with its completed endpoint. Adjacent
-        # checkpoints share that endpoint without transforming any interval twice.
-        first = max(start - 1, 0) * port.applied_ticks
-        end = max(stop - 1, 0) * port.applied_ticks
-        drive = np.zeros(len(frequencies), complex)
-        for j in range(first, end, 16384):
-            drive += engineering_dft(
-                port.applied[j:min(j + 16384, end)], frequencies, port.applied_dt,
-                time_offset=(j + 0.5) * port.applied_dt,
-            )
+        drive = port.applied.spectrum(frequencies, start, stop)
         voltage = port.projection.spectrum(frequencies, dt, start, stop)[:, 0]
         if port.frill is not None:
             voltage = 2 * drive - voltage

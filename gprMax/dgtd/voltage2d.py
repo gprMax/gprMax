@@ -5,9 +5,7 @@ from functools import partial
 import numpy as np
 from scipy import sparse
 
-from gprMax.ntff.interface import validate_identifier
-
-from .native_ports import _lift, _Lumped
+from .native_ports import _lift, _Lumped, voltage_port_number
 from .terminal import terminal_rows, validate_support
 
 
@@ -18,14 +16,11 @@ class VoltageTerminals:
         self.op, self.waveforms, self.dt, self.steps = op, waveforms, dt, steps
         self.gaps, self.bound, self.hard, self.resistive = [], [], [], []
         ids = set()
+        self.numbers = []
         for obj in objects:
             if type(obj).__name__ != "VoltageSource":
                 continue
-            name = obj.id if obj.id is not None else f"port{len(self.gaps) + 1}"
-            validate_identifier("voltage-source port ID", name)
-            if name in ids:
-                raise ValueError(f"Duplicate DG voltage-source port ID {name!r}")
-            ids.add(name)
+            self.numbers.append(voltage_port_number(obj, ids))
             self.gaps.append((obj, terminal_rows(op, obj)))
         validate_support(op, [(obj, obj.resistance == 0) for obj, _ in self.gaps])
 
@@ -40,7 +35,7 @@ class VoltageTerminals:
 
     def bind(self, backend, state, rhs, h):
         self.relaxation_step = h / 2
-        for number, (obj, rows) in enumerate(self.gaps, 1):
+        for number, (obj, rows) in zip(self.numbers, self.gaps, strict=True):
             # State also contains local histories or Yee boundary traces.
             for row in rows[2:4]:
                 row.resize((1, state.size))

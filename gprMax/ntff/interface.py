@@ -1015,7 +1015,10 @@ def validate_ntff_source_enclosure(model, grid) -> None:
             if any(active_drives(children, waveforms, include_planes=True)):
                 if getattr(monitor, "requests_port_metrics", False):
                     raise ValueError("Yee antenna gain cannot include an unmeasured DGTD drive")
-                if not external and not open_faces and not _boxes_overlap(lower, upper, lo, hi):
+                if not external and not _boxes_overlap(lower, upper, lo, hi) and not any(
+                    _box_enters_through_open_face(lo, hi, lower, upper, face)
+                    for face in open_faces
+                ):
                     raise ValueError(
                         f"NTFF monitor {monitor.name!r} must enclose driven DGTD subgrid {region.id!r}."
                     )

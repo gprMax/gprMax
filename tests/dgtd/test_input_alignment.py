@@ -1,6 +1,7 @@
 """Checks shared by native, standalone and embedded DGTD input declarations."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import h5py
 import numpy as np
@@ -22,9 +23,10 @@ from tests.dgtd.test_dgtd_native_ports import _box
 from tests.dgtd.test_standalone2d import _pair
 
 
+@pytest.mark.parametrize("modal", [False, True])
 @pytest.mark.parametrize("override", [None, 8e9])
 @pytest.mark.parametrize("planar", [False, True])
-def test_subgrid_resolves_referenced_waveform_in_sibling(planar, override):
+def test_subgrid_resolves_referenced_waveform_in_sibling(planar, override, modal):
     def corners(lo, hi):
         return (lo, lo, 0 if planar else lo), (hi, hi, np.inf if planar else hi)
 
@@ -38,7 +40,10 @@ def test_subgrid_resolves_referenced_waveform_in_sibling(planar, override):
     scene.add(a)
     scene.add(b)
     a.add(g.DGTDMesh(max_frequency=override))
-    a.add(g.HertzianDipole((0.05, 0.05, np.inf if planar else 0.05), "z", "high"))
+    if modal:
+        a.add(g.EigenmodeExcitation(port=1, mode=1, waveform="high"))
+    else:
+        a.add(g.HertzianDipole((0.05, 0.05, np.inf if planar else 0.05), "z", "high"))
     b.add(g.Waveform(wave_type="ricker", amp=1, freq=5e9, id="high"))
     bands = {r.id: r.make_spec(objects).mesh_sizing.max_frequency for r, objects in region_inputs(scene)}
     assert bands == {"a": override or 20e9, "b": 20e9}
@@ -202,3 +207,75 @@ def test_current_loop_averages_shared_projected_leg(tmp_path):
     fields[..., op.scalar] = [[1], [3]]
     probes.sample(fields, 0)
     assert probes.current_data[0, 0] == pytest.approx((2 - 1) * 0.4)
+
+
+def test_restart_tracks_additional_operator_and_sheet():
+    from gprMax.study_identity import bind_fdtd
+
+    spec = SimpleNamespace(order=2, time_integrator="verlet", boundaries={}, mode=None,
+                           precision="native", receiver_trace=None, virtual_lines=None,
+                           origin=None, bounds=None, terminal_sheets={"gap": ([1, 2, 3], [1, 4, 5])})
+    bulk = SimpleNamespace(groups=[], inverse_by_group=[], verlet_blocks=[])
+    op = SimpleNamespace(spec=spec, bulk=bulk, mesh_hash="second")
+    child = SimpleNamespace(dgtd_region=SimpleNamespace(id="second"),
+                            dgtd_geometry=SimpleNamespace(op=op, dt=0.1, strides=None))
+    grid = SimpleNamespace(dl=1., dt=1., iterations=4, ID=0, waveforms=[],
+                           updatecoeffsE=[], updatecoeffsH=[], symmetry_boundaries=[],
+                           pmls={"thickness": 0, "formulation": None}, dgtd_extra=[child])
+
+    def identity():
+        study = SimpleNamespace(_identity=None, _declarations="same")
+        bind_fdtd(study, SimpleNamespace(G=grid, subgrids=[]))
+        return study._identity
+
+    before = identity()
+    op.mesh_hash = "refined"
+    assert identity() != before
+    op.mesh_hash = "second"
+    assert identity() == before
+    spec.terminal_sheets["gap"] = ([2, 2, 3], [2, 4, 5])
+    assert identity() != before
+
+
+def test_restart_distinguishes_waveforms_between_half_steps():
+    from gprMax.study_identity import _waveforms, fingerprint
+
+    def identity(peak):
+        wave = Waveform()
+        wave.type = "user"
+        wave.userfunc = lambda t: peak * float(0.1 < t < 0.3)
+        return fingerprint(_waveforms(SimpleNamespace(dt=1., iterations=3, waveforms=[wave])))
+
+    assert identity(1.) == identity(1.)
+    assert identity(1.) != identity(2.)
+
+
+@pytest.mark.parametrize("kind", ["sar", "radiometry"])
+def test_sibling_drive_cannot_share_absorption_reference(kind):
+    from gprMax.dgtd.absorption import ElementAbsorption
+
+    source = g.HertzianDipole((0.05,) * 3, "z", "pulse")
+    local = SimpleNamespace(runtime_children=[source])
+    other = SimpleNamespace(runtime_children=[source])
+    host = SimpleNamespace(dgtd_region=local, dgtd_regions=(local, other))
+    monitor = SimpleNamespace(port_id=None, waveform_id="pulse", kind=kind)
+    with pytest.raises(ValueError, match="sibling DGTD"):
+        ElementAbsorption._bind_reference(monitor, [source], {}, [], 1., host, None)
+
+
+def test_open_ntff_rejects_driven_patch_beyond_opposite_face(monkeypatch):
+    from gprMax.ntff import interface
+
+    monitor = SimpleNamespace(surfaces={"s": object()}, closure=None,
+                              external_source_faces=("x0",), name="s")
+    monkeypatch.setattr(interface, "_completed_logical_bounds",
+                        lambda *_: (np.zeros(3), np.full(3, 10.)))
+    patch = SimpleNamespace(id="patch", runtime_children=[g.HertzianDipole((13, 4, 4), "z", "pulse")])
+    link = SimpleNamespace(lo=np.array([12, 3, 3]), hi=np.array([14, 5, 5]))
+    host = SimpleNamespace(ntff_monitors=[monitor], dgtd_region=patch, waveforms=[],
+                           dl=np.ones(3), dgtd_geometry=SimpleNamespace(link=link))
+    model = SimpleNamespace(G=host, subgrids=[])
+    with pytest.raises(ValueError, match="driven DGTD subgrid"):
+        interface.validate_ntff_source_enclosure(model, host)
+    monitor.external_source_faces = ("x1",)
+    interface.validate_ntff_source_enclosure(model, host)

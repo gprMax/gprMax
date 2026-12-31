@@ -209,8 +209,8 @@ def _clear_point_sources(scene, extent, counts, steps):
     for obj in scene.grid_objects:
         if isinstance(obj, multi.RxArray):
             points = (obj.lower_point, obj.upper_point)
-        elif hasattr(obj, "point"):
-            points = (obj.point,)
+        elif getattr(obj, "point", None) is not None:
+            points = (obj.point,) if getattr(obj, "p2", None) is None else (obj.point, obj.p2)
         else:
             continue
         for point in points:
@@ -256,7 +256,9 @@ def infer_spacing(scene) -> tuple[float, float, float]:
         _check_grid_size(extent, fixed)
         return fixed
 
-    objects = (*scene.grid_objects, *scene.output_objects)
+    # A DGTD child can supply the only drive, or the highest frequency on the host.
+    children = (obj for region in scene.dgtd_regions for obj in region.children)
+    objects = (*scene.grid_objects, *scene.output_objects, *children)
     policy = next((o for o in scene.domain_settings if isinstance(o, Convergence)), None)
     frequency = _frequency(objects, policy)
     if frequency is None or not isfinite(frequency) or frequency <= 0:

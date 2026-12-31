@@ -14,12 +14,27 @@ from gprMax.ntff.conventions import engineering_dft
 from gprMax.ntff.interface import validate_identifier
 from gprMax.ports import VoltageSourcePortResult
 
-from .drive_sampling import gated_value, stage_value
+from .drive_sampling import AppliedDrive, gated_value, stage_value
 from .modal_drives import group_drives, study_band
 from .modal_results import write_modal_results
 from .study import scaled_waveform
 from .terminal import terminal_correction, terminal_metadata, terminal_rows as _terminal_rows, validate_support
 from .terminal_spectrum import terminal_spectrum
+
+
+def voltage_port_number(obj, used):
+    """Assign the first unused automatic voltage port ID in declaration order."""
+    number = 1
+    if obj.id is None:
+        while f"port{number}" in used:
+            number += 1
+    else:
+        validate_identifier("voltage-source port ID", obj.id)
+    identifier = obj.id or f"port{number}"
+    if identifier in used:
+        raise ValueError(f"Duplicate DG voltage-source port ID {identifier!r}")
+    used.add(identifier)
+    return number
 
 
 def _row(indices, values, size):
@@ -252,10 +267,8 @@ class _Lumped:
         # A planar terminal has two resistive half-steps per Maxwell step.
         self.applied = None
         self.applied_dt = integration_dt / 2 if hasattr(op, "components") else integration_dt
-        if self.R and obj.start is not None:
-            self.applied_ticks = round(dt / self.applied_dt)
-            self.applied = np.zeros(self.applied_ticks * (iterations - 1))
-            self._drive_residual = 0.0
+        if self.R and (obj.start is not None or self.applied_dt < dt):
+            self.applied = AppliedDrive(obj, dt, self.applied_dt, iterations)
         self.pending_sample = None
         self.last_current_sample = -1
         self.drive_derivatives = np.zeros(iterations)
@@ -296,45 +309,43 @@ class _Lumped:
         if self.R == 0:
             self.pending_sample = (index, time)
 
-    def _record_drive(self, time, value, a=0.0, b=1.0):
-        """Combine applied RK stages with the same low-storage weights as the fields."""
-        index = round(time / self.applied_dt)
-        if not 0 <= index < len(self.applied):
-            return  # A coupled host can advance past the last recorded voltage.
-        if not a:
-            self.applied[index] = self._drive_residual = 0.0
-        self._drive_residual = a * self._drive_residual + value
-        self.applied[index] += b * self._drive_residual
-
     def stage_drive(self, t, interval=None, a=0.0, b=0.0):
         voltage = self.voltage(t, interval)
         if self.applied is not None and interval is not None and b:
-            self._record_drive(interval, voltage, a, b)
+            self.applied.record(interval, voltage, a, b)
         return (2 if self.tl else 1) * voltage / self.R
 
     def midpoint_voltage(self, time, step):
         start = time - step / 2
         value = self.voltage(time, start, step=step)
         if self.applied is not None:
-            self._record_drive(start, value)
+            self.applied.record(start, value)
         return value
 
     def interval_drive(self, t, dt):
         mean = gated_value(self.drive, self.start, self.stop, self.integration_dt, t, dt)
         if self.applied is not None:
-            self._record_drive(t, mean)
+            self.applied.record(t, mean)
         return (2 if self.tl else 1) * mean / self.R
 
     def voltage_rate(self, t):
         """Prescribed voltage slope for a hard RK constraint."""
         if not self.start <= t <= self.stop:
             return 0.0
+        if getattr(self.drive, "type", None) in ("impulse", "user"):
+            return self.constraint_rate(t, self.integration_dt)
         d = min(self.integration_dt * 0.001, (self.stop - self.start) / 4)
         if t - d < self.start:
             return (-3 * self.voltage(t) + 4 * self.voltage(t + d) - self.voltage(t + 2 * d)) / (2 * d)
         if t + d > self.stop:
             return (3 * self.voltage(t) - 4 * self.voltage(t - d) + self.voltage(t - 2 * d)) / (2 * d)
         return (self.voltage(t + d) - self.voltage(t - d)) / (2 * d)
+
+    def constraint_rate(self, t, step):
+        """Charge increment of a prescribed voltage, excluding the initial clamp."""
+        if t <= self.start:
+            return 0.0
+        return (self.voltage(t) - self.voltage(max(self.start, t - step))) / step
 
     def stage(self, t, *, constraint=None, interval=None, a=0.0, b=0.0):
         if self.R:
@@ -353,6 +364,10 @@ class _Lumped:
                 index, sample_time = self.pending_sample
                 if abs(sample_time - t) <= self.integration_dt * 1e-6:
                     self.free.save(index)
+                    if driven and getattr(self.drive, "type", None) in ("impulse", "user"):
+                        # Fine voltage increments telescope. A one-tick impulse
+                        # transfers the same charge even when dt spans many ticks.
+                        derivative = self.constraint_rate(t, self.dt)
                     self.drive_derivatives[index] = derivative if driven else np.nan
                     self.last_current_sample = index
                 self.pending_sample = None
@@ -412,18 +427,11 @@ class _Lumped:
         ):
             raise FloatingPointError(f"Nonfinite DGTD port trace at {self.name!r}")
         group["Itotal"] = current
+        if measured_current is not None:
+            group.attrs["MeasuredCurrent"] = True
         if self.tl:
             group["Vinc"], group["Iinc"] = generator, generator / self.R
-        applied = None
-        if self.applied is not None:
-            applied = self.applied[:(len(times) - 1) * self.applied_ticks]
-            if not np.isfinite(applied).all():
-                raise FloatingPointError(f"Nonfinite DGTD applied voltage at {self.name!r}")
-            trace = group.create_dataset("Vgenerator_applied", data=applied)
-            trace.attrs.update(
-                Units="V", SampleInterval=self.applied_dt, TimeSampleOffset=self.applied_dt / 2,
-                WaveformID=self.obj.waveform_id, InputScale=getattr(self.obj, "_dgtd_scale", 1.0),
-            )
+        applied = self.applied.save(group, len(times)) if self.applied is not None else None
         # Keep all PortStudy columns on the requested frequency bins when
         # individual transients meet the convergence criterion at different times.
         V, I, inc, ref, result, metadata = terminal_spectrum(
@@ -432,7 +440,7 @@ class _Lumped:
             incident_voltage=(generator if self.tl else generator / 2) if self.R else None,
             driven=bool(np.any(generator if applied is None else applied)),
             applied_voltage=applied, applied_dt=self.applied_dt,
-            matched=self.tl, frill=self.frill is not None,
+            matched=self.tl, frill=self.frill is not None, measured=measured_current is not None,
         )
         group.attrs.update(**metadata)
         if self.tl:
@@ -558,16 +566,7 @@ class NativePorts:
             used = set()
             for number, obj in enumerate(by_type.get(name, []), 1):
                 if name == "VoltageSource":
-                    if obj.id is not None:
-                        validate_identifier("voltage-source port ID", obj.id)
-                    else:
-                        number = 1
-                        while f"port{number}" in used:
-                            number += 1
-                    identifier = obj.id or f"port{number}"
-                    if identifier in used:
-                        raise ValueError(f"Duplicate DG voltage-source port ID {identifier!r}")
-                    used.add(identifier)
+                    number = voltage_port_number(obj, used)
                 term = _Lumped(
                     obj,
                     number,

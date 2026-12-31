@@ -18,13 +18,15 @@ _POINT_DRIVES = (
 _DRIVES = (*_POINT_DRIVES, multi.NetworkExcitation, multi.EigenmodeExcitation)
 
 
-def active_drives(children, waveforms, *, include_planes=False):
+def active_drives(children, waveforms, *, include_planes=False, waveform_id=None):
     """Use the case-bound scales and ignore zero-amplitude terminations."""
     terminals = None
     for obj in children:
         if not isinstance(obj, _DRIVES) and not (include_planes and isinstance(obj, PLANE_WAVES)):
             continue
         key = obj.kwargs.get("waveform_id", obj.kwargs.get("waveform"))
+        if waveform_id is not None and key != waveform_id:
+            continue
         wave = waveforms.get(key) if waveforms is not None else None
         if not getattr(obj, "_dgtd_scale", 1.0) or not getattr(wave, "amp", 1.0):
             continue
@@ -80,7 +82,7 @@ def check_port_ids(requested, available):
         raise ValueError(f"Unknown DGTD antenna ports {sorted(unknown)}")
 
 
-def has_patch_drive(grid, waveforms, *, exclude=None):
+def has_patch_drive(grid, waveforms, *, exclude=None, waveform_id=None):
     """Find a drive on a DGTD subgrid other than the one being measured."""
     for region in getattr(grid, "dgtd_regions", ()):
         if region is exclude:
@@ -89,7 +91,7 @@ def has_patch_drive(grid, waveforms, *, exclude=None):
         children = region.runtime_children
         if region is getattr(grid, "dgtd_region", None):
             children = getattr(grid, "dgtd_case_children", children)
-        if any(active_drives(children, waveforms, include_planes=True)):
+        if any(active_drives(children, waveforms, include_planes=True, waveform_id=waveform_id)):
             return True
     return False
 

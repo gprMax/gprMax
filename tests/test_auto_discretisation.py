@@ -156,3 +156,29 @@ def test_unused_metric_face_does_not_refine_the_grid():
     assert baseline["Grid cells"][0] == 20
     # This width on an active face would force 40000 cells along x.
     assert settings(0.004123) == baseline
+
+
+@pytest.mark.parametrize("kind", [g.VoltageSource, g.TransmissionLine, g.NetworkTerminal])
+def test_auto_spacing_for_named_and_directed_terminals(kind):
+    def spacing(**position):
+        scene = _scene()
+        kwargs = dict(network_id="load", id="feed") if kind is g.NetworkTerminal else dict(
+            waveform_id="pulse", resistance=50
+        )
+        scene.add(kind(**position, **kwargs))
+        return infer_spacing(scene)
+
+    a, b = (0.15, 0.2, 0.25), (0.29, 0.2, 0.25)
+    np.testing.assert_equal(spacing(gap="feed", polarisation="x"), infer_spacing(_scene()))
+    forward = spacing(p1=a, p2=b)
+    np.testing.assert_equal(forward, spacing(p1=b, p2=a))
+    assert forward[0] < infer_spacing(_scene())[0]
+
+
+@pytest.mark.parametrize("freq", [None, 1e9])
+def test_auto_spacing_includes_dgtd_band(freq):
+    scene = _scene(freq=freq)
+    region = g.SubGridDGTD((0.05,) * 3, (0.15,) * 3, id="patch")
+    region.add(g.Waveform(wave_type="ricker", amp=1, freq=5e9, id="high"))
+    scene.add(region)
+    np.testing.assert_equal(infer_spacing(scene), infer_spacing(_scene(freq=5e9)))

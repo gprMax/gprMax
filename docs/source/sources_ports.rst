@@ -285,13 +285,15 @@ exact Yee times,
 
 and the engineering-convention transforms apply the corresponding
 :math:`0` and :math:`-\Delta t/2` time offsets, retaining the initial voltage
-sample. This corrects their
-relative phase without attenuating current by interpolation. The terminal
-current is then
+sample. The magnetic loop already measures the current that leaves the
+edge after the local conductance and capacitance draw their share. For
+a single edge or a series of edges, the terminal current and the total
+current supplied by the voltage constraint are therefore
 
 .. math::
 
-    I_\mathrm{terminal}=I_\mathrm{loop}-Y_\mathrm{gap}V.
+    I_\mathrm{terminal}=I_\mathrm{loop},\qquad
+    I_\mathrm{source}=I_\mathrm{loop}+Y_\mathrm{gap}V.
 
 For this integer-voltage/half-step-current pairing, the discrete parallel-gap
 admittance is

@@ -19,7 +19,7 @@ from gprMax.sar import (
     mass_group_label,
 )
 from gprMax.user_objects import cmds_multiuse as multi
-from gprMax.user_objects.cmds_output import SAR, Radiometry
+from gprMax.user_objects.cmds_output import NetworkPort, SAR, Radiometry
 
 from .geometry import map_points, mass_matrices
 from .plane_wave import PLANE_WAVES
@@ -158,6 +158,17 @@ class ElementAbsorption(AbsorptionReference):
             and obj.kwargs.get("waveform_id", obj.kwargs.get("waveform")) == self.waveform_id
             and getattr(obj, "_dgtd_scale", 1.0) != 0
         ]
+        if host is not None:
+            from .radiation_sources import has_patch_drive
+
+            if has_patch_drive(
+                host, waveforms, exclude=getattr(host, "dgtd_region", None),
+                waveform_id=self.waveform_id,
+            ):
+                raise ValueError(
+                    f"DGTD {self.kind} waveform {self.waveform_id!r} must identify exactly one "
+                    "active source on the monitored region or host, not a sibling DGTD subgrid"
+                )
         if not drives and host is not None:
             self._prepare_yee_reference()
             if self._source_time_offset:
@@ -216,14 +227,18 @@ class ElementAbsorption(AbsorptionReference):
         # A partial gate has support between samples and needs the applied
         # stage integral even during the first RK step.
         gated = obj.kwargs.get("start") is not None or obj.kwargs.get("stop") is not None
-        if gated and (
+        if (gated or integration_dt < self.grid_dt or self.planar) and (
             isinstance(obj, (multi.TransmissionLine, multi.MagneticFrillSource))
             or (isinstance(obj, multi.VoltageSource) and obj.resistance > 0)
+            or (isinstance(obj, multi.NetworkExcitation) and any(
+                isinstance(port, NetworkPort) and port.terminal_id == obj.terminal_id for port in objects
+            ))
         ):
             # The live terminal records the voltage actually applied at every
             # integration step. Its output is available before absorption.write().
             self._applied_group = {
                 "VoltageSource": "ports",
+                "NetworkExcitation": "ports",
                 "TransmissionLine": "tls",
                 "MagneticFrillSource": "frills",
             }[self._source_type]

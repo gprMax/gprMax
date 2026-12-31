@@ -9,6 +9,7 @@ import pytest
 
 import gprMax as g
 from gprMax.dgtd import standalone2d
+from gprMax.dgtd.antenna_power import port_metrics
 from gprMax.dgtd.backends import OpenMP
 from gprMax.dgtd.convergence import _drive_end, terminal_spectrum
 from gprMax.dgtd.distributed import _load_rows
@@ -296,7 +297,10 @@ def test_convergence_counts_voltage_and_slope_at_the_applied_time(source, scheme
         expected = target + h if source == "network" else target
     else:
         t = times[3] if scheme == "rk4" else h
-        target = t + RK_C[2] * h + 0.001 * h  # only the RK slope sees it
+        # A capacitor samples the continuous slope. A hard user voltage
+        # uses the change across a full integration step, including its left end.
+        stage = t + RK_C[2] * h
+        target = stage + 0.001 * h if source == "network" else stage - h
         expected = t + h
     wave = Waveform()
     wave.type, wave.userfunc = "user", lambda t: float(t == target)
@@ -453,3 +457,92 @@ def test_ab_absorption_all_output_phases(short_tet, tmp_path):
     run("multilevel", 4, dt)
     with pytest.raises(ValueError, match="no nonzero applied current"):
         run("outside", 4, dt, onset=65.0)
+
+
+def test_automatic_planar_port_number_skips_explicit_ids():
+    from gprMax.dgtd.voltage2d import VoltageTerminals
+
+    op = _pair("TE", "rk4")
+    objects = [
+        g.VoltageSource(p1=(0.52, 0.2, 0), polarisation="x", resistance=50,
+                        waveform_id="pulse", id=name)
+        for name in ("port2", None, None)
+    ]
+    wave = SimpleNamespace(calculate_value=lambda t, dt: 1.0)
+    terminals = VoltageTerminals(op, objects, {"pulse": wave}, 0.01, 5)
+    terminals.bind(OpenMP(1), np.zeros(op.size), np.zeros(op.size), 0.01)
+    assert [p.name for p in terminals.bound] == ["ports/port2", "ports/port1", "ports/port3"]
+
+
+@pytest.mark.parametrize("network", [False, True])
+@pytest.mark.parametrize("gated", [False, True])
+def test_applied_pulse_between_samples(tmp_path, network, gated):
+    h, steps = 0.001, 17
+    dt = h * 8
+    op = _box()
+    wave = Waveform()
+    wave.type, wave.userfunc = "user", lambda t: float(2 * h <= t < 5 * h)
+    gate = dict(start=0, stop=steps*dt) if gated else {}
+    if network:
+        objects = [
+            g.RationalNetwork("load", conductance=0.02),
+            g.NetworkTerminal(network_id="load", id="feed", polarisation="x", gap="gap"),
+            g.NetworkExcitation("feed", "pulse", **gate),
+            g.NetworkPort(terminal_id="feed", reference_impedance=50, spectrum_limit="nyquist"),
+        ]
+    else:
+        objects = [g.VoltageSource(gap="gap", polarisation="x", waveform_id="pulse",
+                                   resistance=50, id="feed", spectrum_limit="nyquist", **gate)]
+    ports = NativePorts(objects, op, OpenMP(1), np.zeros(op.size), np.zeros(op.size),
+                        dt, steps, {"pulse": wave}, integration_dt=h, verlet=True)
+    port = ports.all[0]
+    for i in range(steps):
+        ports.sample(i, i*dt)
+        if network:
+            port.stage(i*dt, 0, 0, 0)
+        if i < steps - 1:
+            for k in range(i*8, i*8+8):
+                if network:
+                    port.midpoint_drive(k*h, (k+1)*h)
+                else:
+                    port.midpoint_voltage((k+0.5)*h, h)
+    with h5py.File(tmp_path / "pulse.h5", "w") as root:
+        ports.write_hdf5(root)
+        group = root["ports/feed"]
+        assert not group["Vgenerator"][:].any()
+        f = group["frequency"][:]
+        applied = group["Vgenerator_applied"][:]
+        assert group["source_valid"][:].all()
+        ticks = np.arange(len(applied))
+        np.testing.assert_allclose(applied, (ticks >= 2) & (ticks < 5))
+        times = np.array([2.5, 3.5, 4.5]) * h
+        expected = h / 2 * np.exp(-2j * np.pi * f[:, None] * times).sum(axis=1)
+        np.testing.assert_allclose(group["Vincident_spectrum"], expected)
+        metrics = port_metrics(root, g.NTFFAntennaPorts("f", ["feed"]), f, op=op)
+        np.testing.assert_allclose(metrics.incident_voltage_per_port[0], expected, atol=1e-15)
+        if network:
+            np.testing.assert_allclose(port.result.generator_spectrum, 2 * expected)
+            chunks = port.spectrum(f, dt, 0, 2) + port.spectrum(f, dt, 2, steps)
+            np.testing.assert_allclose(chunks[:, 1], -2*expected / 50, atol=1e-15)
+
+
+@pytest.mark.parametrize("ticks", [1, 8])
+@pytest.mark.parametrize("wave_type", ["impulse", "user"])
+def test_hard_voltage_reaction_preserves_charge(ticks, wave_type):
+    op = _box()
+    h = 1e-12
+    wave = Waveform()
+    wave.type, wave.freq, wave.userfunc = wave_type, 1e9, lambda t: float(t < h)
+    obj = g.VoltageSource(gap="gap", polarisation="x", waveform_id="pulse", resistance=0)
+    rhs = np.zeros(op.size)
+    ports = NativePorts([obj], op, OpenMP(1), np.zeros(op.size), rhs,
+                        ticks*h, 4, {"pulse": wave}, integration_dt=h, verlet=ticks > 1)
+    port = ports.hard[0]
+    port.beta = 1e12  # A one-picofarad constraint with zero free field rate.
+    for i in range(4):
+        rhs.fill(0.)
+        ports.sample(i, i*ticks*h)
+        port.stage(i*ticks*h)
+    current = port.constraint_current(0, 4)
+    np.testing.assert_allclose(current, [0, -1/ticks, 0, 0])
+    assert np.sum(current)*ticks*h == pytest.approx(-1e-12, abs=1e-25)

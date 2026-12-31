@@ -255,6 +255,22 @@ def _terminal_run(tmp_path, coupled, kind, gpu=None, *, sheet=False):
         t = p["time"][:]
         phase = np.exp(-2j * np.pi * frequencies[:, None] * t)
         reference = phase @ np.column_stack((v, -i if kind == "network" else i))
+        if "Vgenerator_applied" in p:
+            # At a checkpoint, include complete fine intervals only. Reconstruct
+            # the terminal law independently of the convergence monitor.
+            applied = p["Vgenerator_applied"]
+            step = applied.attrs["SampleInterval"]
+            midpoints = (np.arange(len(applied)) + 0.5) * step
+            fine = np.exp(-2j * np.pi * frequencies[:, None] * midpoints) @ applied[:]
+            delta = fine * step / (t[1] - t[0]) - phase @ p["Vgenerator"][:]
+            if kind == "network":
+                dv, di = p.attrs["GeneratorFeedthrough"]
+                reference[:, 0] += dv * delta
+                reference[:, 1] -= di * delta
+            elif direct:
+                reference[:, 1] += (2 if kind == "tl" else 1) * delta / 50
+            else:
+                reference[:, 0] += (2 if kind == "tl" else 1) * delta
         np.testing.assert_allclose(
             sum(checkpoints) / (t[1] - t[0]), reference, rtol=1e-9, atol=1e-12
         )

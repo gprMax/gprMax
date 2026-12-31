@@ -270,3 +270,34 @@ def test_nyquist_singular_bin_skipped_before_material_evaluation(port_config, re
     assert all(np.isnan(actual[nyquist]))
     assert actual[0] == pytest.approx(0.02)
     assert np.all(np.isfinite(actual[~np.isnan(actual)]))
+
+
+@pytest.mark.parametrize("conductance", [0.0, 0.005])
+@pytest.mark.parametrize("span", [1, 3])
+def test_hard_and_resistive_ports_recover_same_dc_load(port_config, conductance, span):
+    from gprMax.ports import VoltageSourcePortMonitor
+
+    count = 10
+    grid = SimpleNamespace(iterations=count, dt=1e-12)
+    # One volt across 50 ohms. The magnetic loop excludes the local shunt.
+    generator = 1 + 50 * (0.02 + conductance)
+    source = SimpleNamespace(coord=(1, 1, 1), polarisation="z", span=span,
+                             waveformvalues_halfdt=np.full(count, generator))
+    receiver = SimpleNamespace(coord=source.coord, outputs={
+        "Ez": -np.ones(count), "Iz": np.full(count, 0.02),
+    })
+    port = VoltageSourcePortMonitor("feed", source, receiver, "nyquist")
+    port.receivers = [receiver] * span
+    port.prepared, port.volume, port.background_is_dispersive = True, False, False
+    port.dl, port.reference_impedance = 1., 50.
+    port.gap_capacitance, port.background_conductance = 1e-12, conductance
+    port._frequency_slice = slice(0, 1)
+    port._full_mesh_valid = np.array([True])
+    port._full_cells_per_wavelength = np.array([np.inf])
+    for hard in (True, False):
+        port.hard_source = hard
+        port.aligned_samples = count if hard else count - 1
+        result = port.finalise(grid)
+        assert result.zin[0] == pytest.approx(50.)
+        assert result.zin_source[0] == pytest.approx(1 / (0.02 + conductance))
+        assert result.s11[0] == pytest.approx(0.)

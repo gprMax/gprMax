@@ -14,7 +14,7 @@ from zipfile import BadZipFile
 
 import numpy as np
 
-from gprMax.study_identity import fingerprint
+from gprMax.study_identity import fingerprint, yee_volumes
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +109,7 @@ def _keys(pilot, medium, objects, steps, host):
             raise TypeError("additional Yee subgrids have independent source histories")
         passive.append(
             (
+                yee_volumes(medium),
                 medium.dl,
                 medium.ID,
                 medium.updatecoeffsE,

@@ -81,5 +81,12 @@ def test_terminated_frill(tmp_path, method, backend, request):
         times = feed["time"][:]
         phase = np.exp(-2j * np.pi * 1e9 * times) * (times[1] - times[0])
         assert power.realized_gain_valid[0]
-        np.testing.assert_allclose(power.incident_power, abs(feed["Vinc"][:] @ phase) ** 2 / 100, rtol=1e-12)
-        np.testing.assert_allclose(power.accepted_power, 0.5 * ((v @ phase) * (i @ phase).conj()).real)
+        # The unit impulse lasts one integration tick, even with eight ticks per output.
+        incoming = feed["Vinc"][:] @ phase
+        if method == "lts-ab3":
+            h = f["dgtd"].attrs["integration_dt"]
+            incoming = h * np.exp(-1j * np.pi * 1e9 * h)
+        current = i @ phase
+        voltage = 2 * incoming - 50 * current
+        np.testing.assert_allclose(power.incident_power, abs(incoming) ** 2 / 100, rtol=1e-12)
+        np.testing.assert_allclose(power.accepted_power, 0.5 * (voltage * current.conj()).real)

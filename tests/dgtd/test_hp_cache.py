@@ -207,3 +207,22 @@ def test_coupled_cache_rebuilds_fresh_field(tmp_path):
     np.testing.assert_array_equal(first, second)
     with h5py.File(tmp_path / "b.h5") as f:
         assert f["dgtd/mesh_refinement/pass_1"].attrs["pilot_cache_hit"]
+
+
+def test_coupled_pilot_tracks_yee_volume_support(setup):
+    from gprMax.dgtd.hp_cache import _keys
+
+    op, medium, source, policy = setup
+    sim = config.sim_config
+    sim.get_scene = lambda: SimpleNamespace(subgrid_objects=[])
+    sim.study = None
+    medium.dl = medium.ID = medium.updatecoeffsE = medium.updatecoeffsH = 1
+    medium.pmls = {"thickness": 0, "formulation": "HORIPML"}
+    medium.srcsteps = np.zeros(3)
+    medium.dgtd_geometry = SimpleNamespace(dt=medium.dt, strides=None)
+    volume = SimpleNamespace(polarisation="z", volume={"edges": np.array([[1, 1, 1]])})
+    medium.voltagesources = [volume]
+    pilot = Pilot(SimpleNamespace(hp=policy, indicator="auto"), op, 3, medium.dt)
+    key, _ = _keys(pilot, medium, [source], 3, True)
+    volume.volume["edges"][0, 0] += 1
+    assert _keys(pilot, medium, [source], 3, True)[0] != key
