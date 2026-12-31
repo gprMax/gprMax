@@ -61,8 +61,8 @@ from .cython.plane_wave import (
     updatePlaneWave_magnetic,
     updatePlaneWave_magnetic_axial,
 )
-from .utilities.utilities import round_value
 from .utilities.tfsf_background import validate_plane_wave_tfsf_background
+from .utilities.utilities import round_value
 
 logger = logging.getLogger(__name__)
 
@@ -3703,9 +3703,11 @@ def transmission_line_host_arrays(transmissionlines, G):
     int32_max = np.iinfo(np.int32).max
 
     # Columns are x, y, z, polarisation, state offset, number of active line
-    # cells, source position, antenna position, first active iteration, and
-    # last active iteration. Keep this layout in sync with knl_transmission_line.py.
-    info = np.zeros((ntl, 10), dtype=np.int32)
+    # cells, source position, and antenna position. Keep this layout in sync
+    # with knl_transmission_line.py. Every line is active for the whole run:
+    # the start/stop excitation window bounds only the already-windowed drive
+    # arrays below.
+    info = np.zeros((ntl, 8), dtype=np.int32)
     resistance = np.zeros(ntl, dtype=real)
     abcv0 = np.zeros(ntl, dtype=real)
     abcv1 = np.zeros(ntl, dtype=real)
@@ -3720,7 +3722,6 @@ def transmission_line_host_arrays(transmissionlines, G):
 
     voltage = np.zeros(nstate, dtype=real)
     current = np.zeros(nstate, dtype=real)
-    times = G.dt * np.arange(G.iterations, dtype=np.float64)
     offset = 0
 
     for i, tl in enumerate(transmissionlines):
@@ -3738,14 +3739,11 @@ def transmission_line_host_arrays(transmissionlines, G):
         else:
             raise ValueError(f"Invalid transmission-line polarisation {tl.polarisation!r}.")
 
-        active = np.flatnonzero((times >= tl.start) & (times <= tl.stop))
-        if active.size:
-            first_active = int(active[0])
-            last_active = int(active[-1])
-        else:
-            first_active = 1
-            last_active = 0
-
+        # The start/stop window bounds only the precomputed drive (zero
+        # outside the window). The line itself is always present and coupled:
+        # the device kernels advance every line on every iteration, exactly
+        # like the CPU source loop, including before the start and after the
+        # stop time.
         info[i, :] = (
             tl.xcoord,
             tl.ycoord,
@@ -3755,8 +3753,6 @@ def transmission_line_host_arrays(transmissionlines, G):
             tl.nl,
             tl.srcpos,
             tl.antpos,
-            first_active,
-            last_active,
         )
         resistance[i] = tl.resistance
         abcv0[i] = tl.abcv0
@@ -4063,6 +4059,15 @@ class TransmissionLine(Source):
         """Updates electric field value in the main grid from voltage value in
             the transmission line.
 
+            The excitation window (start/stop) bounds only the drive, which is
+            precomputed and zero outside the window. The line is present and
+            coupled for the whole simulation: its voltage advance, absorbing
+            boundary, and antenna feed-edge prescription run on every
+            iteration, including before the start time and after the stop
+            time. The line therefore behaves as a passive termination or
+            receiver outside its excitation window, and waves already
+            propagating on it continue to advance.
+
         Args:
             iteration: int of current iteration (timestep).
             updatecoeffsE: memory view of array of electric field update
@@ -4073,25 +4078,32 @@ class TransmissionLine(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
-        if iteration * G.dt >= self.start and iteration * G.dt <= self.stop:
-            i = self.xcoord
-            j = self.ycoord
-            k = self.zcoord
+        i = self.xcoord
+        j = self.ycoord
+        k = self.zcoord
 
-            self.update_voltage(iteration, G)
+        self.update_voltage(iteration, G)
 
-            if self.polarisation == "x":
-                Ex[i, j, k] = -self.voltage[self.antpos] / G.dx
+        if self.polarisation == "x":
+            Ex[i, j, k] = -self.voltage[self.antpos] / G.dx
 
-            elif self.polarisation == "y":
-                Ey[i, j, k] = -self.voltage[self.antpos] / G.dy
+        elif self.polarisation == "y":
+            Ey[i, j, k] = -self.voltage[self.antpos] / G.dy
 
-            elif self.polarisation == "z":
-                Ez[i, j, k] = -self.voltage[self.antpos] / G.dz
+        elif self.polarisation == "z":
+            Ez[i, j, k] = -self.voltage[self.antpos] / G.dz
 
     def update_magnetic(self, iteration: int, updatecoeffsH, ID, Hx, Hy, Hz, G: FDTDGrid):
         """Updates current value in transmission line from magnetic field values
             in the main grid.
+
+            The excitation window (start/stop) bounds only the drive, which is
+            precomputed and zero outside the window. The line is present and
+            coupled for the whole simulation: the antenna current refresh and
+            the line current advance run on every iteration, including before
+            the start time and after the stop time. The line therefore behaves
+            as a passive termination or receiver outside its excitation
+            window.
 
         Args:
             iteration: int of current iteration (timestep).
@@ -4103,21 +4115,20 @@ class TransmissionLine(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
-        if iteration * G.dt >= self.start and iteration * G.dt <= self.stop:
-            i = self.xcoord
-            j = self.ycoord
-            k = self.zcoord
+        i = self.xcoord
+        j = self.ycoord
+        k = self.zcoord
 
-            if self.polarisation == "x":
-                self.current[self.antpos] = G.calculate_Ix(i, j, k)
+        if self.polarisation == "x":
+            self.current[self.antpos] = G.calculate_Ix(i, j, k)
 
-            elif self.polarisation == "y":
-                self.current[self.antpos] = G.calculate_Iy(i, j, k)
+        elif self.polarisation == "y":
+            self.current[self.antpos] = G.calculate_Iy(i, j, k)
 
-            elif self.polarisation == "z":
-                self.current[self.antpos] = G.calculate_Iz(i, j, k)
+        elif self.polarisation == "z":
+            self.current[self.antpos] = G.calculate_Iz(i, j, k)
 
-            self.update_current(iteration, G)
+        self.update_current(iteration, G)
 
 
 MAGNETIC_FRILL_MAX_TERMS = 4
@@ -5058,6 +5069,36 @@ class DiscretePlaneWave(Source):
         if self.mode2d >= 0:
             self.transverse_pos[self.skip_axis] = 0 if self.is_TM else 1
 
+    def _configure_homogeneous_line(self, domain_size):
+        """Map the incoming physical corner to the first evolved row M.
+
+        At base index r the TF/SF and incident-field samplers both use
+        J = M + m·(r - corner). Fold M into the dot-product origin by
+        stepping back one cell on a largest-stride axis, once per wave.
+        """
+        m = self.m[:3]
+        width = int(self.max_m)
+        axis = np.argmax(np.abs(m))
+        self.incoming_corner = np.where(m < 0, domain_size, 0).astype(np.int32)
+        self.origin = self.incoming_corner.copy()
+        self.origin[axis] -= np.sign(m[axis])
+
+        # Physical nodes span M..M+span inclusive. Keep them before the
+        # PML (starts at length-M-p), retaining any larger existing buffer.
+        strides = np.abs(m.astype(np.int64))
+        span = sum(int(step) * int(n) for step, n in zip(strides, domain_size))
+        margin = max(2 * width + 1, (width + 1) * int(strides.sum()))
+        self.length = span + margin + self.pml_length
+        if self.length > np.iinfo(np.int32).max:
+            raise ValueError("Discrete plane wave: 1D grid exceeds the 32-bit index range")
+
+        # Reflect the staggered Yee locations, not just the grid nodes.
+        # For offset delta (in cells), b = 2 delta·max(-m, 0). Row q+b
+        # then has delay q + |m|·delta, as used by the waveform histories.
+        # E is staggered on its own axis, H on the two transverse axes.
+        self.source_offsets_e = np.maximum(-m, 0)
+        self.source_offsets_h = self.source_offsets_e.sum(dtype=np.int32) - self.source_offsets_e
+
     def initializeDiscretePlaneWave(self, G):
         """Creates a DPW, assigns memory to the grids, and gets field values
             at different time and space indices.
@@ -5166,40 +5207,18 @@ class DiscretePlaneWave(Source):
         # method after its first use.
         self.waveform = next(x for x in G.waveforms if x.ID == self.waveformID)
 
-        # Calculate the direction cosines
-        px = math.sin(self.theta_est_rad) * math.cos(self.phi_est_rad)
-        py = math.sin(self.theta_est_rad) * math.sin(self.phi_est_rad)
-        pz = math.cos(self.theta_est_rad)
-
-        # Maximum of the absolute values of m_x, m_y, m_z
-        self.max_m = np.max(np.abs(self.m[:3]))
-
-        # Store the absolute value of max(m_x, m_y, m_z) in the last element of the array
+        # The normal is proportional to m / dl. Its norm avoids recovering
+        # ds from a nearly zero direction cosine, and is invariant to signs.
+        self.max_m = int(np.max(np.abs(self.m[:3].astype(np.int64))))
+        if not 0 < self.max_m <= np.iinfo(np.int32).max:
+            raise ValueError("Discrete plane wave: invalid integer stride")
         self.m[3] = self.max_m
-
-        domain_size = np.asarray(getattr(G, "global_size", (G.nx, G.ny, G.nz)), dtype=np.int32)
-        if self.m[0] < 0:
-            self.origin[0] = domain_size[0] + 1
-        if self.m[1] < 0:
-            self.origin[1] = domain_size[1] + 1
-        if self.m[2] < 0:
-            self.origin[2] = domain_size[2] + 1
-
-        self._configure_tfsf_partition(G)
-
-        # Calculate ds that is needed for sourcing the 1D array. This is the spatial step of the 1D DPW grid.
-        # For axial propagation this is simply the grid step in the direction of propagation.
-        # For non-axial propagation this is calculated from the grid steps and the m vector.
-        if self.m[0] == 0:
-            if self.m[1] == 0:
-                if self.m[2] == 0:
-                    raise ValueError("DPW should not be here as not all m_i values can be zero")
-                else:
-                    self.ds = pz * G.dz / self.m[2]
-            else:
-                self.ds = py * G.dy / self.m[1]
+        spacing = np.array([G.dx, G.dy, G.dz])
+        if self.axial:
+            self.ds = spacing[np.argmax(self.m[:3])]
         else:
-            self.ds = px * G.dx / self.m[0]
+            self.ds = 1.0 / np.linalg.norm(self.m[:3] / spacing)
+        domain_size = np.asarray(getattr(G, "global_size", (G.nx, G.ny, G.nz)), dtype=np.int32)
 
         # 1D-grid termination (see resolve_dpw_termination). The layer has
         # N_T = sum|m_i| * N 1D cells, i.e. physical thickness N sum k_i dx_i,
@@ -5219,22 +5238,8 @@ class DiscretePlaneWave(Source):
             )
         else:
             self.pml_length = int(np.sum(np.abs(self.m[:3]))) * self.pml_cells
-        # Set few buffer FDTD cells as extra
-        buffercells = (
-            np.abs(self.m[0]) * self.max_m
-            + np.abs(self.m[1]) * self.max_m
-            + np.abs(self.m[2]) * self.max_m
-        )
-
-        # Total length of the 1D grid if not axial propagation
         if self.axial == 0:
-            self.length = (
-                np.abs(self.m[0]) * (domain_size[0] + 1)
-                + np.abs(self.m[1]) * (domain_size[1] + 1)
-                + np.abs(self.m[2]) * (domain_size[2] + 1)
-                + self.pml_length
-                + buffercells
-            )
+            self._configure_homogeneous_line(domain_size)
         # Total length of the 1D grid for axial propagation case where a two-sided PML is used
         else:
             buffercells = self.buffercells_axial
@@ -5262,7 +5267,11 @@ class DiscretePlaneWave(Source):
                     f"when the arrival time matters."
                 )
 
-        # self.length = 8000  # For testing purposes, limit length to 8000 cells
+            # The separate axial source line has a common start for E and H.
+            self.source_offsets_e = np.full(3, self.source_offset_axial, dtype=np.int32)
+            self.source_offsets_h = self.source_offsets_e
+
+        self._configure_tfsf_partition(G)
 
         # Setup an DPW grid ID array for accessing material IDs of the main grid for axial propagation problems only
         # Allocate memory for the 1D fields
@@ -6003,6 +6012,7 @@ class DiscretePlaneWave(Source):
                     self.stop,
                     self.waveform.freq,
                     self.waveform.type.encode("UTF-8"),
+                    self.source_offsets_h,
                 )
             else:
                 self.update_magnetic_field_1D(G, iteration, precompute)
@@ -6136,6 +6146,7 @@ class DiscretePlaneWave(Source):
                     self.stop,
                     self.waveform.freq,
                     self.waveform.type.encode("UTF-8"),
+                    self.source_offsets_e,
                 )
             else:
                 self.update_electric_field_1D(G, iteration, precompute)
@@ -6284,72 +6295,49 @@ class DiscretePlaneWave(Source):
                     self.stop,
                     self.waveform.freq,
                     self.waveform.type.encode("UTF-8"),
+                    self.source_offsets_e,
                 )
             else:
                 raise NotImplementedError("Cythonized version not available")
 
-    def initialize_magnetic_fields_1D(self, G, iteration, precompute):
-        if precompute:
-            for dimension in range(3):
-                for r in range(self.m[3]):
-                    # Assign source values of magnetic field to first few gridpoints
-                    self.H_fields[dimension, r] = (
-                        self.projections[dimension + 3]
-                        * self.waveformvalues_halfdt[iteration, dimension, r]
-                    )
-                    # self.getSource(self.real_time - (j+(self.m[(i+1)%3]+self.m[(i+2)%3])*0.5)*self.ds/config.c)#, self.waveformID, G.dt)
+    def _prescribe_source_band(self, G, iteration, precompute, *, magnetic):
+        """Python reference for the staggered 1D source boundary."""
+        if magnetic:
+            fields, offsets = self.H_fields, self.source_offsets_h
+            projections = self.projections[3:]
+            sample = iteration
         else:
-            for dimension in range(3):
-                for r in range(self.m[3]):
-                    # Assign source values of magnetic field to first few gridpoints
-                    time1 = (iteration + 0.5) * G.dt - (
-                        r
-                        + (
-                            np.abs(self.m[(dimension + 1) % 3])
-                            + np.abs(self.m[(dimension + 2) % 3])
-                        )
-                        * 0.5
+            fields, offsets = self.E_fields, self.source_offsets_e
+            projections = self.projections[:3]
+            sample = iteration + 1
+
+        width = self.m[3]
+        for axis, first in enumerate(offsets):
+            fields[axis, width:first] = 0
+            if precompute:
+                history = self.waveformvalues_halfdt if magnetic else self.waveformvalues_wholedt
+                fields[axis, first : first + width] = (
+                    projections[axis] * history[sample, axis, :width]
+                )
+            else:
+                strides = np.abs(self.m[:3])
+                delay = 0.5 * (strides.sum() - strides[axis] if magnetic else strides[axis])
+                for r in range(width):
+                    t = (iteration + (0.5 if magnetic else 1)) * G.dt - (
+                        r + delay
                     ) * self.ds / self.speed
-                    if (iteration + 0.5) * G.dt >= self.start and (
-                        iteration + 0.5
-                    ) * G.dt <= self.stop:
-                        # Set the time of the waveform evaluation to account for any
-                        # delay in the start
-                        self.H_fields[dimension, r] = self.projections[dimension + 3] * getSource(
-                            time1 - self.start,
-                            self.waveform.freq,
-                            self.waveform.type.encode("UTF-8"),
-                            G.dt,
+                    value = 0.0
+                    if self.start <= t <= self.stop:
+                        value = getSource(
+                            t - self.start, self.waveform.freq, self.waveform.type.encode(), G.dt
                         )
+                    fields[axis, first + r] = projections[axis] * value
+
+    def initialize_magnetic_fields_1D(self, G, iteration, precompute):
+        self._prescribe_source_band(G, iteration, precompute, magnetic=True)
 
     def initialize_electric_fields_1D(self, G, iteration, precompute):
-        if precompute:
-            for dimension in range(3):
-                for r in range(self.m[3]):
-                    # Assign source values of magnetic field to first few gridpoints
-                    self.E_fields[dimension, r] = (
-                        self.projections[dimension]
-                        * self.waveformvalues_wholedt[iteration + 1, dimension, r]
-                    )
-                    # self.getSource(self.real_time - (j+(self.m[(i+1)%3]+self.m[(i+2)%3])*0.5)*self.ds/config.c)#, self.waveformID, G.dt)
-        else:
-            for dimension in range(3):
-                for r in range(self.m[3]):
-                    # Assign source values of magnetic field to first few gridpoints
-                    time1 = (iteration + 1) * G.dt - (
-                        r + np.abs(self.m[dimension]) * 0.5
-                    ) * self.ds / self.speed
-                    if (iteration + 1) * G.dt >= self.start and (iteration + 1) * G.dt <= (
-                        self.stop
-                    ):
-                        # Set the time of the waveform evaluation to account for any
-                        # delay in the start
-                        self.E_fields[dimension, r] = self.projections[dimension] * getSource(
-                            time1 - self.start,
-                            self.waveform.freq,
-                            self.waveform.type.encode("UTF-8"),
-                            G.dt,
-                        )
+        self._prescribe_source_band(G, iteration, precompute, magnetic=False)
 
     def update_magnetic_field_1D(self, G, iteration, precompute=True):
         """Updates magnetic fields for the next time step using Equation 8 of
@@ -6371,8 +6359,6 @@ class DiscretePlaneWave(Source):
             H_fields: double array for magnetic field with the axis entry for
                         the current time added.
         """
-
-        self.initialize_magnetic_fields_1D(G, iteration, precompute)
 
         for i in range(3):  # Update each component of magnetic field
             materialH = G.ID[
@@ -6397,6 +6383,8 @@ class DiscretePlaneWave(Source):
                     )
                 )  # equation 8 of Tan, Potter paper
 
+        self.initialize_magnetic_fields_1D(G, iteration, precompute)
+
     def update_electric_field_1D(self, G, iteration, precompute=True):
         """Updates electric fields for the next time step using Equation 9 of
             DOI: 10.1109/LAWP.2009.2016851
@@ -6418,8 +6406,6 @@ class DiscretePlaneWave(Source):
                         the current time added.
 
         """
-        self.initialize_electric_fields_1D(G, iteration, precompute)
-
         for i in range(3):  # Update each component of electric field
             materialE = G.ID[
                 i,
@@ -6444,6 +6430,8 @@ class DiscretePlaneWave(Source):
                         - self.H_fields[(i + 1) % 3, j - self.m[(i + 2) % 3]]
                     )
                 )  # equation 9 of Tan, Potter paper
+
+        self.initialize_electric_fields_1D(G, iteration, precompute)
 
     def getField(self, i, j, k, array, m, origin, component):
         return array[
@@ -6689,20 +6677,21 @@ class DiscretePlaneWave(Source):
                 p_curr, q_curr = p_next, q_next
             return convergents
 
-        #  Prepare inputs for calculations converting angles from degrees (which are easy for humans) to radians
-        #  required by math functions and unpacking the grid spacing vector into individual variables.
-        theta_rad = math.radians(theta_deg)
-        phi_rad = math.radians(phi_deg)
-
-        #  Convert the spherical angles (theta, phi) into a standard 3D (x,y,z)
-        #  vector. This vector is the "target direction" of the plane wave. It
-        #  is automatically a "unit vector" (length of 1).
-        u_vec_target = np.array(
+        # Search only the first octant. A continued fraction of a negative
+        # ratio need not visit the same candidates as its positive mirror.
+        # Fold in degrees before taking trig functions so e.g. 45 and 135
+        # degrees use identical ratios, even on unequal cells.
+        theta = math.radians(min(theta_deg, 180 - theta_deg))
+        phi = math.radians(abs(math.remainder(phi_deg, 180)))
+        signs = np.array(
             [
-                math.sin(theta_rad) * math.cos(phi_rad),
-                math.sin(theta_rad) * math.sin(phi_rad),
-                math.cos(theta_rad),
+                -1 if 90 < phi_deg < 270 else 1,
+                -1 if phi_deg > 180 else 1,
+                -1 if theta_deg > 90 else 1,
             ]
+        )
+        u_vec_target = np.array(
+            [math.sin(theta) * math.cos(phi), math.sin(theta) * math.sin(phi), math.cos(theta)]
         )
 
         #  Snap floating-point residue on components that are analytically
@@ -6768,11 +6757,7 @@ class DiscretePlaneWave(Source):
                     [p1 * (common_denom // q1), p2 * (common_denom // q2), common_denom], dtype=int
                 )
 
-                # Apply the crucial sign correction for the correct quadrant
-                if np.sign(u_perm[2]) < 0:
-                    m_perm = -m_perm
-
-                # Undo the permutation from Step 3
+                # Restore the original axis order.
                 m_vec_candidate = np.zeros(3, dtype=int)
                 m_vec_candidate[perm_order] = m_perm
 
@@ -6800,15 +6785,17 @@ class DiscretePlaneWave(Source):
         # Sort the valid solutions by size (smallest integers first)
         valid_candidates.sort(key=lambda c: c["size"])
         best_candidate = valid_candidates[0]
-        m_vec = best_candidate["m_vec"]
+        m_vec = best_candidate["m_vec"] * signs
         total_error_deg = best_candidate["error"]
-        max_m = best_candidate["size"]
 
         # We perform the final detailed error calculation for the winning vector.
         phys_vec = m_vec / np.array(delta_xyz)
         phys_vec_norm = phys_vec / np.linalg.norm(phys_vec)
 
-        # Define local spherical basis vectors for error projection
+        # Report errors in the requested (signed) spherical basis.
+        u_vec_target *= signs
+        theta_rad = math.radians(theta_deg)
+        phi_rad = math.radians(phi_deg)
         u_theta = np.array(
             [
                 math.cos(theta_rad) * math.cos(phi_rad),

@@ -584,6 +584,21 @@ class TestTransmissionLineCalculateWaveformValues:
         assert np.all(tl.waveformvalues_wholedt == 1.0)
         assert np.all(tl.waveformvalues_halfdt == 1.0)
 
+    def test_drive_is_zero_outside_start_stop_window(self, fake_grid, make_constant_waveform):
+        w = make_constant_waveform(value=1.0)
+        G = fake_grid(iterations=10, dt=1.0, waveforms=[w])
+        tl = TransmissionLine(iterations=10, dt=1.0)
+        tl.waveformID = "wf"
+        tl.start = 3.0
+        tl.stop = 6.0
+
+        tl.calculate_waveform_values(G)
+
+        expected = np.zeros(11)
+        expected[3:7] = 1.0
+        np.testing.assert_array_equal(tl.waveformvalues_wholedt, expected)
+        np.testing.assert_array_equal(tl.waveformvalues_halfdt, expected)
+
 
 class TestTransmissionLineUpdateABC:
     def test_abc_coefficient_matches_closed_form(self, fake_grid):
@@ -922,6 +937,8 @@ class TestDpwInitializeFields1D:
         # six distinct projections, so neither a signed transverse offset nor
         # a wrong projection slice can pass unnoticed.
         dpw.m = np.array([-1, 2, 3, 3], dtype=np.int32)
+        dpw.source_offsets_e = (1, 0, 0)
+        dpw.source_offsets_h = (0, 1, 1)
         dpw.ds = 1e-4
         dpw.speed = c
         dpw.start = 0.0
@@ -937,22 +954,28 @@ class TestDpwInitializeFields1D:
         G = fake_grid(iterations=12, dt=1e-12)
         dpw.calculate_waveform_values(G, cythonize=False)
 
-        dpw.H_fields = np.zeros((3, dpw.m[3]))
+        dpw.H_fields = np.zeros((3, dpw.m[3] + 1))
         dpw.initialize_magnetic_fields_1D(G, 5, precompute=False)
 
         expected = dpw.projections[3:6, None] * dpw.waveformvalues_halfdt[5]
-        np.testing.assert_allclose(dpw.H_fields, expected, rtol=1e-12)
+        for axis, first in enumerate(dpw.source_offsets_h):
+            np.testing.assert_allclose(
+                dpw.H_fields[axis, first : first + dpw.m[3]], expected[axis], rtol=1e-12
+            )
 
     def test_electric_nonprecompute_matches_precomputed_history(self, fake_grid, make_waveform):
         dpw = self._ready_dpw(make_waveform)
         G = fake_grid(iterations=12, dt=1e-12)
         dpw.calculate_waveform_values(G, cythonize=False)
 
-        dpw.E_fields = np.zeros((3, dpw.m[3]))
+        dpw.E_fields = np.zeros((3, dpw.m[3] + 1))
         dpw.initialize_electric_fields_1D(G, 5, precompute=False)
 
         expected = dpw.projections[0:3, None] * dpw.waveformvalues_wholedt[6]
-        np.testing.assert_allclose(dpw.E_fields, expected, rtol=1e-12)
+        for axis, first in enumerate(dpw.source_offsets_e):
+            np.testing.assert_allclose(
+                dpw.E_fields[axis, first : first + dpw.m[3]], expected[axis], rtol=1e-12
+            )
 
     def test_magnetic_nonprecompute_respects_start_window(self, fake_grid, make_waveform):
         dpw = self._ready_dpw(make_waveform)
@@ -960,13 +983,13 @@ class TestDpwInitializeFields1D:
         G = fake_grid(iterations=12, dt=1e-12)
 
         # Before the window: (0 + 0.5) * dt < start, so nothing is sourced.
-        dpw.H_fields = np.zeros((3, dpw.m[3]))
+        dpw.H_fields = np.zeros((3, dpw.m[3] + 1))
         dpw.initialize_magnetic_fields_1D(G, 0, precompute=False)
         assert np.all(dpw.H_fields == 0)
 
         # Inside the window the evaluation time is shifted by the start.
         iteration = 5
-        dpw.H_fields = np.zeros((3, dpw.m[3]))
+        dpw.H_fields = np.zeros((3, dpw.m[3] + 1))
         dpw.initialize_magnetic_fields_1D(G, iteration, precompute=False)
         for dimension in range(3):
             for r in range(dpw.m[3]):
@@ -986,7 +1009,8 @@ class TestDpwInitializeFields1D:
                     dpw.waveform.type.encode("UTF-8"),
                     G.dt,
                 )
-                assert dpw.H_fields[dimension, r] == pytest.approx(expected)
+                first = dpw.source_offsets_h[dimension]
+                assert dpw.H_fields[dimension, first + r] == pytest.approx(expected)
 
 
 pytestmark = pytest.mark.unit
