@@ -12,6 +12,7 @@ import numpy as np
 from gprMax.material_database import create_database_document, make_database_id, write_database
 from gprMax.toolboxes.GeometryImport.common import (
     build_tag_volume,
+    load_existing_material_database,
     normalise_tag_name,
     unique_normalised_tags,
     validate_material_assignment_entries,
@@ -125,24 +126,12 @@ def _write_or_preserve_database(database_file, database_id, material_keys, entri
 
     validate_material_assignment_entries(entries)
     if database_file.exists():
-        try:
-            existing = json.loads(database_file.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            raise ValueError(
-                f"Existing material database {database_file} is invalid JSON: {exc.msg}"
-            ) from exc
-        recorded_id = existing.get("database", {}).get("id")
-        recorded_materials = existing.get("materials")
-        if recorded_id != database_id or not isinstance(recorded_materials, dict):
-            raise ValueError(
-                f"Existing material database {database_file} is not the companion database "
-                "for this conversion"
-            )
-        if list(recorded_materials) != material_keys:
-            raise ValueError(
-                f"Existing material database {database_file} has material keys that do not "
-                "match the STL inputs; move it aside before converting the changed geometry"
-            )
+        recorded_materials = load_existing_material_database(
+            database_file,
+            database_id=database_id,
+            material_keys=material_keys,
+            assignment_source="STL inputs",
+        )
         validate_material_assignment_entries(recorded_materials)
         logger.info(f"Preserved existing editable material database: {database_file}")
         return
