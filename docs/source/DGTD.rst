@@ -360,7 +360,10 @@ field times the gap length. For TE the length is the extent along the
 polarisation axis. An in-plane TE feed can also use ``p1`` and ``p2`` for
 a directed line integral. A TM feed uses a one-metre extrusion along
 the invariant axis, so omit ``p2``. All terminal currents and powers
-refer to that extrusion.
+refer to that extrusion. DGTD warns for point and line feeds because
+their effective width can change with mesh refinement. Use a named
+area to keep the feed geometry fixed in the plane.
+
 A positive resistance gives a Thevenin source with exact exponential
 relaxation at each half step. Zero resistance constrains the voltage.
 Inspect ``ports/feed`` or ``dgtd/ports/feed`` for a DGTD subgrid. For hard
@@ -1782,11 +1785,23 @@ DGTD infers ``polarisation`` and checks any value you supply. It integrates
 elements and distributes the terminal current with the same integration
 weights. Reversing the endpoints reverses the reference direction.
 The output stores ``P1``, ``P2``, their midpoint as ``Position`` and the
-length in ``GapLength``. The path specifies no physical cross section.
-Check the response under mesh refinement.
+length in ``GapLength``.
 
 With only ``p1`` and ``polarisation``, the containing tetrahedron defines
 both the length and the average, and ``Position`` remains the supplied point.
+
+.. warning::
+
+   Standalone DGTD and DGTD subgrids warn when you use a one-point or
+   two-point feed. With one point, refining the mesh changes the size
+   of the tetrahedron that carries the current. Two points fix the
+   length of the feed but leave its cross section unspecified. In both
+   cases the input impedance can change as you refine the mesh.
+
+   For antenna impedance and reflection measurements, use a volume
+   feed. Give the gap its physical dimensions in the mesh and select
+   it with ``gap`` and ``polarisation``. Check convergence with those
+   dimensions held fixed.
 
 .. _dgtd-line-feed:
 

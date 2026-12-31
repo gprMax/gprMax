@@ -31,6 +31,7 @@ class SceneReport:
     settings: dict = field(default_factory=dict)
     defaults: dict = field(default_factory=dict)
     ignored: list = field(default_factory=list)
+    feed_warnings: list[str] = field(default_factory=list)
 
     def record(self, name, value, *, automatic=False):
         self.settings[name] = value
@@ -40,6 +41,10 @@ class SceneReport:
     def ignore(self, text):
         if text not in self.ignored:
             self.ignored.append(text)
+
+    def warn_feeds(self, *, stacklevel):
+        for message in self.feed_warnings:
+            warnings.warn(message, UserWarning, stacklevel=stacklevel)
 
     def __str__(self):
         lines = [f"{self.domain} settings"]
@@ -101,8 +106,26 @@ def _default_formulation(scene, report, dg):
     return prepared
 
 
+def _feed_warning(obj, prefix, *, planar):
+    owner = f"DGTD subgrid {prefix.removesuffix('.')!r}" if prefix else "standalone DGTD"
+    if obj.p2 is None:
+        element = "triangle" if planar else "tetrahedron"
+        reason = f"a one-point feed whose size depends on the containing {element}"
+    else:
+        dimension = "width" if planar else "cross section"
+        reason = f"a two-point feed (p1, p2) with no fixed {dimension}"
+    alternative = "a named area" if planar else "a volume feed"
+    return (
+        f"In {owner}, {type(obj).__name__} at p1={obj.point} uses {reason}. "
+        "Mesh refinement can change the input impedance. "
+        f"To keep the dimensions fixed, use {alternative} with "
+        f"gap='<physical group name>' and polarisation={obj.polarisation!r}."
+    )
+
+
 def _note_options(report, objects, dg, spacing=None, prefix="", *, axis=None, dt=None):
     arrays = 0
+    terminals = (multi.VoltageSource, multi.TransmissionLine, multi.NetworkTerminal)
     for obj in objects:
         opts = getattr(obj, "kwargs", {})
         if isinstance(obj, multi.Waveform) and "user_values" in opts and "user_time" not in opts:
@@ -196,6 +219,8 @@ def _note_options(report, objects, dg, spacing=None, prefix="", *, axis=None, dt
                     report.record(prefix + "Rx.current_loop", f"{spacing} m, Yee edge centred", automatic=True)
         if not dg:
             continue
+        if isinstance(obj, terminals) and obj.gap is None:
+            report.feed_warnings.append(_feed_warning(obj, prefix, planar=axis is not None))
         if isinstance(obj, multi.DiscretePlaneWaveAngles) and "max_angle_diff" in opts:
             report.ignore(f"{prefix}DiscretePlaneWaveAngles.max_angle_diff (exact incidence on DGTD)")
         if isinstance(obj, (multi.HertzianDipole, multi.MagneticDipole)):
@@ -645,6 +670,8 @@ def resolve_scene(scene, *, strict=False, device=None, precision=None, explicit_
     prepared = resolve(scene, report, device, preview)
     if strict and report.ignored:
         raise ValueError(f"{report.domain} strict=True rejects ignored settings\n{report}")
+    if preview:
+        report.warn_feeds(stacklevel=4)
     return prepared, report
 
 
@@ -682,4 +709,6 @@ def prepare_run(sim):
         if require_mpi("Scene validation").COMM_WORLD.rank != 0:
             return
     for report in reports:
+        # Warn once per scene on the reporting rank, including runs with refinement pilots.
+        report.warn_feeds(stacklevel=5)
         report.notify()

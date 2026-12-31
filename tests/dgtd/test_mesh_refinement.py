@@ -155,7 +155,11 @@ def test_refined_dispersive_port_and_output(tmp_path, method):
     coupled = method.endswith("verlet")
     policy = g.DGTDMeshRefinement(indicator="gradient", target_size=0.0017, max_work_ratio=12)
     scene = scene_for(policy, coupled=coupled, method=method)
-    with h5py.File(run(scene, tmp_path / "solution")) as h:
+    with pytest.warns(UserWarning, match="one-point feed") as notices:
+        path = run(scene, tmp_path / "solution")
+    # The pilot and final mesh share one feed declaration.
+    assert sum("one-point feed" in str(w.message) for w in notices) == 1
+    with h5py.File(path) as h:
         dg = h["dgtd"]
         report = dg["mesh_refinement"]
         step = report["pass_1"]

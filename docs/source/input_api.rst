@@ -1145,9 +1145,13 @@ share an electric edge with another terminal. The output stores the
 snapped ``P1`` and ``P2`` in metres, the midpoint as ``Position`` and the full
 ``GapLength``. ``GridPosition`` identifies the lower edge index.
 
-Only DGTD accepts ``gap``, the name of a physical mesh group. With a name,
-supply ``polarisation`` to choose the field direction. DGTD warns if either
-endpoint is supplied and ignores both. See :ref:`dgtd-terminal-geometry` for the three placement options.
+DGTD warns for one-point and two-point feeds because their effective
+cross section can change with mesh refinement, affecting input impedance.
+To keep the feed geometry fixed, use ``gap`` to select a named physical
+volume in 3D or area in 2D and supply ``polarisation`` to choose the field
+direction. Only DGTD accepts ``gap``. If you also supply endpoints, DGTD
+warns that the named group takes precedence and ignores both points.
+See :ref:`dgtd-terminal-geometry` for examples.
 
 Voltage Source
 --------------

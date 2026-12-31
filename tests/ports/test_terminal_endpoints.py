@@ -1,4 +1,4 @@
-"""One circuit per directed series of Yee edges, including port sampling."""
+"""Terminal placement on Yee and DGTD meshes and Yee port sampling."""
 
 import warnings
 from types import SimpleNamespace
@@ -42,19 +42,61 @@ def _feed(kind, **where):
     )
 
 
+def _feed_scene(*commands):
+    scene = g.Scene()
+    scene.add(g.TimeWindow(iterations=10))
+    scene.add(g.Waveform(wave_type="gaussian", amp=1, freq=1e9, id="pulse"))
+    for command in commands:
+        scene.add(command)
+    return scene
+
+
 @pytest.mark.parametrize("kind", ["hard", "soft", "line", "network"])
 @pytest.mark.parametrize("points", [("p1",), ("p2",), ("p1", "p2")])
 def test_named_gap_warns_once_for_overridden_points(kind, points):
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        clean = _feed(kind, gap="feed", polarisation="x")
     coords = dict.fromkeys(points, (1, 2, 3))
     with pytest.warns(UserWarning, match="gap='feed' overrides " + " and ".join(points)) as caught:
         redundant = _feed(kind, gap="feed", polarisation="x", **coords)
     assert len(caught) == 1
     assert caught[0].filename == __file__
+    domain = g.DGTDDomain((1, 1, 1), mesh=g.DGTDMesh(max_frequency=1e9))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        clean = _feed(kind, gap="feed", polarisation="x")
+        _feed_scene(domain, clean).validate()
+        _feed_scene(domain, redundant).validate()
     assert redundant.kwargs == clean.kwargs
     assert redundant.point is redundant.p2 is None
+
+
+@pytest.mark.parametrize("kind", ["hard", "soft", "line", "network"])
+@pytest.mark.parametrize(
+    "placement,reason",
+    [({"polarisation": "z"}, "containing tetrahedron"), ({"p2": (0.5, 0.5, 0.6)}, "cross section")],
+)
+def test_only_dgtd_terminals_recommend_volume_feed(kind, placement, reason):
+    mesh = g.DGTDMesh(max_frequency=1e9)
+    domain = g.DGTDDomain((1, 1, 1), mesh=mesh)
+    patch = g.SubGridDGTD((0.2, 0.2, 0.3), (0.8,) * 3, mesh=mesh)
+    standalone = _feed_scene(domain, _feed(kind, p1=(0.5,) * 3, **placement))
+    # The Yee terminal outside the patch must not produce a second warning.
+    host = _feed(kind, p1=(0.5, 0.5, 0.1), p2=(0.5, 0.5, 0.2))
+    patch.add(_feed(kind, p1=(0.5,) * 3, **placement))
+    coupled = _feed_scene(g.Domain((1,) * 3), g.Discretisation((0.01,) * 3), host, patch)
+    for scene in (standalone, coupled):
+        with pytest.warns(UserWarning, match="input impedance.*volume feed") as caught:
+            scene.validate()
+        assert len(caught) == 1 and reason in str(caught[0].message)
+        assert caught[0].filename == __file__
+
+
+@pytest.mark.parametrize("placement", [{"polarisation": "y"}, {"p2": (0.5, 0.6, np.inf)}])
+def test_planar_voltage_source_recommends_named_area(placement):
+    domain = g.DGTDDomain((1, 1, np.inf), mesh=g.DGTDMesh(max_frequency=1e9))
+    domain.add(_feed("soft", p1=(0.5, 0.5, np.inf), **placement))
+    scene = _feed_scene(g.DomainMode("TE"), domain)
+    with pytest.warns(UserWarning, match="input impedance.*named area"):
+        scene.validate()
 
 
 def test_hash_commands_keep_legacy_suffixes():
@@ -179,6 +221,7 @@ def _run(tmp_path, kind, span, axis=2, precision="double", **device):
 
 
 @pytest.mark.integration
+@pytest.mark.filterwarnings("error:.*volume feed:UserWarning")
 @pytest.mark.parametrize("kind", ["hard", "soft", "line", "network"])
 def test_one_edge_and_reversal(tmp_path, kind):
     original = _run(tmp_path, kind, 0)
