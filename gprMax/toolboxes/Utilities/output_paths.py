@@ -1,10 +1,10 @@
 """File-identity checks and transactional writes for processed outputs."""
 
-from contextlib import contextmanager
 import os
-from pathlib import Path
 import stat
 import tempfile
+from contextlib import contextmanager
+from pathlib import Path
 
 
 def validate_output_path(
@@ -28,6 +28,11 @@ def validate_output_path(
     return path
 
 
+def staging_prefix(destination):
+    """Leave room for the random suffix and .backup even with multibyte names."""
+    return f".{destination.name[:48]}."
+
+
 @contextmanager
 def atomic_output_path(filename):
     """Publish a completed sibling file, preserving the destination on error.
@@ -40,7 +45,9 @@ def atomic_output_path(filename):
     destination = Path(filename).resolve()
     # A private staging directory lets the actual writer create the file with
     # its normal umask, unlike mkstemp's unconditional 0600 file permissions.
-    with tempfile.TemporaryDirectory(prefix=f".{destination.name}.", dir=destination.parent) as directory:
+    with tempfile.TemporaryDirectory(
+        prefix=staging_prefix(destination), dir=destination.parent
+    ) as directory:
         temporary = Path(directory) / destination.name
         yield temporary
         if destination.exists():

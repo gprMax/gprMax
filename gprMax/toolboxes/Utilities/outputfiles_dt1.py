@@ -30,7 +30,7 @@ from typing import Iterable
 
 import numpy as np
 
-from gprMax.toolboxes.Utilities.output_paths import validate_output_path
+from gprMax.toolboxes.Utilities.output_paths import staging_prefix, validate_output_path
 from gprMax.toolboxes.Utilities.outputfiles_trace import (
     TraceRecord,
     collect_traces,
@@ -286,10 +286,10 @@ def write_dt1(
 
     with (
         tempfile.TemporaryDirectory(
-            prefix=f".{dt1_target.name}.", dir=dt1_target.parent
+            prefix=staging_prefix(dt1_target), dir=dt1_target.parent
         ) as dt1_directory,
         tempfile.TemporaryDirectory(
-            prefix=f".{hd_target.name}.", dir=hd_target.parent
+            prefix=staging_prefix(hd_target), dir=hd_target.parent
         ) as hd_directory,
     ):
         dt1_temporary = Path(dt1_directory) / dt1_target.name
@@ -322,7 +322,7 @@ def write_dt1(
         dt1_backup = None
         if dt1_target.exists():
             descriptor, backup_name = tempfile.mkstemp(
-                prefix=f".{dt1_target.name}.", suffix=".backup", dir=dt1_target.parent
+                prefix=staging_prefix(dt1_target), suffix=".backup", dir=dt1_target.parent
             )
             os.close(descriptor)
             dt1_backup = Path(backup_name)
