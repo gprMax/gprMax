@@ -600,6 +600,24 @@ def test_eigenmode_study_restart_preserves_completed_columns(tmp_path):
         np.testing.assert_array_equal(complete["S"][:, :, 0], original)
 
 
+@pytest.mark.integration
+def test_eigenmode_study_rejects_restart_after_geometry_changes(tmp_path):
+    output = tmp_path / "restart"
+    options = dict(outputfile=output, hide_progress_bars=True, log_level=30)
+    scene, excitation = _two_port_waveguide_scene()
+    gprMax.run(scenes=[scene], study=_study(excitation), **options)
+    aggregate = tmp_path / "restart_study.h5"
+    case_two = tmp_path / "restart2.h5"
+    before = {path: path.read_bytes() for path in (aggregate, case_two)}
+
+    changed, changed_excitation = _two_port_waveguide_scene()
+    changed.add(gprMax.Box(p1=(0.029, 0.005, 0), p2=(0.031, 0.040, INF), material_id="pec"))
+    with pytest.raises(ValueError, match="not compatible with this restarted study"):
+        gprMax.run(scenes=[changed], study=_study(changed_excitation), i=2, **options)
+
+    assert {path: path.read_bytes() for path in before} == before
+
+
 def test_modal_array_weights_and_embedded_response_synthesis():
     frequency = np.asarray((1e9, 2e9))
     excitations = (

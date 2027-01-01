@@ -32,12 +32,13 @@ from __future__ import annotations
 
 import copy
 import csv
+import hashlib
 import json
 import logging
 import math
 import operator
 import shlex
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, is_dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence, Union
 
@@ -449,21 +450,27 @@ class Study:
             group.attrs["SourcePath"] = str(self.source_path)
         if self.source_text is not None:
             group.create_dataset("source", data=self.source_text)
-        definition = {
-            "type": self.type,
-            "cases": [
-                {
-                    "case_id": item.id,
-                    "objects": {str(state.object): _jsonable(state.parameters) for state in item.states},
-                }
-                for item in self.cases
-            ],
-        }
-        group.create_dataset("definition", data=json.dumps(definition, sort_keys=True))
+        group.create_dataset(
+            "definition", data=json.dumps(self._case_definition_data(), sort_keys=True)
+        )
         group.create_dataset(
             "resolved_case",
             data=json.dumps(self._current_resolved_case or {}, sort_keys=True),
         )
+
+    def _case_definition_data(self) -> dict[str, Any]:
+        return {
+            "type": self.type,
+            "cases": [
+                {
+                    "case_id": item.id,
+                    "objects": {
+                        str(state.object): _jsonable(state.parameters) for state in item.states
+                    },
+                }
+                for item in self.cases
+            ],
+        }
 
     def _runtime_registry(self, model) -> dict[str, Any]:
         registry: dict[str, Any] = {}
@@ -1113,7 +1120,113 @@ class PortStudyResult:
     output_file: Path
 
 
-class PortStudy(Study):
+class _AggregatePortStudy(Study):
+    """Common restart validation for studies that aggregate port columns."""
+
+    _aggregate_output_path: Optional[Path] = None
+    _restart_identity: Optional[str] = None
+
+    def reset_runtime(self) -> None:
+        super().reset_runtime()
+        self._aggregate_output_path = None
+        self._restart_identity = None
+
+    def _prepare_aggregate(self, model) -> None:
+        """Fingerprint the built model once, before any restart output is written."""
+        if self._aggregate_output_path is not None:
+            return
+
+        import gprMax.config as config
+        from gprMax.user_objects.cmds_singleuse import OMPThreads, OutputDir, Title
+
+        def describe(objects):
+            return [
+                (
+                    type(obj).__module__,
+                    type(obj).__qualname__,
+                    obj.kwargs,
+                    getattr(obj, "autotranslate", True),
+                )
+                for obj in sorted(objects)
+            ]
+
+        simulation = config.sim_config
+        model_config = config.get_model_config()
+        scene = simulation.get_scene()
+        definition = {
+            "study": self._case_definition_data(),
+            "codebook": getattr(self, "codebook", None),
+            "solver": simulation.general["solver"],
+            "precision": simulation.general["precision"],
+            "mode": model_config.mode,
+            "model": describe(
+                obj
+                for obj in scene.single_use_objects
+                if not isinstance(obj, (OMPThreads, OutputDir, Title))
+            ),
+            "grid": describe(scene.grid_objects),
+            "outputs": describe(scene.output_objects),
+            "subgrids": [
+                (
+                    subgrid.kwargs,
+                    describe(subgrid.children_grid),
+                    describe(subgrid.children_geometry),
+                    describe(subgrid.children_output),
+                )
+                for subgrid in scene.subgrid_objects
+            ],
+        }
+        digest = hashlib.sha256()
+
+        def add_metadata(value):
+            encoded = json.dumps(value, sort_keys=True, default=_restart_json_default).encode()
+            digest.update(len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+
+        def add_array(value):
+            array = np.ascontiguousarray(value)
+            add_metadata((array.shape, array.dtype.str))
+            if array.size:
+                digest.update(memoryview(array).cast("B"))
+
+        add_metadata(definition)
+        for grid in (model.G, *model.subgrids):
+            add_metadata((grid.name, grid.dt, grid.iterations))
+            for value in (grid.dl, grid.solid, grid.ID, grid.updatecoeffsE, grid.updatecoeffsH):
+                add_array(value)
+            if grid.maxpoles:
+                add_array(grid.updatecoeffsdispersive)
+            add_metadata(
+                {key: value.model_hash for key, value in grid.surface_impedance_models.items()}
+            )
+            # Excitation files can change without changing the input command.
+            for waveform in grid.waveforms:
+                interpolator = getattr(waveform, "userfunc", None)
+                if hasattr(interpolator, "x") and hasattr(interpolator, "y"):
+                    add_metadata(waveform.ID)
+                    add_array(interpolator.x)
+                    add_array(interpolator.y)
+
+        self._restart_identity = f"v1:{digest.hexdigest()}"
+        base = Path(model_config.output_file_path)
+        suffix = model_config.appendmodelnumber
+        if suffix and base.name.endswith(suffix):
+            base = base.with_name(base.name[: -len(suffix)])
+        self._aggregate_output_path = base.with_name(base.name + "_study.h5")
+        if simulation.model_start > 0 and self._aggregate_output_path.exists():
+            with h5py.File(self._aggregate_output_path, "r") as previous:
+                self._validate_restart_identity(previous)
+
+    def _validate_restart_identity(self, previous) -> None:
+        if previous.attrs.get("RestartIdentity") != self._restart_identity:
+            raise ValueError(
+                f"Existing {type(self).__name__} output '{previous.filename}' is not compatible "
+                "with this restarted study. Its model or case definition changed, or it "
+                "predates restart validation. Run all cases again or use a different output base."
+            )
+
+
+class PortStudy(_AggregatePortStudy):
     """One-active-port-per-case finite-resistance voltage-source study."""
 
     supported_types = ("port",)
@@ -1137,7 +1250,6 @@ class PortStudy(Study):
         self._port_monitors: dict[str, Any] = {}
         self._columns: dict[str, dict[str, Any]] = {}
         self._current_port_column: Optional[dict[str, Any]] = None
-        self._aggregate_output_path: Optional[Path] = None
         self.result: Optional[PortStudyResult] = None
 
     def reset_runtime(self) -> None:
@@ -1148,7 +1260,6 @@ class PortStudy(Study):
         self._port_monitors.clear()
         self._columns.clear()
         self._current_port_column = None
-        self._aggregate_output_path = None
         self.result = None
 
     def bind_scene(self, scene) -> None:
@@ -1204,6 +1315,7 @@ class PortStudy(Study):
         self._case_drive_ids = drive_ids
 
     def apply_case(self, model) -> None:
+        self._prepare_aggregate(model)
         for monitor in getattr(model.G, "port_monitors", ()):
             reset = getattr(monitor, "reset_run_state", None)
             if reset is not None:
@@ -1321,15 +1433,6 @@ class PortStudy(Study):
         }
         self._columns[drive_id] = case_data
         self._current_port_column = case_data
-        if self._aggregate_output_path is None:
-            model_config = config.get_model_config()
-            base = Path(model_config.output_file_path)
-            suffix = model_config.appendmodelnumber
-            if suffix and base.name.endswith(suffix):
-                base = base.with_name(base.name[: -len(suffix)])
-            # Keep dots in the base name; with_suffix() would treat them as
-            # an extension and drop the suffix after the last dot.
-            self._aggregate_output_path = base.with_name(base.name + "_study.h5")
 
     def write_hdf5(self, h5file) -> None:
         super().write_hdf5(h5file)
@@ -1366,6 +1469,7 @@ class PortStudy(Study):
         case_ids = [""] * nports
         if len(self._columns) < nports and self._aggregate_output_path.exists():
             with h5py.File(self._aggregate_output_path, "r") as previous:
+                self._validate_restart_identity(previous)
                 previous_ports = tuple(item.decode() for item in previous["port_ids"][...])
                 previous_sources = tuple(item.decode() for item in previous["source_ids"][...])
                 compatible = (
@@ -1449,6 +1553,7 @@ class PortStudy(Study):
         with h5py.File(result.output_file, "w") as output:
             output.attrs["gprMax"] = __version__
             output.attrs["StudyType"] = self.type
+            output.attrs["RestartIdentity"] = self._restart_identity
             output.attrs["MatrixConvention"] = "S[frequency, output_port, input_port]"
             output.attrs["WaveNormalisation"] = "power_wave_real_reference_impedance"
             output.attrs["GapCorrection"] = "multiport_diagonal_shunt_admittance"
@@ -2295,7 +2400,7 @@ def evaluate_array_state(
     )
 
 
-class EigenmodeStudy(Study):
+class EigenmodeStudy(_AggregatePortStudy):
     """One-active-modal-channel-per-case reusable eigenmode-port study.
 
     All transverse modal anchor problems are solved during the first geometry
@@ -2336,7 +2441,6 @@ class EigenmodeStudy(Study):
         self._raw_embedded_far_fields: dict[str, dict[str, Any]] = {}
         self._aggregate_wave_valid_matrix = None
         self._aggregate_coefficient_valid_wave_matrix = None
-        self._aggregate_output_path: Optional[Path] = None
         self.result: Optional[EigenmodeStudyResult] = None
 
     def reset_runtime(self) -> None:
@@ -2352,7 +2456,6 @@ class EigenmodeStudy(Study):
         self._raw_embedded_far_fields.clear()
         self._aggregate_wave_valid_matrix = None
         self._aggregate_coefficient_valid_wave_matrix = None
-        self._aggregate_output_path = None
         self.result = None
 
     def bind_scene(self, scene) -> None:
@@ -2516,6 +2619,7 @@ class EigenmodeStudy(Study):
 
         import gprMax.config as config
 
+        self._prepare_aggregate(model)
         self._bind_runtime(model)
         grid = self._runtime_grid
         case_index = config.sim_config.current_model
@@ -2572,15 +2676,6 @@ class EigenmodeStudy(Study):
                 }
             },
         }
-        if self._aggregate_output_path is None:
-            model_config = config.get_model_config()
-            base = Path(model_config.output_file_path)
-            suffix = model_config.appendmodelnumber
-            if suffix and base.name.endswith(suffix):
-                base = base.with_name(base.name[: -len(suffix)])
-            # Keep dots in the base name; with_suffix() would treat them as
-            # an extension and drop the suffix after the last dot.
-            self._aggregate_output_path = base.with_name(base.name + "_study.h5")
 
     def collect_case(self, model) -> None:
         """Collect one excitation run's complete incident/outgoing modal waves."""
@@ -2719,6 +2814,7 @@ class EigenmodeStudy(Study):
 
         if len(self._columns) < channel_count and self._aggregate_output_path.exists():
             with h5py.File(self._aggregate_output_path, "r") as previous:
+                self._validate_restart_identity(previous)
                 previous_channels = tuple(
                     zip(
                         previous["channel_ports"][...].astype(int),
@@ -2835,9 +2931,15 @@ class EigenmodeStudy(Study):
             self._raw_embedded_far_fields.clear()
             return {}
         previous_file = None
-        if load_previous and self._aggregate_output_path is not None:
+        if (
+            load_previous
+            and self._aggregate_output_path is not None
+            and self._aggregate_output_path.exists()
+        ):
             previous_file = h5py.File(self._aggregate_output_path, "r")
         try:
+            if previous_file is not None:
+                self._validate_restart_identity(previous_file)
             assembled = {}
             raw_assembled = {}
             for selection in self.codebook.embedded_far_fields:
@@ -3009,6 +3111,7 @@ class EigenmodeStudy(Study):
         with h5py.File(result.output_file, "w") as output:
             output.attrs["gprMax"] = __version__
             output.attrs["StudyType"] = self.type
+            output.attrs["RestartIdentity"] = self._restart_identity
             output.attrs["MatrixConvention"] = "S[frequency, output_channel, input_channel]"
             output.attrs["RunMatrixConvention"] = (
                 "A_or_B[frequency, modal_channel, excitation_case]"
@@ -3346,3 +3449,22 @@ def _jsonable(value: Any) -> Any:
     if isinstance(value, np.generic):
         return value.item()
     return value
+
+
+def _restart_json_default(value: Any) -> Any:
+    """Encode model declarations without process-specific object addresses."""
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, complex):
+        return {"real": value.real, "imag": value.imag}
+    if is_dataclass(value):
+        return asdict(value)
+    if isinstance(value, (set, frozenset)):
+        return sorted(value)
+    module = getattr(value, "__module__", type(value).__module__)
+    name = getattr(value, "__qualname__", type(value).__qualname__)
+    return {"type": f"{module}.{name}"}
