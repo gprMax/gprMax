@@ -124,7 +124,10 @@ def read_time_history(dataset, *, allow_matrix=False):
     if family in ("tls", "frills") and values.ndim == 1:
         iterations = _nearest_attribute(group, "Iterations")
         if iterations is None and time_name in group:
-            iterations = group[time_name].shape[0]
+            axis = group[time_name]
+            if not isinstance(axis, h5py.Dataset) or axis.ndim != 1:
+                raise ValueError(f"Invalid time axis {group.name}/{time_name} for {dataset.name}")
+            iterations = axis.shape[0]
         if iterations is not None:
             count = int(iterations)
             if count <= 0 or count != iterations or values.shape[0] not in (count, count + 1):
