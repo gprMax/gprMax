@@ -23,7 +23,7 @@ import gprMax.config as config
 from gprMax.fractals.fractal_surface import FractalSurface
 from gprMax.fractals.grass import Grass
 from gprMax.grid.fdtd_grid import FDTDGrid
-from gprMax.materials import create_grass
+from gprMax.materials import DispersiveMaterial, create_grass
 from gprMax.user_objects.cmds_geometry.cmds_geometry import fractal_seed
 from gprMax.user_objects.user_objects import GeometryUserObject
 from gprMax.utilities.utilities import round_value
@@ -367,10 +367,10 @@ class AddGrass(GeometryUserObject):
         if not any(x.ID == "grass" for x in grid.materials):
             create_grass(grid)
 
-        # Check if time step for model is suitable for using grass
+        # Check if time step for model is suitable for using grass. A user-defined
+        # grass without dispersion has no relaxation time to resolve.
         grass = next((x for x in grid.materials if x.ID == "grass"))
-        testgrass = next((x for x in grass.tau if x < grid.dt), None)
-        if testgrass:
+        if isinstance(grass, DispersiveMaterial) and any(x < grid.dt for x in grass.tau):
             raise ValueError(
                 f"{self.__str__()} requires the time step for the "
                 "model to be less than the relaxation time required to model grass."

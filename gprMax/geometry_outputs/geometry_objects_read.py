@@ -103,110 +103,111 @@ class ReadGeometryObject(AbstractContextManager):
         self.file_handler = h5py.File(filename)
         try:
             self.tag_names = read_geometry_tag_names(self.file_handler)
+
+            data = self.file_handler["/data"]
+            assert isinstance(data, h5py.Dataset)
+            file_shape = np.array(data.shape, dtype=np.int32)
+            stop = start + file_shape
+
+            # A file that misses the model domain entirely would otherwise be a
+            # silent no-op on the MPI ranks it does not overlap (and a shifted or
+            # wrapped write on the serial path). Global coordinates keep the
+            # verdict identical on every rank.
+            to_global = getattr(grid, "local_to_global_coordinate", None)
+            global_start = to_global(start) if to_global is not None else start
+            global_size = getattr(grid, "global_size", grid.size)
+            missed_axes = [
+                "xyz"[axis]
+                for axis in range(3)
+                if global_start[axis] >= global_size[axis]
+                or global_start[axis] + file_shape[axis] <= 0
+            ]
+            if missed_axes:
+                filename = self.file_handler.filename
+                raise ValueError(
+                    f"'{filename}' lies entirely outside the "
+                    f"model domain along {' and '.join(missed_axes)}: the file "
+                    "would not contribute any cells. Place the file so that at "
+                    "least one of its cells intersects the domain on every axis."
+                )
+
+            self.invariant_axis = invariant_axis
+            self.file_invariant_size = (
+                int(file_shape[invariant_axis]) if invariant_axis is not None else None
+            )
+            self.target_invariant_size = target_invariant_size
+
+            if invariant_axis is not None and self.file_invariant_size != target_invariant_size:
+                # Decouple the *write* region's size on this axis from the
+                # file's own (read) size - the actual resizing of the read
+                # arrays happens in _resize_cell_axis()/_resize_edge_axis(),
+                # called from each read_*()/get_data() method below.
+                stop = stop.copy()
+                stop[invariant_axis] = start[invariant_axis] + target_invariant_size
+
+            if getattr(grid, "is_distributed", False) is True:
+                if grid.local_bounds_overlap_grid(start, stop):
+                    self.grid_view = MPIGridView(
+                        grid, start[0], start[1], start[2], stop[0], stop[1], stop[2]
+                    )
+                else:
+                    from gprMax.mpi_support import require_mpi
+
+                    # The MPIGridView will create a new communicator using
+                    # MPI_Split. Calling this here prevents deadlock if not
+                    # all ranks need to read the geometry object.
+                    MPI = require_mpi("distributed geometry-object input")
+                    grid.comm.Split(MPI.UNDEFINED)
+                    self.grid_view = None
+
+            else:
+                # Clip the placement to the model domain: the part of the file
+                # that lies outside is dropped, matching the far-boundary
+                # truncation build_voxels_from_array already applies, so the
+                # view's slices never hand numpy a negative or overhanging
+                # range. The read methods window the file arrays with the
+                # complementary slice (see _clip_serial_read()) so both sides
+                # of each assignment stay the same shape.
+                grid_size = np.asarray(grid.size, dtype=np.int32)
+                placed_start = np.maximum(start, 0)
+                placed_stop = np.minimum(stop, grid_size)
+                low_drop = placed_start - start
+                empty_axes = [
+                    (axis, "xyz"[axis])
+                    for axis in range(3)
+                    if placed_stop[axis] <= placed_start[axis]
+                ]
+                if empty_axes:
+                    filename = self.file_handler.filename
+                    axis, letter = empty_axes[0]
+                    raise ValueError(
+                        f"'{filename}' placed at cell "
+                        f"{int(start[axis])} on its {letter} axis does not "
+                        f"intersect the model domain ({int(grid_size[axis])} "
+                        "cells on that axis); the file would not contribute any "
+                        "cells. Move the placement inside the domain."
+                    )
+                placed_len = placed_stop - placed_start
+                self._serial_cell_file_window = tuple(
+                    slice(int(low_drop[axis]), int(low_drop[axis] + placed_len[axis]))
+                    for axis in range(3)
+                )
+                self._serial_edge_file_window = tuple(
+                    slice(int(low_drop[axis]), int(low_drop[axis] + placed_len[axis] + 1))
+                    for axis in range(3)
+                )
+                self.grid_view = GridView(
+                    grid,
+                    placed_start[0],
+                    placed_start[1],
+                    placed_start[2],
+                    placed_stop[0],
+                    placed_stop[1],
+                    placed_stop[2],
+                )
         except Exception:
             self.file_handler.close()
             raise
-
-        data = self.file_handler["/data"]
-        assert isinstance(data, h5py.Dataset)
-        file_shape = np.array(data.shape, dtype=np.int32)
-        stop = start + file_shape
-
-        # A file that misses the model domain entirely would otherwise be a
-        # silent no-op on the MPI ranks it does not overlap (and a shifted or
-        # wrapped write on the serial path). Global coordinates keep the
-        # verdict identical on every rank.
-        to_global = getattr(grid, "local_to_global_coordinate", None)
-        global_start = to_global(start) if to_global is not None else start
-        global_size = getattr(grid, "global_size", grid.size)
-        missed_axes = [
-            "xyz"[axis]
-            for axis in range(3)
-            if global_start[axis] >= global_size[axis] or global_start[axis] + file_shape[axis] <= 0
-        ]
-        if missed_axes:
-            filename = self.file_handler.filename
-            self.file_handler.close()
-            raise ValueError(
-                f"'{filename}' lies entirely outside the "
-                f"model domain along {' and '.join(missed_axes)}: the file "
-                "would not contribute any cells. Place the file so that at "
-                "least one of its cells intersects the domain on every axis."
-            )
-
-        self.invariant_axis = invariant_axis
-        self.file_invariant_size = (
-            int(file_shape[invariant_axis]) if invariant_axis is not None else None
-        )
-        self.target_invariant_size = target_invariant_size
-
-        if invariant_axis is not None and self.file_invariant_size != target_invariant_size:
-            # Decouple the *write* region's size on this axis from the
-            # file's own (read) size - the actual resizing of the read
-            # arrays happens in _resize_cell_axis()/_resize_edge_axis(),
-            # called from each read_*()/get_data() method below.
-            stop = stop.copy()
-            stop[invariant_axis] = start[invariant_axis] + target_invariant_size
-
-        if getattr(grid, "is_distributed", False) is True:
-            if grid.local_bounds_overlap_grid(start, stop):
-                self.grid_view = MPIGridView(
-                    grid, start[0], start[1], start[2], stop[0], stop[1], stop[2]
-                )
-            else:
-                from gprMax.mpi_support import require_mpi
-
-                # The MPIGridView will create a new communicator using
-                # MPI_Split. Calling this here prevents deadlock if not
-                # all ranks need to read the geometry object.
-                MPI = require_mpi("distributed geometry-object input")
-                grid.comm.Split(MPI.UNDEFINED)
-                self.grid_view = None
-
-        else:
-            # Clip the placement to the model domain: the part of the file
-            # that lies outside is dropped, matching the far-boundary
-            # truncation build_voxels_from_array already applies, so the
-            # view's slices never hand numpy a negative or overhanging
-            # range. The read methods window the file arrays with the
-            # complementary slice (see _clip_serial_read()) so both sides
-            # of each assignment stay the same shape.
-            grid_size = np.asarray(grid.size, dtype=np.int32)
-            placed_start = np.maximum(start, 0)
-            placed_stop = np.minimum(stop, grid_size)
-            low_drop = placed_start - start
-            empty_axes = [
-                (axis, "xyz"[axis]) for axis in range(3) if placed_stop[axis] <= placed_start[axis]
-            ]
-            if empty_axes:
-                filename = self.file_handler.filename
-                self.file_handler.close()
-                axis, letter = empty_axes[0]
-                raise ValueError(
-                    f"'{filename}' placed at cell "
-                    f"{int(start[axis])} on its {letter} axis does not "
-                    f"intersect the model domain ({int(grid_size[axis])} "
-                    "cells on that axis); the file would not contribute any "
-                    "cells. Move the placement inside the domain."
-                )
-            placed_len = placed_stop - placed_start
-            self._serial_cell_file_window = tuple(
-                slice(int(low_drop[axis]), int(low_drop[axis] + placed_len[axis]))
-                for axis in range(3)
-            )
-            self._serial_edge_file_window = tuple(
-                slice(int(low_drop[axis]), int(low_drop[axis] + placed_len[axis] + 1))
-                for axis in range(3)
-            )
-            self.grid_view = GridView(
-                grid,
-                placed_start[0],
-                placed_start[1],
-                placed_start[2],
-                placed_stop[0],
-                placed_stop[1],
-                placed_stop[2],
-            )
 
     def _resize_cell_axis(self, array: npt.NDArray, spatial_axis_offset: int) -> npt.NDArray:
         """Broadcasts (1 -> N) or reduces (N -> target, taking the first layer)
