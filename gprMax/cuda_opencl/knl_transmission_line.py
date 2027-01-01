@@ -92,7 +92,8 @@ update_transmission_line_magnetic = {
     "func": Template(
         """
     // tl_info columns: x, y, z, polarisation, state offset, line length,
-    // source position, antenna position. Every line is active for the whole
+    // source position, antenna position, then the four
+    // FDTDGrid.current_loop_weights(). Every line is active for the whole
     // run: the excitation start and stop times bound only the precomputed,
     // already-windowed drive arrays. One work-item advances one complete
     // line.
@@ -120,35 +121,29 @@ update_transmission_line_magnetic = {
 
         // Replace the terminal current with the Ampere-loop current from
         // the four magnetic Yee edges surrounding the source E edge.
+        // Weights image the sample missing on a PMC wall; the lower index
+        // is clamped because its weight is zero on a domain minimum.
+        int a0 = tl_info[i * $NY_TLINFO + 8];
+        int a1 = tl_info[i * $NY_TLINFO + 9];
+        int b0 = tl_info[i * $NY_TLINFO + 10];
+        int b1 = tl_info[i * $NY_TLINFO + 11];
+        int xl = x > 0 ? x - 1 : 0;
+        int yl = y > 0 ? y - 1 : 0;
+        int zl = z > 0 ? z - 1 : 0;
         if (polarisation == 0) {
-            if (y == 0 || z == 0) {
-                current[antenna] = 0;
-            }
-            else {
-                current[antenna] =
-                    dy * (Hy[IDX3D_FIELDS(x,y,z-1)] - Hy[IDX3D_FIELDS(x,y,z)]) +
-                    dz * (Hz[IDX3D_FIELDS(x,y,z)] - Hz[IDX3D_FIELDS(x,y-1,z)]);
-            }
+            current[antenna] =
+                dy * (b0 * Hy[IDX3D_FIELDS(x,y,zl)] - b1 * Hy[IDX3D_FIELDS(x,y,z)]) +
+                dz * (a1 * Hz[IDX3D_FIELDS(x,y,z)] - a0 * Hz[IDX3D_FIELDS(x,yl,z)]);
         }
         else if (polarisation == 1) {
-            if (x == 0 || z == 0) {
-                current[antenna] = 0;
-            }
-            else {
-                current[antenna] =
-                    dx * (Hx[IDX3D_FIELDS(x,y,z)] - Hx[IDX3D_FIELDS(x,y,z-1)]) +
-                    dz * (Hz[IDX3D_FIELDS(x-1,y,z)] - Hz[IDX3D_FIELDS(x,y,z)]);
-            }
+            current[antenna] =
+                dx * (a1 * Hx[IDX3D_FIELDS(x,y,z)] - a0 * Hx[IDX3D_FIELDS(x,y,zl)]) +
+                dz * (b0 * Hz[IDX3D_FIELDS(xl,y,z)] - b1 * Hz[IDX3D_FIELDS(x,y,z)]);
         }
         else {
-            if (x == 0 || y == 0) {
-                current[antenna] = 0;
-            }
-            else {
-                current[antenna] =
-                    dx * (Hx[IDX3D_FIELDS(x,y-1,z)] - Hx[IDX3D_FIELDS(x,y,z)]) +
-                    dy * (Hy[IDX3D_FIELDS(x,y,z)] - Hy[IDX3D_FIELDS(x-1,y,z)]);
-            }
+            current[antenna] =
+                dx * (b0 * Hx[IDX3D_FIELDS(x,yl,z)] - b1 * Hx[IDX3D_FIELDS(x,y,z)]) +
+                dy * (a1 * Hy[IDX3D_FIELDS(x,y,z)] - a0 * Hy[IDX3D_FIELDS(xl,y,z)]);
         }
 
         // Advance all non-terminal transmission-line current samples.

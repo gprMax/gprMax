@@ -162,6 +162,23 @@ class TestVoltageSource:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "command,payload",
+    [
+        ("#hertzian_dipole", "z 0 0 0 wf1 1e-9"),
+        ("#magnetic_dipole", "y 0 0 0 wf1 0"),
+        ("#transmission_line", "x 0 0 0 50 wf1 1e-9"),
+    ],
+)
+def test_source_start_without_stop_reports_incomplete_window(multicmds_template, command, payload):
+    multicmds_template[command] = [payload]
+
+    with pytest.raises(ValueError, match=rf"{command}.*both start and stop") as exc:
+        process_multicmds(multicmds_template)
+
+    assert payload in str(exc.value)
+
+
 class TestHertzianDipole:
     def test_five_token_short_form(self, multicmds_template):
         multicmds_template["#hertzian_dipole"] = ["z 0.01 0.02 0.03 wf1"]
