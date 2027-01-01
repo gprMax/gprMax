@@ -24,7 +24,7 @@ import numpy as np
 
 from gprMax.utilities.utilities import handle_plot_output
 
-from ..Utilities.outputfiles_merge import get_output_data
+from ..Utilities.outputfiles_merge import _grid_group, get_output_data
 from ..Utilities.receiver_identity import (
     natural_key,
     receiver_catalogue,
@@ -38,11 +38,12 @@ from ..Utilities.trace_time import (
 )
 
 
-def gather_receiver_outputs(filename, rxcomponent, *, return_time_offset=False):
+def gather_receiver_outputs(filename, rxcomponent, *, return_time_offset=False, grid_path="/"):
     """Gather one component from all receivers without duplicating rx1."""
     with h5py.File(filename, "r") as output:
-        rxs = output.get("rxs", {})
-        nrx = int(output.attrs.get("nrx", 0))
+        grid = _grid_group(output, grid_path)
+        rxs = grid.get("rxs", {})
+        nrx = int(grid.attrs.get("nrx", 0))
         receivers = [key for key in sorted(rxs, key=natural_key) if receiver_recorded(rxs[key])]
         has_receivers = len(rxs) > 0
 
@@ -59,7 +60,7 @@ def gather_receiver_outputs(filename, rxcomponent, *, return_time_offset=False):
     for key in receivers:
         rx = int(key.removeprefix("rx"))
         outputdata, candidate_dt, candidate_offset = get_output_data(
-            filename, rx, rxcomponent, return_time_offset=True
+            filename, rx, rxcomponent, return_time_offset=True, grid_path=grid_path
         )
         if dt is not None and (
             not np.isclose(dt, candidate_dt, rtol=1e-12, atol=0.0)
@@ -260,6 +261,11 @@ def main(argv=None):
         dest="output_dir",
         help="output directory for saved plots",
     )
+    parser.add_argument(
+        "--grid",
+        default="/",
+        help="HDF5 grid path (default: /)",
+    )
     args = parser.parse_args(argv)
 
     if args.output_dir is not None and not str(args.output_dir).strip():
@@ -281,6 +287,7 @@ def main(argv=None):
             args.rx_component,
             trace_group=args.trace_group,
             return_time_offset=True,
+            grid_path=args.grid,
         )
         return mpl_plot(
             args.outputfile,
@@ -297,7 +304,7 @@ def main(argv=None):
         parser.error("Vtotal requires --trace-group")
     elif args.gather:
         rxsgather, dt, offset = gather_receiver_outputs(
-            args.outputfile, args.rx_component, return_time_offset=True
+            args.outputfile, args.rx_component, return_time_offset=True, grid_path=args.grid
         )
         return mpl_plot(
             args.outputfile,
@@ -312,8 +319,9 @@ def main(argv=None):
         )
     else:
         with h5py.File(args.outputfile, "r") as f:
-            rxs = f.get("rxs", {})
-            nrx = int(f.attrs.get("nrx", 0))
+            grid = _grid_group(f, args.grid)
+            rxs = grid.get("rxs", {})
+            nrx = int(grid.attrs.get("nrx", 0))
             receivers = [key for key in sorted(rxs, key=natural_key) if receiver_recorded(rxs[key])]
             has_receivers = len(rxs) > 0
         if nrx == 0 or not has_receivers:
@@ -326,7 +334,11 @@ def main(argv=None):
         for key in receivers:
             rx = int(key.removeprefix("rx"))
             outputdata, dt, offset = get_output_data(
-                args.outputfile, rx, args.rx_component, return_time_offset=True
+                args.outputfile,
+                rx,
+                args.rx_component,
+                return_time_offset=True,
+                grid_path=args.grid,
             )
             plotted = mpl_plot(
                 args.outputfile,

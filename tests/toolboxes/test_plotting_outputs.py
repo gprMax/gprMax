@@ -798,3 +798,51 @@ def test_plot_ascan_strips_legacy_out_extension(tmp_path, input_name, expected_p
 
     assert (tmp_path / expected_png).is_file()
     assert not (tmp_path / f"{input_name}_rxs_rx1.png").exists()
+
+
+def _write_subgrid_bscan_h5(filename, grid_path="subgrids/fine"):
+    with h5py.File(filename, "w") as output:
+        output.attrs["Iterations"] = 2
+        output.attrs["nrx"] = 0
+        output.attrs["dt"] = 1e-10
+        subgrid = output.require_group(grid_path)
+        subgrid.attrs["Iterations"] = 2
+        subgrid.attrs["nrx"] = 1
+        subgrid.attrs["dt"] = 1e-10
+        rx1 = subgrid.create_group("rxs/rx1")
+        rx1.attrs["Name"] = "fine_rx"
+        field = rx1.create_dataset("Ez", data=np.array([[1.0, 2.0], [3.0, 4.0]]))
+        field.attrs["SampleInterval"] = 1e-10
+        field.attrs["TimeSampleOffset"] = 0.0
+        field.attrs["Quantity"] = "Ez"
+
+
+def test_plot_bscan_main_supports_subgrid_via_grid_option(tmp_path):
+    from gprMax.toolboxes.Plotting.plot_Bscan import main as bscan_main
+
+    filename = tmp_path / "subgrid_bscan.h5"
+    _write_subgrid_bscan_h5(filename, "subgrids/fine")
+    out_dir = tmp_path / "plots"
+
+    plt.close("all")
+    try:
+        pyplot = bscan_main([str(filename), "Ez", "--grid", "subgrids/fine", "-o", str(out_dir)])
+        pyplot.close("all")
+        pyplot = bscan_main(
+            [str(filename), "Ez", "-gather", "--grid", "subgrids/fine", "-o", str(out_dir)]
+        )
+    finally:
+        plt.close("all")
+
+    assert (out_dir / "subgrid_bscan_rx1.png").exists()
+    assert (out_dir / "subgrid_bscan_gathered.png").exists()
+
+
+def test_plot_bscan_main_rejects_missing_grid_path(tmp_path):
+    from gprMax.toolboxes.Plotting.plot_Bscan import main as bscan_main
+
+    filename = tmp_path / "subgrid_missing.h5"
+    _write_subgrid_bscan_h5(filename, "subgrids/fine")
+
+    with pytest.raises(ValueError, match="was not found"):
+        bscan_main([str(filename), "Ez", "--grid", "subgrids/missing", "-save"])
