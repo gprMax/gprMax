@@ -22,6 +22,7 @@ shipped code instead of being transcribed. Only the per-timestep arithmetic is
 overridden, and each override maps onto a device operation:
 
     gather_taps      slice extraction + FIR filter + transverse blend
+    gather_smoothed  the same, with the filter also acting along the face
     bilinear_interp  coarse main grid values -> fine subgrid resolution
     spline_rows/columns  separable higher-order FITPACK interpolation
     time_blend       previous/current main grid timestep weighting
@@ -53,6 +54,7 @@ from scipy.interpolate import InterpolatedUnivariateSpline
 
 from gprMax.subgrids.precursor_nodes import (
     PrecursorNodes,
+    PrecursorNodesCurlFree,
     PrecursorNodesEqualResolution,
     PrecursorNodesFiltered,
     calculate_weighting_coefficients,
@@ -129,6 +131,17 @@ def _axis_weights(src, tgt):
     return np.ascontiguousarray(p, dtype=np.int32), np.ascontiguousarray(w)
 
 
+def _linear_taps(weights):
+    """Index and weight arrays equivalent to a matrix of degree-one weights.
+
+    Each row has at most two neighbouring nonzero entries, which sum to one.
+    """
+    if weights.shape[1] < 2:
+        raise ValueError("A CUDA subgrid must span at least two main grid cells along every axis")
+    p = np.minimum(np.argmax(weights != 0, axis=1), weights.shape[1] - 2)
+    return p.astype(np.int32), weights[np.arange(len(p)), p + 1]
+
+
 class CUDAPrecursorMixin:
     """Per-timestep precursor arithmetic, executed on the device.
 
@@ -142,6 +155,21 @@ class CUDAPrecursorMixin:
     # one. Set by the concrete subclass.
     N_TAPS_H = 2
     N_TAPS_E = 1
+    # Kernel that reads the main grid
+    GATHER = "gather_taps"
+
+    def _linear_axes(self, coords):
+        """Index and weight arrays of both axes for the bilinear kernel."""
+        x, z, x_sg, z_sg = coords
+        return _axis_weights(x, x_sg), _axis_weights(z, z_sg)
+
+    def _spline_axes(self, coords):
+        """Weight matrices of both axes for the spline kernels."""
+        x, z, x_sg, z_sg = coords
+        return (
+            _spline_axis_weights(x, x_sg, self.interpolation),
+            _spline_axis_weights(z, z_sg, self.interpolation),
+        )
 
     def setup_device(self, kernels, gpuarray, tpb=128):
         """Allocate device buffers and precompute launch descriptors.
@@ -155,7 +183,7 @@ class CUDAPrecursorMixin:
             gpuarray: the pycuda.gpuarray module.
             tpb: threads per block.
         """
-        self.k_gather = kernels["gather_taps"]
+        self.k_gather = kernels[self.GATHER]
         self.k_interp = kernels.get("bilinear_interp")
         self.k_rows = kernels.get("spline_rows")
         self.k_columns = kernels.get("spline_columns")
@@ -230,10 +258,8 @@ class CUDAPrecursorMixin:
             }
             d = self.desc[name]
             if coords is not None:
-                x, z, x_sg, z_sg = coords
                 if self.interpolation == 1:
-                    p, wx = _axis_weights(x, x_sg)
-                    q, wz = _axis_weights(z, z_sg)
+                    (p, wx), (q, wz) = self._linear_axes(coords)
                     d.update(
                         {
                             key: self.gpuarray.to_gpu(values)
@@ -241,12 +267,9 @@ class CUDAPrecursorMixin:
                         }
                     )
                 else:
-                    d["wx"] = self.gpuarray.to_gpu(
-                        _spline_axis_weights(x, x_sg, self.interpolation)
-                    )
-                    d["wz"] = self.gpuarray.to_gpu(
-                        _spline_axis_weights(z, z_sg, self.interpolation)
-                    )
+                    wx, wz = self._spline_axes(coords)
+                    d["wx"] = self.gpuarray.to_gpu(wx)
+                    d["wz"] = self.gpuarray.to_gpu(wz)
                     self.spline_scratch[name] = self.gpuarray.zeros((shape[0], n_b), fine.dtype)
 
             self.dev[name] = self.gpuarray.to_gpu(np.ascontiguousarray(fine))
@@ -443,3 +466,33 @@ class CUDAPrecursorNodesFiltered(CUDAPrecursorMixin, PrecursorNodesFiltered):
     @staticmethod
     def _e_weights():
         return (0.25, 0.5, 0.25)
+
+
+class CUDAPrecursorNodesCurlFree(CUDAPrecursorNodesFiltered, PrecursorNodesCurlFree):
+    """Precursors on the GPU that keep a static field free of circulation.
+
+    The normal filter and the transverse blend use the taps of the filtered
+    class. The planes and the interpolation weights come from
+    ``InnerSurfaceTransfer``, so rows hold (x, z) weight matrices in the last
+    two places of their coordinates, whose lengths are the fine extents.
+    """
+
+    GATHER = "gather_smoothed"
+
+    def __init__(self, fdtd_grid, sub_grid):
+        super().__init__(fdtd_grid, sub_grid)
+        self.electric_slices = self._rows((self.G.Ex, self.G.Ey, self.G.Ez), magnetic=False)
+        self.magnetic_slices = self._rows((self.G.Hx, self.G.Hy, self.G.Hz), magnetic=True)
+
+    def _rows(self, fields, magnetic):
+        return [
+            [f"{name}_1", (None, None, *weights), *planes, fields[component]]
+            for name, component, planes, weights in self.transfer.samples(magnetic)
+        ]
+
+    def _linear_axes(self, coords):
+        return _linear_taps(coords[2]), _linear_taps(coords[3])
+
+    def _spline_axes(self, coords):
+        # The kernels index rows first, and PyCUDA keeps the memory order
+        return np.ascontiguousarray(coords[2]), np.ascontiguousarray(coords[3])

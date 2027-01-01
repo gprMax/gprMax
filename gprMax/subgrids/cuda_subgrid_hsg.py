@@ -75,6 +75,7 @@ class CUDASubGridHSG(SubGridHSG, CUDAGrid):
             ratio=self.ratio,
             is_os_sep=self.is_os_sep,
             n_boundary_cells=self.n_boundary_cells,
+            os_samples=self.os_samples,
             i0=self.i0, j0=self.j0, k0=self.k0,
             i1=self.i1, j1=self.j1, k1=self.k1,
             sub_shape=(self.nx + 1, self.ny + 1, self.nz + 1),

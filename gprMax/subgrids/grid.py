@@ -61,6 +61,10 @@ class SubGridBaseGrid(FDTDGrid, ABC):
         # Number of subgrid grid cells between the IS and OS
         self.s_is_os_sep = self.is_os_sep * self.ratio
 
+        # Subgrid samples averaged along each main grid edge on the OS: 1 takes
+        # the centre sample. PrecursorNodesCurlFree sets it to the ratio.
+        self.os_samples = 1
+
         # Distance from OS to PML or the edge of the grid when PML is off
         self.pml_separation = kwargs["pml_separation"]
 

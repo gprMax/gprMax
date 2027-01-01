@@ -24,6 +24,7 @@ from gprMax.cuda_opencl import knl_subgrid_hsg, knl_subgrid_precursors
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.subgrids.grid import SubGridBaseGrid
 from gprMax.subgrids.precursor_nodes import PrecursorNodes
+from gprMax.subgrids.surface_transfer import allows_curl_free_transfer
 
 from ..updates.cuda_updates import CUDAUpdates
 
@@ -37,6 +38,7 @@ INTERFACE_KNLS = {
 
 PRECURSOR_KNLS = {
     "gather_taps": knl_subgrid_precursors.gather_taps,
+    "gather_smoothed": knl_subgrid_precursors.gather_smoothed,
     "bilinear_interp": knl_subgrid_precursors.bilinear_interp,
     "spline_rows": knl_subgrid_precursors.spline_rows,
     "spline_columns": knl_subgrid_precursors.spline_columns,
@@ -111,6 +113,8 @@ class CUDASubgridUpdater(CUDAUpdates):
 
         self.knls_precursor = {}
         for name, knl in PRECURSOR_KNLS.items():
+            if name.startswith("gather_") and name != self.precursors.GATHER:
+                continue
             if name == "bilinear_interp" and self.grid.interpolation != 1:
                 continue
             if name.startswith("spline_") and self.grid.interpolation <= 1:
@@ -302,6 +306,7 @@ def create_cuda_updates(model, subgrid_hsg_cls):
     """
     from .cuda_precursor_nodes import (
         CUDAPrecursorNodes,
+        CUDAPrecursorNodesCurlFree,
         CUDAPrecursorNodesEqualResolution,
         CUDAPrecursorNodesFiltered,
     )
@@ -319,8 +324,12 @@ def create_cuda_updates(model, subgrid_hsg_cls):
         for sg in model.subgrids:
             if sg.equal_resolution:
                 cls = CUDAPrecursorNodesEqualResolution
+            elif not sg.filter:
+                cls = CUDAPrecursorNodes
+            elif allows_curl_free_transfer(model.G, sg):
+                cls = CUDAPrecursorNodesCurlFree
             else:
-                cls = CUDAPrecursorNodesFiltered if sg.filter else CUDAPrecursorNodes
+                cls = CUDAPrecursorNodesFiltered
             precursors = cls(model.G, sg)
 
             sgu = CUDASubgridUpdater(sg, precursors, model.G, shared=updates)

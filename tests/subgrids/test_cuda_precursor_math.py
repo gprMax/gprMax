@@ -6,7 +6,13 @@ import numpy as np
 import pytest
 from scipy.interpolate import RectBivariateSpline
 
-from gprMax.subgrids.cuda_precursor_nodes import _descriptor, _spline_axis_weights
+from gprMax.subgrids.cuda_precursor_nodes import (
+    CUDAPrecursorNodesCurlFree,
+    _descriptor,
+    _linear_taps,
+    _spline_axis_weights,
+)
+from gprMax.subgrids.precursor_nodes import PrecursorNodesCurlFree
 
 pytestmark = pytest.mark.unit
 
@@ -88,3 +94,58 @@ def test_cpu_api_actually_accepts_all_five_spline_degrees():
     # Confirm that the CPU really uses the option, not only that it parses it.
     for a, b in itertools.combinations(results, 2):
         assert np.max(np.abs(a - b)) > 0.01
+
+
+def _smoothed_gather(field, slices, taps):
+    """What the gather_smoothed kernel computes from its flat descriptors."""
+    flat, total = field.ravel(), 0
+    for slc, tap in zip(slices, taps):
+        base, sa, sb, na, nb = _descriptor(field.shape, slc)
+        for da, wa in ((-1, 0.25), (0, 0.5), (1, 0.25)):
+            for db, wb in ((-1, 0.25), (0, 0.5), (1, 0.25)):
+                at = base + sa * (np.arange(na)[:, None] + da) + sb * (np.arange(nb) + db)
+                total = total + tap * wa * wb * flat[at]
+    return total
+
+
+@pytest.mark.parametrize("ratio,order", [(3, 1), (5, 1), (7, 1), (3, 3), (5, 5)])
+def test_curl_free_device_rows_reproduce_the_cpu_transfer(coupled_grids, ratio, order):
+    grids = coupled_grids(ratio=ratio, interpolation=order)
+    main, fine = grids.main, grids.sub
+    rng = np.random.default_rng(834)
+    for name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
+        values = getattr(main, name)
+        values[:] = rng.normal(size=values.shape)
+    cpu, device = PrecursorNodesCurlFree(main, fine), CUDAPrecursorNodesCurlFree(main, fine)
+    # Weights of the main grid planes below and above a lower and an upper face
+    near, far = (ratio // 2 + 1) / ratio, (ratio // 2) / ratio
+    PrecursorNodesCurlFree.update_electric(cpu)
+    PrecursorNodesCurlFree.update_magnetic(cpu)
+
+    rows = device.electric_slices + device.magnetic_slices
+    assert len(rows) == 24
+    for name, coords, *slices, field in rows:
+        wx, wz = device._spline_axes(coords)
+        assert wx.flags.c_contiguous and wz.flags.c_contiguous
+        if name.startswith("e"):
+            taps = device._e_weights()
+        else:
+            lower = any(face in name for face in ("left", "front", "bottom"))
+            taps = device._h_weights(*((near, far) if lower else (far, near)))
+        assert len(slices) == len(taps)
+        coarse = _smoothed_gather(field, slices, taps)
+        expected = getattr(cpu, name)
+        np.testing.assert_allclose(wx @ coarse @ wz.T, expected, rtol=1e-12, atol=1e-12, err_msg=name)
+        if order == 1:
+            # The bilinear kernel gets an index and a weight instead of a matrix
+            for weights in (wx, wz):
+                p, w = _linear_taps(weights)
+                rebuilt = np.zeros_like(weights)
+                rebuilt[np.arange(len(p)), p] = 1 - w
+                rebuilt[np.arange(len(p)), p + 1] = w
+                np.testing.assert_allclose(rebuilt, weights, atol=1e-14)
+
+
+def test_linear_taps_reject_a_subgrid_one_cell_wide():
+    with pytest.raises(ValueError, match="at least two main grid cells"):
+        _linear_taps(np.ones((3, 1)))

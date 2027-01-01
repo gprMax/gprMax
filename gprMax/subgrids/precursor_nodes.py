@@ -20,6 +20,8 @@ import logging
 import numpy as np
 from scipy import interpolate
 
+from .surface_transfer import InnerSurfaceTransfer
+
 logger = logging.getLogger(__name__)
 
 
@@ -834,3 +836,31 @@ class PrecursorNodesFiltered(PrecursorNodesBase):
         f_m = 0.25 * f_u_1 + 0.5 * f_u_2 + 0.25 * f_u_3
 
         return f_m
+
+
+class PrecursorNodesCurlFree(PrecursorNodesFiltered):
+    """Filtered precursors that keep a static field free of circulation.
+
+    See ``surface_transfer`` for the method, and ``InnerSurfaceTransfer.suits``
+    for the models that use it. The Outer Surface must average along each main
+    grid edge at the same time: either half alone is unstable.
+    """
+
+    def __init__(self, fdtd_grid, sub_grid):
+        super().__init__(fdtd_grid, sub_grid)
+        self.transfer = InnerSurfaceTransfer(sub_grid, self.dtype)
+        sub_grid.os_samples = self.ratio
+
+    def update_electric(self):
+        """Move the current E samples into history and take new ones."""
+
+        self.update_previous_timestep_fields(self.fn_e)
+        for name, field in self.transfer.electric((self.G.Ex, self.G.Ey, self.G.Ez)):
+            setattr(self, f"{name}_1", field)
+
+    def update_magnetic(self):
+        """Move the current H samples into history and take new ones."""
+
+        self.update_previous_timestep_fields(self.fn_m)
+        for name, field in self.transfer.magnetic((self.G.Hx, self.G.Hy, self.G.Hz)):
+            setattr(self, f"{name}_1", field)

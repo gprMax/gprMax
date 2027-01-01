@@ -22,8 +22,14 @@ from gprMax.model import Model
 from gprMax.subgrids.grid import SubGridBaseGrid
 
 from ..updates.cpu_updates import CPUUpdates
-from .precursor_nodes import PrecursorNodes, PrecursorNodesEqualResolution, PrecursorNodesFiltered
+from .precursor_nodes import (
+    PrecursorNodes,
+    PrecursorNodesCurlFree,
+    PrecursorNodesEqualResolution,
+    PrecursorNodesFiltered,
+)
 from .subgrid_hsg import SubGridHSG
+from .surface_transfer import allows_curl_free_transfer
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +52,10 @@ def create_updates(model: Model):
         if sg_type == SubGridHSG and sg.equal_resolution:
             precursors = PrecursorNodesEqualResolution(model.G, sg)
         elif sg_type == SubGridHSG and sg.filter:
-            precursors = PrecursorNodesFiltered(model.G, sg)
+            if allows_curl_free_transfer(model.G, sg):
+                precursors = PrecursorNodesCurlFree(model.G, sg)
+            else:
+                precursors = PrecursorNodesFiltered(model.G, sg)
         elif sg_type == SubGridHSG:
             precursors = PrecursorNodes(model.G, sg)
         else:

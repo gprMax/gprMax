@@ -129,6 +129,8 @@ def test_factory_cleans_parent_and_registered_children_on_setup_error(monkeypatc
     child_factory = Mock(return_value=child)
     monkeypatch.setattr(hsg, "CUDASubgridUpdater", child_factory)
     precursor_factory = Mock(return_value=precursors)
+    # The stub grid has no materials to choose the transfer from
+    monkeypatch.setattr(hsg, "allows_curl_free_transfer", lambda main_grid, subgrid: False)
     monkeypatch.setattr(cuda_precursor_nodes, "CUDAPrecursorNodesFiltered", precursor_factory)
     failing_call = {
         "coefficients": grid.htod_mat_coeff_arrays,

@@ -6,7 +6,12 @@ import pytest
 
 import gprMax
 from gprMax.solvers import Solver
-from gprMax.subgrids.precursor_nodes import PrecursorNodes, PrecursorNodesEqualResolution, PrecursorNodesFiltered
+from gprMax.subgrids.precursor_nodes import (
+    PrecursorNodes,
+    PrecursorNodesCurlFree,
+    PrecursorNodesEqualResolution,
+    PrecursorNodesFiltered,
+)
 from gprMax.subgrids.subgrid_hsg import SubGridHSG
 
 pytestmark = [pytest.mark.gpu, pytest.mark.integration]
@@ -18,7 +23,8 @@ CASES = [(3, order, filtered) for order in range(1, 6) for filtered in (False, T
 ]
 
 
-def scene(ratio=3, order=1, filtered=True):
+def scene(ratio=3, order=1, filtered=True, metal=False):
+    """Two sources and receivers around a subgrid, with a metal plate across its lower x face if asked."""
     model = gprMax.Scene()
     for obj in (
         gprMax.Domain(p1=(0.096, 0.090, 0.084)),
@@ -40,6 +46,8 @@ def scene(ratio=3, order=1, filtered=True):
     for owner, point, axis in ((model, (0.021, 0.036, 0.039), "z"), (fine, (0.045, 0.045, 0.042), "x")):
         owner.add(gprMax.Waveform(wave_type="ricker", amp=1, freq=4e9, id="pulse"))
         owner.add(gprMax.HertzianDipole(p1=point, polarisation=axis, waveform_id="pulse"))
+    if metal:
+        model.add(gprMax.Box(p1=(0.027, 0.045, 0.045), p2=(0.033, 0.048, 0.048), material_id="pec"))
     model.add(gprMax.Rx(p1=(0.072, 0.039, 0.039), id="outer"))
     fine.add(gprMax.Rx(p1=(0.048, 0.048, 0.045), id="inner"))
     return model
@@ -67,6 +75,7 @@ def compare_fields(expected, actual, *, rtol=1e-9):
         np.testing.assert_allclose(actual[name], expected[name], rtol=rtol, atol=rtol * max(peak, 1e-30), err_msg=name)
 
 
+@pytest.mark.parametrize("metal", [False, True])
 @pytest.mark.parametrize("ratio,order,filtered", CASES)
 def test_cuda_random_precursors_and_interfaces_match_cpu(
     tmp_path,
@@ -75,6 +84,7 @@ def test_cuda_random_precursors_and_interfaces_match_cpu(
     ratio,
     order,
     filtered,
+    metal,
 ):
     class Finished(Exception):
         pass
@@ -84,12 +94,16 @@ def test_cuda_random_precursors_and_interfaces_match_cpu(
     def probe(solver, iterator):
         parent, child = solver.updates, solver.updates.updaters[0]
         main, fine, device = parent.grid, child.grid, child.precursors
-        cls = (
-            PrecursorNodesEqualResolution
-            if fine.equal_resolution
-            else (PrecursorNodesFiltered if fine.filter else PrecursorNodes)
-        )
+        if fine.equal_resolution:
+            cls = PrecursorNodesEqualResolution
+        elif not fine.filter:
+            cls = PrecursorNodes
+        else:
+            # Metal on the Inner Surface keeps the earlier transfer
+            cls = PrecursorNodesFiltered if metal else PrecursorNodesCurlFree
+        assert type(device).__name__ == "CUDA" + cls.__name__
         cpu = cls(main, fine)
+        assert fine.os_samples == (ratio if cls is PrecursorNodesCurlFree else 1)
         try:
             for _ in range(2):
                 for name in FIELDS:
@@ -150,7 +164,7 @@ def test_cuda_random_precursors_and_interfaces_match_cpu(
 
     monkeypatch.setattr(Solver, "solve", probe)
     with pytest.raises(Finished):
-        run(scene(ratio, order, filtered), tmp_path / "probe", gpu_device)
+        run(scene(ratio, order, filtered, metal), tmp_path / "probe", gpu_device)
 
 
 @pytest.mark.parametrize("ratio,order,filtered", CASES)
