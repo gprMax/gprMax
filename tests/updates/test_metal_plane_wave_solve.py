@@ -35,7 +35,7 @@ except Exception:
     HAS_METAL = False
 
 
-def _standard_scene():
+def _standard_scene(vector=(1, 0, 0)):
     scene = gprMax.Scene()
     scene.add(gprMax.Discretisation(p1=(1e-3, 1e-3, 1e-3)))
     scene.add(gprMax.Domain(p1=(0.02, 0.02, 0.02)))
@@ -46,7 +46,7 @@ def _standard_scene():
         gprMax.DiscretePlaneWaveVector(
             p1=(0.004, 0.004, 0.004),
             p2=(0.016, 0.016, 0.016),
-            m_vec=(1, 0, 0),
+            m_vec=vector,
             psi=90,
             waveform_id="pulse",
         )
@@ -95,7 +95,11 @@ def _axial_dispersive_scene():
 @pytest.mark.skipif(not HAS_METAL, reason="No Apple Metal device/PyObjC available")
 @pytest.mark.parametrize(
     "case,scene_factory",
-    [("standard", _standard_scene), ("axial_dispersive", _axial_dispersive_scene)],
+    [
+        ("standard", _standard_scene),
+        ("signed", lambda: _standard_scene((-2, 3, -5))),
+        ("axial_dispersive", _axial_dispersive_scene),
+    ],
 )
 def test_metal_plane_wave_matches_cpu(tmp_path, case, scene_factory):
     cpu_path = tmp_path / f"cpu_{case}"

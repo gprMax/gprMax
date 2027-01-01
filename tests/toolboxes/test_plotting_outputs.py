@@ -30,7 +30,9 @@ import numpy as np
 import pytest
 from matplotlib.figure import Figure
 
-from gprMax.toolboxes.Plotting.plot_Ascan import fft_plot_range, mpl_plot
+from gprMax.toolboxes.Plotting.plot_Ascan import fft_plot_range
+from gprMax.toolboxes.Plotting.plot_Ascan import main as plot_ascan_main
+from gprMax.toolboxes.Plotting.plot_Ascan import mpl_plot
 from gprMax.toolboxes.Plotting.plot_Bscan import gather_receiver_outputs
 from gprMax.toolboxes.Plotting.plot_source_wave import check_timewindow
 from gprMax.toolboxes.Plotting.plot_source_wave import mpl_plot as plot_source_wave
@@ -166,6 +168,43 @@ def test_plot_ascan_fft_of_impulse_plots_all_nonnegative_bins(tmp_path, samples)
 
     allfreqs = np.fft.fftfreq(samples, dt)
     np.testing.assert_array_equal(freqs, allfreqs[allfreqs >= 0])
+
+
+@pytest.mark.parametrize(
+    ("outputs", "fft", "axes_count"),
+    [(["Ex"], False, 1), (["Ex"], True, 2), (["Ex", "Ey"], False, 6)],
+)
+def test_plot_ascan_keeps_same_named_receivers_in_separate_figures(
+    tmp_path, outputs, fft, axes_count
+):
+    def make_output(stem, peak):
+        filename = tmp_path / (stem + ".h5")
+        with h5py.File(filename, "w") as output:
+            output.attrs["nrx"] = 1
+            output.attrs["dt"] = 1e-10
+            rx = output.create_group("rxs/rx1")
+            rx.attrs["Name"] = "same receiver"
+            for component in ("Ex", "Ey"):
+                rx.create_dataset(component, data=[0.0, peak, 0.0, -peak])
+        return filename
+
+    first = make_output("first", 1.0)
+    second = make_output("second", 2.0)
+    plt.close("all")
+    try:
+        first_fig = mpl_plot(first, outputs, fft=fft, show=False).gcf()
+        second_fig = mpl_plot(second, outputs, fft=fft, show=False).gcf()
+
+        assert first_fig is not second_fig
+        assert len(first_fig.axes) == len(second_fig.axes) == axes_count
+        assert first_fig.get_label() == second_fig.get_label() == "/rxs/rx1/ - same receiver"
+        np.testing.assert_array_equal(first_fig.axes[0].lines[0].get_ydata(), [0, 1, 0, -1])
+        np.testing.assert_array_equal(second_fig.axes[0].lines[0].get_ydata(), [0, 2, 0, -2])
+        for stem in ("first", "second"):
+            png = tmp_path / f"{stem}_rxs_rx1.png"
+            assert png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    finally:
+        plt.close("all")
 
 
 def test_plot_ascan_single_output_missing_reports_correct_receiver(tmp_path):
@@ -316,6 +355,7 @@ def test_plot_ascan_all_unrecorded_receivers_raises_value_error(tmp_path):
 
 def test_plot_bscan_trace_group_rx_prefix(tmp_path):
     from gprMax.toolboxes.Plotting.plot_Bscan import mpl_plot as bscan_plot
+
     filename = tmp_path / "bscan_rx.h5"
     with h5py.File(filename, "w") as output:
         output.attrs["nrx"] = 1
@@ -337,6 +377,279 @@ def test_plot_bscan_trace_group_rx_prefix(tmp_path):
     pyplot.close("all")
 
 
+def _write_bscan_h5(filename):
+    with h5py.File(filename, "w") as output:
+        output.attrs["Iterations"] = 2
+        output.attrs["nrx"] = 1
+        output.attrs["dt"] = 1e-10
+        rx1 = output.create_group("rxs/rx1")
+        rx1.attrs["Name"] = "surface"
+        field = rx1.create_dataset("Ez", data=np.array([[1.0, 2.0], [3.0, 4.0]]))
+        field.attrs["SampleInterval"] = 1e-10
+        field.attrs["TimeSampleOffset"] = 0.0
+        field.attrs["Quantity"] = "Ez"
+
+
+def test_plot_bscan_main_accepts_argv_and_saves_to_output_dir(tmp_path):
+    from gprMax.toolboxes.Plotting.plot_Bscan import main as bscan_main
+
+    filename = tmp_path / "bscan_cli.h5"
+    _write_bscan_h5(filename)
+    out_dir = tmp_path / "plots"
+
+    plt.close("all")
+    pyplot = bscan_main([str(filename), "Ez", "-o", str(out_dir)])
+    pyplot.close("all")
+
+    assert (out_dir / "bscan_cli_rx1.png").exists()
+    assert not (tmp_path / "bscan_cli_rx1.png").exists()
+
+
+@pytest.mark.parametrize("flag", ["--output-dir", "--output"])
+def test_plot_bscan_main_long_flags_accepted(tmp_path, flag):
+    from gprMax.toolboxes.Plotting.plot_Bscan import main as bscan_main
+
+    filename = tmp_path / "bscan_long.h5"
+    _write_bscan_h5(filename)
+    out_dir = tmp_path / "custom_out"
+
+    plt.close("all")
+    pyplot = bscan_main([str(filename), "Ez", "-gather", flag, str(out_dir)])
+    pyplot.close("all")
+
+    assert (out_dir / "bscan_long_gathered.png").exists()
+
+
+def test_plot_bscan_main_nested_directory_creation(tmp_path):
+    from gprMax.toolboxes.Plotting.plot_Bscan import main as bscan_main
+
+    filename = tmp_path / "bscan_nested.h5"
+    _write_bscan_h5(filename)
+    out_dir = tmp_path / "nested" / "deep" / "plots"
+
+    plt.close("all")
+    pyplot = bscan_main([str(filename), "Ez", "-o", str(out_dir)])
+    pyplot.close("all")
+
+    assert (out_dir / "bscan_nested_rx1.png").exists()
+
+
+def test_plot_bscan_empty_output_dir_rejected(tmp_path):
+    from gprMax.toolboxes.Plotting.plot_Bscan import main as bscan_main
+
+    filename = tmp_path / "bscan_empty_dir.h5"
+    _write_bscan_h5(filename)
+
+    with pytest.raises(ValueError, match="Output directory cannot be empty"):
+        bscan_main([str(filename), "Ez", "-o", ""])
+
+
+def test_plot_bscan_default_saves_next_to_file_when_save_flag(tmp_path):
+    from gprMax.toolboxes.Plotting.plot_Bscan import main as bscan_main
+
+    filename = tmp_path / "bscan_default.h5"
+    _write_bscan_h5(filename)
+
+    plt.close("all")
+    pyplot = bscan_main([str(filename), "Ez", "-save"])
+    pyplot.close("all")
+
+    assert (tmp_path / "bscan_default_rx1.png").exists()
+
+
+@pytest.mark.parametrize("ext", [".h5", ".out"])
+def test_plot_bscan_main_preserves_dotted_filenames(tmp_path, ext):
+    from gprMax.toolboxes.Plotting.plot_Bscan import main as bscan_main
+
+    file_v1 = tmp_path / f"model.v1{ext}"
+    file_v2 = tmp_path / f"model.v2{ext}"
+    _write_bscan_h5(file_v1)
+    _write_bscan_h5(file_v2)
+    out_dir = tmp_path / "plots"
+
+    plt.close("all")
+    try:
+        bscan_main([str(file_v1), "Ez", "-o", str(out_dir)])
+        plt.close("all")
+        bscan_main([str(file_v2), "Ez", "-o", str(out_dir)])
+    finally:
+        plt.close("all")
+
+    assert (out_dir / "model.v1_rx1.png").exists()
+    assert (out_dir / "model.v2_rx1.png").exists()
+    assert not (out_dir / "model_rx1.png").exists()
+
+
+@pytest.mark.parametrize("link_kind", ["symlink", "hardlink"])
+def test_plot_bscan_output_dir_rejects_input_alias(tmp_path, link_kind):
+    from gprMax.toolboxes.Plotting.plot_Bscan import main as bscan_main
+
+    filename = tmp_path / "bscan_alias.h5"
+    _write_bscan_h5(filename)
+    original_bytes = filename.read_bytes()
+
+    out_dir = tmp_path / "plots"
+    out_dir.mkdir()
+    alias_png = out_dir / "bscan_alias_rx1.png"
+    if link_kind == "symlink":
+        alias_png.symlink_to(filename)
+    else:
+        os.link(filename, alias_png)
+
+    plt.close("all")
+    try:
+        with pytest.raises(ValueError, match="must not overwrite an input file"):
+            bscan_main([str(filename), "Ez", "-o", str(out_dir)])
+    finally:
+        plt.close("all")
+
+    assert filename.read_bytes() == original_bytes
+
+
+def _create_ascan_test_file(path):
+    with h5py.File(path, "w") as output:
+        output.attrs["nrx"] = 2
+        output.attrs["dt"] = 1e-10
+        rx1 = output.create_group("rxs/rx1")
+        rx1.create_dataset("Ez", data=[1.0, 2.0, 3.0])
+        rx2 = output.create_group("rxs/rx2")
+        rx2.create_dataset("Ez", data=[4.0, 5.0, 6.0])
+    return path
+
+
+def test_plot_ascan_main_accepts_argv_and_saves_to_output_dir(tmp_path):
+    input_dir = tmp_path / "models"
+    input_dir.mkdir()
+    ascan_file = _create_ascan_test_file(input_dir / "sim.h5")
+    output_dir = tmp_path / "plots"
+
+    try:
+        plot_ascan_main([str(ascan_file), "--outputs", "Ez", "-o", str(output_dir)])
+    finally:
+        plt.close("all")
+
+    assert (output_dir / "sim_rxs_rx1.png").exists()
+    assert (output_dir / "sim_rxs_rx2.png").exists()
+    assert not list(input_dir.glob("*.png"))
+
+
+def test_plot_ascan_main_long_flags_accepted(tmp_path):
+    ascan_file = _create_ascan_test_file(tmp_path / "sim.h5")
+    output_dir = tmp_path / "plots_long"
+
+    try:
+        plot_ascan_main([str(ascan_file), "--outputs", "Ez", "--output-dir", str(output_dir)])
+    finally:
+        plt.close("all")
+
+    assert (output_dir / "sim_rxs_rx1.png").exists()
+    assert (output_dir / "sim_rxs_rx2.png").exists()
+
+
+def test_plot_ascan_main_nested_directory_creation(tmp_path):
+    ascan_file = _create_ascan_test_file(tmp_path / "sim.h5")
+    nested_dir = tmp_path / "deep" / "nested" / "plots"
+
+    try:
+        plot_ascan_main([str(ascan_file), "--outputs", "Ez", "--output", str(nested_dir)])
+    finally:
+        plt.close("all")
+
+    assert (nested_dir / "sim_rxs_rx1.png").exists()
+    assert (nested_dir / "sim_rxs_rx2.png").exists()
+
+
+def test_plot_ascan_empty_output_dir_rejected(tmp_path):
+    ascan_file = _create_ascan_test_file(tmp_path / "sim.h5")
+    with pytest.raises(ValueError, match="Output directory cannot be empty"):
+        plot_ascan_main([str(ascan_file), "--outputs", "Ez", "-o", ""])
+
+    with pytest.raises(ValueError, match="Output directory cannot be empty"):
+        plot_ascan_main([str(ascan_file), "--outputs", "Ez", "--output-dir", "   "])
+
+    with pytest.raises(ValueError, match="Output directory cannot be empty"):
+        mpl_plot(ascan_file, ["Ez"], show=False, output_dir="")
+
+
+def test_plot_ascan_default_saves_next_to_file_when_save_flag(tmp_path):
+    ascan_file = _create_ascan_test_file(tmp_path / "sim.h5")
+    try:
+        plot_ascan_main([str(ascan_file), "--outputs", "Ez", "-save"])
+    finally:
+        plt.close("all")
+
+    assert (tmp_path / "sim_rxs_rx1.png").exists()
+    assert (tmp_path / "sim_rxs_rx2.png").exists()
+
+
+@pytest.mark.parametrize("ext", [".h5", ".out"])
+def test_plot_ascan_main_preserves_dotted_filenames(tmp_path, ext):
+    input_dir = tmp_path / "models"
+    input_dir.mkdir()
+    file_v1 = _create_ascan_test_file(input_dir / f"model.v1{ext}")
+    file_v2 = _create_ascan_test_file(input_dir / f"model.v2{ext}")
+    output_dir = tmp_path / "plots"
+
+    try:
+        plot_ascan_main([str(file_v1), "--outputs", "Ez", "-o", str(output_dir)])
+        plt.close("all")
+        plot_ascan_main([str(file_v2), "--outputs", "Ez", "-o", str(output_dir)])
+    finally:
+        plt.close("all")
+
+    assert (output_dir / "model.v1_rxs_rx1.png").exists()
+    assert (output_dir / "model.v2_rxs_rx1.png").exists()
+    assert not (output_dir / "model_rxs_rx1.png").exists()
+
+
+@pytest.mark.parametrize("ext", [".h5", ".out"])
+def test_plot_ascan_mpl_plot_preserves_dotted_filenames(tmp_path, ext):
+    input_dir = tmp_path / "models"
+    input_dir.mkdir()
+    file_v1 = _create_ascan_test_file(input_dir / f"model.v1{ext}")
+    file_v2 = _create_ascan_test_file(input_dir / f"model.v2{ext}")
+    output_dir = tmp_path / "plots_api"
+
+    try:
+        mpl_plot(file_v1, ["Ez"], show=False, output_dir=output_dir)
+        plt.close("all")
+        mpl_plot(file_v2, ["Ez"], show=False, output_dir=output_dir)
+    finally:
+        plt.close("all")
+
+    assert (output_dir / "model.v1_rxs_rx1.png").exists()
+    assert (output_dir / "model.v2_rxs_rx1.png").exists()
+    assert not (output_dir / "model_rxs_rx1.png").exists()
+
+
+@pytest.mark.parametrize("link_kind", ["symlink", "hardlink"])
+def test_plot_ascan_output_dir_rejects_input_alias(tmp_path, link_kind):
+    input_dir = tmp_path / "models"
+    input_dir.mkdir()
+    ascan_file = _create_ascan_test_file(input_dir / "sim.h5")
+    original_bytes = ascan_file.read_bytes()
+
+    output_dir = tmp_path / "plots"
+    output_dir.mkdir()
+    alias_png = output_dir / "sim_rxs_rx1.png"
+    if link_kind == "symlink":
+        alias_png.symlink_to(ascan_file)
+    else:
+        os.link(ascan_file, alias_png)
+
+    plt.close("all")
+    try:
+        with pytest.raises(ValueError, match="must not overwrite an input file"):
+            plot_ascan_main([str(ascan_file), "--outputs", "Ez", "-o", str(output_dir)])
+        plt.close("all")
+        with pytest.raises(ValueError, match="must not overwrite an input file"):
+            mpl_plot(ascan_file, ["Ez"], show=False, output_dir=output_dir)
+    finally:
+        plt.close("all")
+
+    assert ascan_file.read_bytes() == original_bytes
+
+
 def test_handle_plot_output_rejects_input_alias(tmp_path):
     fig = plt.figure()
     input_file = tmp_path / "plot.png"
@@ -344,7 +657,9 @@ def test_handle_plot_output_rejects_input_alias(tmp_path):
 
     initial_figs = set(plt.get_fignums())
     with pytest.raises(ValueError, match="must not overwrite an input file"):
-        handle_plot_output(plt, fig, str(input_file), suffix="", show=False, input_filenames=[input_file])
+        handle_plot_output(
+            plt, fig, str(input_file), suffix="", show=False, input_filenames=[input_file]
+        )
     assert set(plt.get_fignums()) == initial_figs - {fig.number}
 
 
@@ -357,7 +672,9 @@ def test_handle_plot_output_rejects_destination_aliasing_input_hdf5(tmp_path):
 
     initial_figs = set(plt.get_fignums())
     with pytest.raises(ValueError, match="must not overwrite an input file"):
-        handle_plot_output(plt, fig, str(sim_file), suffix="_rx1", show=False, input_filenames=[sim_file])
+        handle_plot_output(
+            plt, fig, str(sim_file), suffix="_rx1", show=False, input_filenames=[sim_file]
+        )
     assert set(plt.get_fignums()) == initial_figs - {fig.number}
 
 

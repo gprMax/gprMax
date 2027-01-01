@@ -15,7 +15,7 @@ import h5py
 import numpy as np
 import pytest
 
-from gprMax.toolboxes.Utilities.outputfiles_segy import export_segy, main
+from gprMax.toolboxes.Utilities.outputfiles_segy import _gpr_sampling, export_segy, main
 
 
 def _write_output(
@@ -356,3 +356,77 @@ def test_export_segy_preserves_destination_on_publication_failure(tmp_path, monk
         export_segy(files, destination, 1, "Ez", overwrite=True)
 
     assert destination.read_bytes() == previous
+
+
+def test_export_gpr_profile_preserves_exact_integer_ps_count_and_summary(tmp_path):
+    files = [tmp_path / f"scan{number}.h5" for number in range(1, 3)]
+    for number, filename in enumerate(files, start=1):
+        _write_output(filename, number, dt=1e-12, samples=32)
+
+    destination = tmp_path / "scan_Ez_gpr_exact.sgy"
+    summary = export_segy(files, destination, 1, "Ez", profile="gpr")
+    raw = destination.read_bytes()
+
+    assert summary.sample_interval == pytest.approx(1e-12)
+    assert summary.sample_count == 32
+    assert len(raw) == 3200 + 400 + 2 * (240 + 32 * 4)
+
+    binary = raw[3200:3600]
+    assert _read("H", binary, 16) == 1
+    assert _read("H", binary, 20) == 32
+
+    trace_size = 240 + 32 * 4
+    for index in range(2):
+        start = 3600 + index * trace_size
+        header = raw[start : start + 240]
+        samples = np.frombuffer(raw[start + 240 : start + trace_size], dtype=">f4")
+        assert _read("H", header, 114) == 32
+        np.testing.assert_array_equal(samples, np.arange(32) + 10 * (index + 1))
+
+
+def test_export_gpr_profile_keeps_exact_duration_endpoint_when_resampling(tmp_path):
+    files = [tmp_path / "scan1.h5"]
+    _write_output(files[0], 1, dt=1.4e-12, samples=11)
+
+    destination = tmp_path / "scan_Ez_gpr_endpoint.sgy"
+    summary = export_segy(files, destination, 1, "Ez", profile="gpr")
+    raw = destination.read_bytes()
+
+    # 10 * 1.4 ps = 14.0 ps spans 15 samples at 1 ps (0..14 ps inclusive).
+    assert summary.sample_interval == pytest.approx(1e-12)
+    assert summary.sample_count == 15
+    assert len(raw) == 3200 + 400 + (240 + 15 * 4)
+
+    binary = raw[3200:3600]
+    assert _read("H", binary, 16) == 1
+    assert _read("H", binary, 20) == 15
+
+    header = raw[3600 : 3600 + 240]
+    samples = np.frombuffer(raw[3600 + 240 :], dtype=">f4")
+    assert _read("H", header, 114) == 15
+    assert samples[-1] == pytest.approx(20.0)
+
+
+def test_export_gpr_profile_skips_resampling_for_large_exact_integer_ps(tmp_path, monkeypatch):
+    files = [tmp_path / "scan1.h5"]
+    _write_output(files[0], 1, dt=7.456e-9, samples=10)
+
+    def fail_interp(*args, **kwargs):
+        raise AssertionError("unexpected resampling for exact integer-picosecond dt")
+
+    monkeypatch.setattr("gprMax.toolboxes.Utilities.outputfiles_segy.np.interp", fail_interp)
+
+    destination = tmp_path / "scan_Ez_gpr_large_dt.sgy"
+    summary = export_segy(files, destination, 1, "Ez", profile="gpr")
+    raw = destination.read_bytes()
+
+    assert summary.sample_interval == pytest.approx(7.456e-9)
+    assert summary.sample_count == 10
+    assert _read("H", raw[3200:3600], 16) == 7456
+    samples = np.frombuffer(raw[3600 + 240 :], dtype=">f4")
+    np.testing.assert_array_equal(samples, np.arange(10) + 10)
+
+
+def test_gpr_sampling_rejects_65536_samples_for_exact_integer_ps():
+    with pytest.raises(ValueError, match="65535"):
+        _gpr_sampling(65_536, 9e-12)

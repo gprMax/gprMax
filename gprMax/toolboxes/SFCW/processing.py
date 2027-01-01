@@ -18,6 +18,7 @@ reuse these loaders and the time-first array convention.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from numbers import Integral
 from pathlib import Path
 
 import h5py
@@ -107,6 +108,13 @@ def _text(value) -> str:
 def _normalise_path(path: str) -> str:
     value = "/" + str(path).strip("/")
     return value if value != "/" else value
+
+
+def _positive_integer(value, name: str) -> int:
+    """Return a positive Python int, accepting integral NumPy scalars."""
+    if isinstance(value, bool) or not isinstance(value, Integral) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return int(value)
 
 
 def list_sources(filename: str | Path) -> list[str]:
@@ -328,8 +336,7 @@ def engineering_dft(
             w = np.exp(-2j * np.pi * steps[0] * dt)
             raw = np.asarray(czt(values, m=requested.size, w=w, a=a, axis=0), dtype=np.complex128)
         else:
-            if not isinstance(block_size, int) or block_size <= 0:
-                raise ValueError("block_size must be a positive integer")
+            block_size = _positive_integer(block_size, "block_size")
             indices = np.arange(sample_count, dtype=np.float64)
             raw = np.empty((requested.size,) + values.shape[1:], dtype=np.complex128)
             for start in range(0, requested.size, block_size):
@@ -430,8 +437,7 @@ def homodyne_frequency_response(
     supply two independent quadratures; direct spectral evaluation supports it.
     """
 
-    if not isinstance(cycles, int) or cycles <= 0:
-        raise ValueError("cycles must be a positive integer")
+    cycles = _positive_integer(cycles, "cycles")
     if source.samples.ndim != 1:
         raise ValueError("the source excitation must be a one-dimensional time history")
     if not np.isclose(source.dt, receiver.dt, rtol=0, atol=32 * np.finfo(float).eps * source.dt):
@@ -552,8 +558,7 @@ def spectral_window(
     it does not normalise the sum or the window's squared magnitude.
     """
 
-    if not isinstance(count, int) or count <= 0:
-        raise ValueError("count must be a positive integer")
+    count = _positive_integer(count, "count")
     key = str(name).lower().replace("-", "")
     if key in {"rectangular", "rect", "boxcar", "none"}:
         weights = np.ones(count, dtype=np.float64)
@@ -606,8 +611,7 @@ def reconstruct_time_response(
         raise ValueError("time reconstruction requires increasing, uniformly spaced frequencies")
     if not np.all(np.isfinite(response)):
         raise ValueError("frequency response contains invalid values")
-    if not isinstance(zero_pad_factor, int) or zero_pad_factor <= 0:
-        raise ValueError("zero_pad_factor must be a positive integer")
+    zero_pad_factor = _positive_integer(zero_pad_factor, "zero_pad_factor")
     if not np.isfinite(time_shift):
         raise ValueError("time_shift must be finite")
 

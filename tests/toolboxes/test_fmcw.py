@@ -85,6 +85,15 @@ def test_chirp_uses_endpoint_exclusive_frequencies_and_physical_resolution():
     assert chirp.delay[-1] < chirp.samples / chirp.bandwidth
 
 
+def test_chirp_with_numpy_integer_samples_reconstructs_fast_time():
+    chirp = Chirp(100e6, 500e6, 1e-3, np.int64(8))
+    channel = _channel(chirp, np.ones(8, dtype=np.complex128))
+
+    result = reconstruct_fast_time(channel)
+
+    assert result.complex_envelope.shape == (8,)
+
+
 @pytest.mark.parametrize("receiver_offset", [0.0, -0.5], ids=["electric", "magnetic"])
 def test_corrected_and_legacy_hard_source_clocks_give_same_channel(tmp_path, receiver_offset):
     dt = 2e-11

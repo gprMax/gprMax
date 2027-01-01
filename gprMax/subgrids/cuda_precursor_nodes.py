@@ -204,8 +204,9 @@ class CUDAPrecursorMixin:
                 if sa is None:
                     sa, sb, n_a, n_b = s_a, s_b, na, nb
                 elif (s_a, s_b, na, nb) != (sa, sb, n_a, n_b):
-                    logger.exception(f"{name}: taps disagree on stride or extent")
-                    raise ValueError
+                    message = f"{name}: taps disagree on stride or extent"
+                    logger.error(message)
+                    raise ValueError(message)
             # Unused taps repeat the first base; their weight is zero
             while len(bases) < 4:
                 bases.append(bases[0])
@@ -213,7 +214,9 @@ class CUDAPrecursorMixin:
             fine = getattr(self, f"{name}_1")
             shape = (n_a, n_b) if coords is None else (len(coords[2]), len(coords[3]))
             if fine.shape != shape:
-                raise ValueError(f"{name}: interpolated shape {shape} does not match precursor {fine.shape}")
+                raise ValueError(
+                    f"{name}: interpolated shape {shape} does not match precursor {fine.shape}"
+                )
 
             self.desc[name] = {
                 "src": self._field_id[id(field)],
@@ -238,8 +241,12 @@ class CUDAPrecursorMixin:
                         }
                     )
                 else:
-                    d["wx"] = self.gpuarray.to_gpu(_spline_axis_weights(x, x_sg, self.interpolation))
-                    d["wz"] = self.gpuarray.to_gpu(_spline_axis_weights(z, z_sg, self.interpolation))
+                    d["wx"] = self.gpuarray.to_gpu(
+                        _spline_axis_weights(x, x_sg, self.interpolation)
+                    )
+                    d["wz"] = self.gpuarray.to_gpu(
+                        _spline_axis_weights(z, z_sg, self.interpolation)
+                    )
                     self.spline_scratch[name] = self.gpuarray.zeros((shape[0], n_b), fine.dtype)
 
             self.dev[name] = self.gpuarray.to_gpu(np.ascontiguousarray(fine))
@@ -247,7 +254,9 @@ class CUDAPrecursorMixin:
             self.dev_1[name] = self.gpuarray.to_gpu(np.ascontiguousarray(fine))
             # Ratio one gathers directly into the current precursor buffer:
             # there is no interpolation, filtering or extra device copy.
-            self.scratch[name] = self.dev_1[name] if coords is None else self.gpuarray.zeros((n_a, n_b), fine.dtype)
+            self.scratch[name] = (
+                self.dev_1[name] if coords is None else self.gpuarray.zeros((n_a, n_b), fine.dtype)
+            )
 
     # ------------------------------------------------------------ launching
     def _grid(self, total):
@@ -350,7 +359,11 @@ class CUDAPrecursorMixin:
 
         for obj in self.magnetic_slices:
             name = obj[0][:-2]
-            w = self.l_weight if ("left" in name or "bottom" in name or "front" in name) else self.r_weight
+            w = (
+                self.l_weight
+                if ("left" in name or "bottom" in name or "front" in name)
+                else self.r_weight
+            )
             c1, c2 = calculate_weighting_coefficients(w, self.ratio)
             self._gather(name, self._h_weights(c1, c2))
             self._interpolate(name)

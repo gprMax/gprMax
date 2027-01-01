@@ -46,7 +46,7 @@ import pytest
 from gprMax._version import __version__
 from gprMax.fields_outputs import Ix, Iy, Iz, store_outputs, write_hd5_data, write_hdf5_outputfile
 
-from .conftest import DL, DL_ANISO, DT
+from .conftest import DL, DL_ANISO, DT, FIELDS
 
 
 @pytest.fixture
@@ -219,9 +219,7 @@ class TestStoreOutputs:
 
     @pytest.mark.parametrize("name", ["Ex", "Ey", "Ez", "Hx", "Hy", "Hz"])
     def test_each_field_component_is_resolved_by_name(self, make_view_grid, make_rx, name):
-        """Expects the output key to select the matching grid array. The lookup
-        goes through ``locals()``, so the six local names must match the six
-        allowable outputs exactly. (6 parameter sets)"""
+        """The output key selects the matching grid array."""
         g = make_view_grid(nx=8, ny=8, nz=8)
         rx = make_rx(position=(1, 2, 3), outputs=(name,))
         g.rxs = [rx]
@@ -232,8 +230,7 @@ class TestStoreOutputs:
     def test_current_outputs_are_dispatched_to_the_module_functions(
         self, make_view_grid, make_rx, name
     ):
-        """Expects a key containing ``I`` to route to the module-level function
-        of the same name rather than to a grid array. (3 parameter sets)"""
+        """Current outputs use the corresponding magnetic-field contour."""
         g = make_view_grid(nx=8, ny=8, nz=8)
         rx = make_rx(position=(2, 2, 2), outputs=(name,))
         g.rxs = [rx]
@@ -248,6 +245,35 @@ class TestStoreOutputs:
         g.rxs = [rx]
         store_outputs(g, 0)
         assert all(rx.outputs[name][0] != 0 for name in ("Ex", "Ez"))
+
+    @pytest.mark.parametrize("dtype", [np.float32, np.float64])
+    def test_all_channels_with_muted_and_current_only_receivers(
+        self, make_view_grid, make_rx, dtype
+    ):
+        """Distinct fields and unequal cell sizes expose component and axis mix-ups."""
+        g = make_view_grid(dl=DL_ANISO, fill=False)
+        point = (2, 3, 4)
+        for value, name in enumerate(FIELDS, start=1):
+            field = getattr(g, name).astype(dtype)
+            field[point] = value
+            setattr(g, name, field)
+
+        muted = make_rx(ID="muted", outputs=())
+        full = make_rx(ID="all", position=point, outputs=FIELDS + ["Ix", "Iy", "Iz"])
+        loop = make_rx(ID="loop", position=point, outputs=("Iz",))
+        g.rxs = [muted, full, loop]
+        for rx in g.rxs:
+            rx.outputs = {name: values.astype(dtype) for name, values in rx.outputs.items()}
+
+        store_outputs(g, 1)
+
+        # Only H at the sampling point contributes; all neighbouring H values are zero.
+        dx, dy, dz = DL_ANISO
+        expected = [1, 2, 3, 4, 5, 6, 6 * dz - 5 * dy, 4 * dx - 6 * dz, 5 * dy - 4 * dx]
+        recorded = [values[1] for values in full.outputs.values()]
+        np.testing.assert_array_equal(recorded, np.asarray(expected, dtype=dtype))
+        np.testing.assert_array_equal(loop.outputs["Iz"], full.outputs["Iz"])
+        assert muted.outputs == {}
 
     def test_multiple_receivers_are_all_stored(self, make_view_grid, make_rx):
         """Expects each receiver to read its own cell."""

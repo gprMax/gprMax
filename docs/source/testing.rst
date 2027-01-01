@@ -69,8 +69,12 @@ The MPI extra is needed for the complete developer test suite. Core serial
 users do not need it.
 
 CI splits this coverage: ``tests.yml`` runs ``-m unit`` on multiple platforms;
-``pytest.yml`` runs ``-m "not unit and not gpu and not slow"``. Slow and real
-device tests require separate runs. Distributed fractal tests use Python 3.12
+``pytest.yml`` runs ``-m "not unit and not gpu and not slow"`` across four
+parallel jobs. Each test file runs in one job. The required ``CPU tests``
+check passes only when all four jobs succeed. The same marker expression
+runs the complete selection locally without any extra options.
+
+Slow and real device tests require separate runs. Distributed fractal tests use Python 3.12
 with FFTW and ``mpi4py-fft``; real parallel geometry/snapshot tests also require
 MPI-enabled HDF5/h5py. Run the complete locally available suite with:
 
@@ -164,10 +168,15 @@ an isolated environment before any test runs.
 
 The workflow uses ``auditwheel``, ``delvewheel``, and ``delocate`` through
 ``cibuildwheel`` to repair platform wheels and bundle permitted shared-library
-dependencies. ``twine check`` validates every wheel and source archive. Pull
-requests changing packaging, compiled code, toolboxes, or packaged examples
-trigger the workflow; it may also be run manually. The resulting archives are
-retained as workflow artifacts but are not automatically published to PyPI.
+dependencies. ``twine check`` validates every wheel and source archive.
+
+Pull requests trigger the full build for changes to packaging, compiled
+code, package data, packaged examples, package initialisation, entry points
+or the distribution tests. Most changes confined to Python modules run the
+normal source tests without rebuilding every wheel. The full build also
+runs weekly and can be started manually, for example when a Python change
+could affect an installed package. The resulting archives are retained as
+workflow artifacts but are not automatically published to PyPI.
 The separate, manually dispatched ``Release distributions`` workflow reuses
 these builders, verifies a complete version-matched artifact set, and can
 publish directly through an approval-gated PyPI job, with TestPyPI available

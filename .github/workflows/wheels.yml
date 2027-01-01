@@ -3,6 +3,10 @@ name: Binary distributions
 on:
   workflow_call:
   workflow_dispatch:
+  # Exercise the complete installed payload weekly, even when only ordinary
+  # Python modules have changed. Releases always call this workflow directly.
+  schedule:
+    - cron: "23 3 * * 1"
   pull_request:
     branches:
       - devel
@@ -10,13 +14,31 @@ on:
     paths:
       - ".github/workflows/wheels.yml"
       - ".github/workflows/release.yml"
+      - "AUTHORS.rst"
+      - "LICENSE"
+      - "README.rst"
       - "build_config.py"
       - "MANIFEST.in"
       - "packaging/**"
       - "packaging_config.py"
       - "pyproject.toml"
+      - "requirements.txt"
       - "setup.py"
+      # Keep native sources and package data. Re-include Python files
+      # controlling package discovery, version and installed entry points.
       - "gprMax/**"
+      - "!gprMax/**/*.py"
+      - "gprMax/**/__init__.py"
+      - "gprMax/**/__main__.py"
+      - "gprMax/_version.py"
+      - "gprMax/examples.py"
+      - "gprMax/gprMax.py"
+      - "gprMax/cython/**"
+      - "gprMax/toolboxes/**/examples/**"
+      # These modules are exercised directly by the installed-wheel smoke test.
+      - "gprMax/toolboxes/STLtoVoxel/**"
+      - "gprMax/toolboxes/SFCW/processing.py"
+      - "gprMax/toolboxes/Plotting/plot_port.py"
       - "examples/**"
       - "tests/wheel_smoke.py"
 

@@ -19,17 +19,18 @@ from string import Template
 
 # DEVICE-RESIDENT SOURCE INITIALISATION
 
-# The delayed waveform values are prepared once during model setup. This
-# kernel copies one whole- or half-timestep slice into samples S0 .. S0+M-1 of
-# the appropriate auxiliary grid (S0 = 0 except for the axial source grid) without a host-to-device transfer inside the
-# FDTD time loop.
+# Model setup supplies the projected histories and three staggered starts.
+# One launch prescribes M samples per component without copying the waveform
+# from the host during timestepping. Axial source lines use Sx = Sy = Sz.
 initialise_1d_source = {
     "args_cuda": Template(
         """
         __global__ void initialise_1d_source(
             const int N,
             const int M,
-            const int S0,
+            const int Sx,
+            const int Sy,
+            const int Sz,
             const int timestep,
             $REAL* __restrict__ fields,
             const $REAL* __restrict__ source_values
@@ -40,7 +41,9 @@ initialise_1d_source = {
         """
         const int N,
         const int M,
-        const int S0,
+        const int Sx,
+        const int Sy,
+        const int Sz,
         const int timestep,
         __global $REAL* restrict fields,
         __global const $REAL* restrict source_values
@@ -51,7 +54,9 @@ initialise_1d_source = {
         kernel void initialise_1d_source(
             device const int& N,
             device const int& M,
-            device const int& S0,
+            device const int& Sx,
+            device const int& Sy,
+            device const int& Sz,
             device const int& timestep,
             device $REAL* fields,
             device const $REAL* source_values,
@@ -67,7 +72,11 @@ initialise_1d_source = {
     if (i < count) {
         int component = i / M;
         int r = i - component * M;
-        fields[component * N + S0 + r] = source_values[timestep * count + i];
+        int first = component == 0 ? Sx : (component == 1 ? Sy : Sz);
+        // A reflected H band may start beyond M. Clear its unused bulk
+        // prefix; the three component bands never write each other's rows.
+        if (M + r < first) fields[component * N + M + r] = 0;
+        fields[component * N + first + r] = source_values[timestep * count + i];
     }
 """
     ),

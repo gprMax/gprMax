@@ -25,7 +25,12 @@ import numpy as np
 from gprMax.utilities.utilities import handle_plot_output
 
 from ..Utilities.outputfiles_merge import get_output_data
-from ..Utilities.receiver_identity import natural_key, receiver_catalogue, receiver_recorded, select_receiver
+from ..Utilities.receiver_identity import (
+    natural_key,
+    receiver_catalogue,
+    receiver_recorded,
+    select_receiver,
+)
 from ..Utilities.trace_time import (
     _missing_columns_are_valid,
     _missing_columns_match,
@@ -38,17 +43,15 @@ def gather_receiver_outputs(filename, rxcomponent, *, return_time_offset=False):
     with h5py.File(filename, "r") as output:
         rxs = output.get("rxs", {})
         nrx = int(output.attrs.get("nrx", 0))
-        receivers = [
-            key
-            for key in sorted(rxs, key=natural_key)
-            if receiver_recorded(rxs[key])
-        ]
+        receivers = [key for key in sorted(rxs, key=natural_key) if receiver_recorded(rxs[key])]
         has_receivers = len(rxs) > 0
 
     if nrx == 0 or not has_receivers:
         raise ValueError(f"No receivers found in {filename}")
     if not receivers:
-        raise ValueError(f"No recorded receivers found in {filename}; every receiver has Recorded=false")
+        raise ValueError(
+            f"No recorded receivers found in {filename}; every receiver has Recorded=false"
+        )
 
     traces = []
     dt = None
@@ -88,7 +91,9 @@ def _gathered_columns(output, count):
 def _validate_missing_traces(filename, outputdata, rxnumber, rxcomponent, trace_group):
     with h5py.File(filename, "r") as output:
         if trace_group == "gathered":
-            valid = _missing_columns_match(outputdata, _gathered_columns(output, outputdata.shape[1]))
+            valid = _missing_columns_match(
+                outputdata, _gathered_columns(output, outputdata.shape[1])
+            )
         else:
             if trace_group is None:
                 path = f"rxs/rx{rxnumber}"
@@ -98,9 +103,13 @@ def _validate_missing_traces(filename, outputdata, rxnumber, rxcomponent, trace_
                     path = select_receiver(receiver_catalogue(output), path).path
             group = output.get(path)
             dataset = group.get(rxcomponent) if isinstance(group, h5py.Group) else None
-            valid = isinstance(dataset, h5py.Dataset) and _missing_columns_are_valid(dataset, outputdata)
+            valid = isinstance(dataset, h5py.Dataset) and _missing_columns_are_valid(
+                dataset, outputdata
+            )
         if not valid:
-            raise ValueError(f"Trace data contain NaN or infinite values: {trace_group or rxnumber} in {filename}")
+            raise ValueError(
+                f"Trace data contain NaN or infinite values: {trace_group or rxnumber} in {filename}"
+            )
 
 
 def mpl_plot(
@@ -112,6 +121,7 @@ def mpl_plot(
     show=True,
     trace_group=None,
     time_offset=None,
+    output_dir=None,
 ):
     """Creates a plot of the B-scan.
 
@@ -127,10 +137,18 @@ def mpl_plot(
         trace_group: optional HDF5 group for a terminal-voltage B-scan.
         time_offset: physical sample-zero time from the loader. Without it,
             use the legacy receiver component convention (voltage defaults to zero).
+        output_dir: Path or str of output directory for saved plots. Defaults
+            to None (saving in the same directory as ``filename``).
 
     Returns:
         plt: matplotlib plot object.
     """
+
+    if output_dir is not None:
+        if not str(output_dir).strip():
+            raise ValueError("Output directory cannot be empty")
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
 
     file = Path(filename)
     outputdata = np.asarray(outputdata)
@@ -190,12 +208,22 @@ def mpl_plot(
         cb.set_label("Voltage [V]")
 
     suffix = f"_{safe_trace_id}"
-    handle_plot_output(plt, fig, str(file), suffix=suffix, show=show, input_filenames=[file])
+    save_base = (output_dir / file.name) if output_dir is not None else file
+    handle_plot_output(plt, fig, str(save_base), suffix=suffix, show=show, input_filenames=[file])
 
     return plt
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    """Plot B-scan from command-line arguments.
+
+    Args:
+        argv: argument list excluding the program name. Defaults to
+            ``sys.argv[1:]`` when None, matching ``argparse`` behaviour.
+
+    Returns:
+        plt: matplotlib plot object from :func:`mpl_plot`.
+    """
     # Parse command line arguments
     parser = argparse.ArgumentParser(
         description="Plots a B-scan image.",
@@ -224,7 +252,20 @@ if __name__ == "__main__":
         default=False,
         help="save plot directly to file, i.e. do not display",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "-o",
+        "--output-dir",
+        "--output",
+        default=None,
+        dest="output_dir",
+        help="output directory for saved plots",
+    )
+    args = parser.parse_args(argv)
+
+    if args.output_dir is not None and not str(args.output_dir).strip():
+        raise ValueError("Output directory cannot be empty")
+
+    show = not (args.save or args.output_dir is not None)
 
     if args.trace_group is not None:
         if args.gather:
@@ -241,15 +282,16 @@ if __name__ == "__main__":
             trace_group=args.trace_group,
             return_time_offset=True,
         )
-        mpl_plot(
+        return mpl_plot(
             args.outputfile,
             outputdata,
             dt,
             1,
             args.rx_component,
-            show=not args.save,
+            show=show,
             trace_group=args.trace_group,
             time_offset=offset,
+            output_dir=args.output_dir,
         )
     elif args.rx_component == "Vtotal":
         parser.error("Vtotal requires --trace-group")
@@ -257,25 +299,22 @@ if __name__ == "__main__":
         rxsgather, dt, offset = gather_receiver_outputs(
             args.outputfile, args.rx_component, return_time_offset=True
         )
-        mpl_plot(
+        return mpl_plot(
             args.outputfile,
             rxsgather,
             dt,
             1,
             args.rx_component,
-            show=not args.save,
+            show=show,
             trace_group="gathered",
             time_offset=offset,
+            output_dir=args.output_dir,
         )
     else:
         with h5py.File(args.outputfile, "r") as f:
             rxs = f.get("rxs", {})
             nrx = int(f.attrs.get("nrx", 0))
-            receivers = [
-                key
-                for key in sorted(rxs, key=natural_key)
-                if receiver_recorded(rxs[key])
-            ]
+            receivers = [key for key in sorted(rxs, key=natural_key) if receiver_recorded(rxs[key])]
             has_receivers = len(rxs) > 0
         if nrx == 0 or not has_receivers:
             raise ValueError(f"No receivers found in {args.outputfile}")
@@ -283,17 +322,24 @@ if __name__ == "__main__":
             raise ValueError(
                 f"No recorded receivers found in {args.outputfile}; every receiver has Recorded=false"
             )
+        plotted = None
         for key in receivers:
             rx = int(key.removeprefix("rx"))
             outputdata, dt, offset = get_output_data(
                 args.outputfile, rx, args.rx_component, return_time_offset=True
             )
-            mpl_plot(
+            plotted = mpl_plot(
                 args.outputfile,
                 outputdata,
                 dt,
                 rx,
                 args.rx_component,
-                show=not args.save,
+                show=show,
                 time_offset=offset,
+                output_dir=args.output_dir,
             )
+        return plotted
+
+
+if __name__ == "__main__":
+    main()
