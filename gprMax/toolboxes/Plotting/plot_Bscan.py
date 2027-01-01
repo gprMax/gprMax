@@ -112,6 +112,25 @@ def _validate_missing_traces(filename, outputdata, rxnumber, rxcomponent, trace_
             )
 
 
+def _depth_edges(time_edges, layers, halfspace_velocity):
+    """Convert two-way sample-bin boundaries to depth below the surface."""
+    layers = np.asarray(layers, dtype=float).reshape(-1, 2)
+    thickness, layer_velocity = layers.T
+    velocities = np.append(layer_velocity, halfspace_velocity)
+    if not np.all(np.isfinite(velocities) & (velocities > 0)):
+        raise ValueError("Depth velocities must be finite and positive")
+    if not np.all(np.isfinite(thickness) & (thickness > 0)):
+        raise ValueError("Layer thicknesses must be finite and positive")
+
+    layer_top = np.r_[0.0, np.cumsum(thickness)]
+    layer_time = np.r_[0.0, np.cumsum(2 * (thickness / layer_velocity))]
+    layer_index = np.searchsorted(layer_time[1:], time_edges, side="right")
+    return (
+        layer_top[layer_index]
+        + (time_edges - layer_time[layer_index]) * velocities[layer_index] / 2
+    )
+
+
 def mpl_plot(
     filename,
     outputdata,
@@ -122,6 +141,9 @@ def mpl_plot(
     trace_group=None,
     time_offset=None,
     output_dir=None,
+    *,
+    depth_layers=(),
+    halfspace_velocity=None,
 ):
     """Creates a plot of the B-scan.
 
@@ -139,6 +161,8 @@ def mpl_plot(
             use the legacy receiver component convention (voltage defaults to zero).
         output_dir: Path or str of output directory for saved plots. Defaults
             to None (saving in the same directory as ``filename``).
+        depth_layers: finite (thickness in m, velocity in m/s) layers from the surface down.
+        halfspace_velocity: velocity in m/s below the finite layers. Providing it enables depth plotting.
 
     Returns:
         plt: matplotlib plot object.
@@ -164,7 +188,17 @@ def mpl_plot(
     if not np.isfinite(time_offset):
         raise ValueError("B-scan time offset must be finite")
 
+    time_edges = time_offset + (np.arange(outputdata.shape[0] + 1) - 0.5) * dt
+    if halfspace_velocity is None and len(depth_layers):
+        raise ValueError("Layered depth plotting requires a half-space velocity")
+    depth_edges = (
+        _depth_edges(time_edges, depth_layers, halfspace_velocity)
+        if halfspace_velocity is not None
+        else None
+    )
     trace_id = str(trace_group).strip("/") if trace_group else f"rx{rxnumber}"
+    if depth_edges is not None:
+        trace_id += "_depth"
     safe_trace_id = trace_id.replace("/", "_")
     fig = plt.figure(
         num=f"{file.stem} - {trace_id}",
@@ -176,28 +210,27 @@ def mpl_plot(
     if not np.isfinite(colour_limit) or colour_limit == 0:
         colour_limit = 1
 
-    plt.imshow(
-        outputdata,
-        extent=[
-            0,
-            outputdata.shape[1],
-            time_offset + (outputdata.shape[0] - 0.5) * dt,
-            time_offset - 0.5 * dt,
-        ],
-        interpolation="nearest",
-        aspect="auto",
-        cmap="seismic",
-        vmin=-colour_limit,
-        vmax=colour_limit,
-    )
-    plt.xlabel("Trace number")
-    plt.ylabel("Time [s]")
-
-    # Grid properties
     ax = fig.gca()
+    colour = {"cmap": "seismic", "vmin": -colour_limit, "vmax": colour_limit}
+    if depth_edges is None:
+        image = ax.imshow(
+            outputdata,
+            extent=[0, outputdata.shape[1], time_edges[-1], time_edges[0]],
+            interpolation="nearest",
+            aspect="auto",
+            **colour,
+        )
+        ax.set_ylabel("Time [s]")
+    else:
+        image = ax.pcolormesh(
+            np.arange(outputdata.shape[1] + 1), depth_edges, outputdata, shading="flat", **colour
+        )
+        ax.set_ylim(depth_edges[-1], depth_edges[0])
+        ax.set_ylabel("Depth [m]")
+    ax.set_xlabel("Trace number")
     ax.grid(which="both", axis="both", linestyle="-.")
 
-    cb = plt.colorbar()
+    cb = fig.colorbar(image, ax=ax)
     if "E" in rxcomponent:
         cb.set_label("Field strength [V/m]")
     elif "H" in rxcomponent:
@@ -260,7 +293,28 @@ def main(argv=None):
         dest="output_dir",
         help="output directory for saved plots",
     )
+    parser.add_argument(
+        "--depth-layer",
+        action="append",
+        nargs=2,
+        type=float,
+        default=[],
+        metavar=("THICKNESS_M", "VELOCITY_MPS"),
+        help="finite layer, repeat from the surface down",
+    )
+    parser.add_argument(
+        "--halfspace-velocity",
+        type=float,
+        metavar="MPS",
+        help="plot depth using this velocity below the finite layers",
+    )
     args = parser.parse_args(argv)
+    if args.depth_layer and args.halfspace_velocity is None:
+        parser.error("--depth-layer requires --halfspace-velocity")
+    depth_options = {
+        "depth_layers": args.depth_layer,
+        "halfspace_velocity": args.halfspace_velocity,
+    }
 
     if args.output_dir is not None and not str(args.output_dir).strip():
         raise ValueError("Output directory cannot be empty")
@@ -292,6 +346,7 @@ def main(argv=None):
             trace_group=args.trace_group,
             time_offset=offset,
             output_dir=args.output_dir,
+            **depth_options,
         )
     elif args.rx_component == "Vtotal":
         parser.error("Vtotal requires --trace-group")
@@ -309,6 +364,7 @@ def main(argv=None):
             trace_group="gathered",
             time_offset=offset,
             output_dir=args.output_dir,
+            **depth_options,
         )
     else:
         with h5py.File(args.outputfile, "r") as f:
@@ -337,6 +393,7 @@ def main(argv=None):
                 show=show,
                 time_offset=offset,
                 output_dir=args.output_dir,
+                **depth_options,
             )
         return plotted
 

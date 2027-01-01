@@ -82,6 +82,20 @@ receivers rejects mismatched time axes. For Python callers,
 Direct matrix plotting without an explicit offset uses the receiver-component
 convention; terminal voltages should always use the offset from the loader.
 
+For a zero-offset scan over horizontal layers, plot a depth axis with layer
+thicknesses in metres and propagation velocities in metres per second:
+
+.. code-block:: console
+
+    python -m gprMax.toolboxes.Plotting.plot_Bscan scan_merged.h5 Ez -save \
+        --depth-layer 0.25 1.5e8 --depth-layer 0.5 1e8 --halfspace-velocity 8e7
+
+List finite layers from the surface down. For a homogeneous medium, supply
+only ``--halfspace-velocity``. The conversion uses vertical two-way travel
+time and treats time zero as the surface. It uses the stored sampling
+interval and time offset. Output image names include ``_depth``. Use traces
+referenced to the surface when the acquisition includes an antenna delay.
+
 plot_port.py
 ------------
 
