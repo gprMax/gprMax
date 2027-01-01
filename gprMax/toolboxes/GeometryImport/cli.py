@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 from pathlib import Path
 
@@ -79,70 +80,102 @@ def _add_mesh_commands(parent):
     convert.add_argument("--supersample", type=int, default=1)
 
 
-def _volume(args, parser=None):
-    volume = load_label_volume(args.source, unit=args.unit)
-    if args.action == "inspect":
-        print(
-            json.dumps(
-                {
-                    "format": volume.source_format,
-                    "shape": list(volume.labels.shape),
-                    "spacing_m": list(volume.spacing_m),
-                    "first_cell_centre_m": list(volume.first_cell_centre_m),
-                    "labels": [int(value) for value in np.unique(volume.labels)],
-                    "label_names": dict(volume.label_names),
-                },
-                indent=2,
+def _prepare_template(writer, source_obj, destination, overwrite, parser):
+    try:
+        print(writer(source_obj, destination, overwrite=overwrite))
+    except FileExistsError as exc:
+        if parser is not None:
+            parser.error(
+                f"Assignment template already exists: {exc}. Use --overwrite to replace it."
             )
-        )
-    elif args.action == "prepare":
-        try:
-            print(write_label_template(volume, args.assignments, overwrite=getattr(args, "overwrite", False)))
-        except FileExistsError as exc:
-            if parser is not None:
-                parser.error(f"Assignment template already exists: {exc}. Use --overwrite to replace it.")
-            raise
-    else:
-        result = convert_label_volume(args.source, args.assignments, args.output, unit=args.unit)
-        print(result.geometry_file)
+        raise
+
+
+def _volume(args, parser=None):
+    try:
+        if args.action == "inspect":
+            volume = load_label_volume(args.source, unit=args.unit)
+            print(
+                json.dumps(
+                    {
+                        "format": volume.source_format,
+                        "shape": list(volume.labels.shape),
+                        "spacing_m": list(volume.spacing_m),
+                        "first_cell_centre_m": list(volume.first_cell_centre_m),
+                        "labels": [int(value) for value in np.unique(volume.labels)],
+                        "label_names": dict(volume.label_names),
+                    },
+                    indent=2,
+                )
+            )
+        elif args.action == "prepare":
+            volume = load_label_volume(args.source, unit=args.unit)
+            _prepare_template(
+                write_label_template,
+                volume,
+                args.assignments,
+                getattr(args, "overwrite", False),
+                parser,
+            )
+        else:
+            result = convert_label_volume(
+                args.source, args.assignments, args.output, unit=args.unit
+            )
+            print(result.geometry_file)
+    except (csv.Error, OSError, ValueError, RuntimeError) as exc:
+        if parser is not None:
+            parser.error(str(exc))
+        raise
 
 
 def _mesh(args, parser=None):
-    source = load_mesh_source(
-        args.source,
-        unit=args.unit,
-        region_array=args.region_array,
-    )
-    if args.action == "inspect":
-        print(
-            json.dumps(
-                {
-                    "kind": source.kind,
-                    "regions": [region.__dict__ for region in source.regions],
-                    "cell_data": sorted(source.dataset.cell_data.keys()),
-                },
-                indent=2,
+    try:
+        if args.action == "inspect":
+            source = load_mesh_source(
+                args.source,
+                unit=args.unit,
+                region_array=args.region_array,
             )
-        )
-    elif args.action == "prepare":
-        try:
-            print(write_mesh_template(source, args.assignments, overwrite=getattr(args, "overwrite", False)))
-        except FileExistsError as exc:
-            if parser is not None:
-                parser.error(f"Assignment template already exists: {exc}. Use --overwrite to replace it.")
-            raise
-    else:
-        result = convert_mesh(
-            args.source,
-            args.assignments,
-            args.output,
-            voxel_size=_voxel_size(args.voxel_size),
-            unit=args.unit,
-            region_array=args.region_array,
-            pad_cells=args.pad_cells,
-            supersample=args.supersample,
-        )
-        print(result.geometry_file)
+            print(
+                json.dumps(
+                    {
+                        "kind": source.kind,
+                        "regions": [region.__dict__ for region in source.regions],
+                        "cell_data": sorted(source.dataset.cell_data.keys()),
+                    },
+                    indent=2,
+                )
+            )
+        elif args.action == "prepare":
+            source = load_mesh_source(
+                args.source,
+                unit=args.unit,
+                region_array=args.region_array,
+            )
+            _prepare_template(
+                write_mesh_template,
+                source,
+                args.assignments,
+                getattr(args, "overwrite", False),
+                parser,
+            )
+        else:
+            voxel_size = _voxel_size(args.voxel_size)
+            result = convert_mesh(
+                args.source,
+                args.assignments,
+                args.output,
+                voxel_size=voxel_size,
+                unit=args.unit,
+                region_array=args.region_array,
+                pad_cells=args.pad_cells,
+                supersample=args.supersample,
+            )
+            print(result.geometry_file)
+    except (argparse.ArgumentTypeError, csv.Error, OSError, ValueError, RuntimeError) as exc:
+        if parser is not None:
+            parser.error(str(exc))
+        raise
 
 
 def main(argv=None):
