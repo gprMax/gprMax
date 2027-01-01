@@ -10,6 +10,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 
 import h5py
@@ -27,6 +28,12 @@ def _text_attribute(value):
     if isinstance(value, bytes):
         return value.decode()
     return str(value)
+
+
+def _receiver_order(receiver):
+    name, _ = receiver
+    parts = re.split(r"(\d+)", name)
+    return [int(part) if index % 2 else part for index, part in enumerate(parts)], name
 
 
 def _default_config_path(outputfile):
@@ -82,7 +89,7 @@ def process_pattern(outputfile, configfile, destination):
             name = _text_attribute(group.attrs.get("Name", ""))
             if name.startswith(receiver_prefix):
                 receivers.append((name, group_name))
-        receivers.sort()
+        receivers.sort(key=_receiver_order)
 
         if len(receivers) != expected_receivers:
             raise ValueError(
