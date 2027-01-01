@@ -182,6 +182,21 @@ class TestProcessIncludeFiles:
         # Both lines from the included file appear, each newline-terminated
         assert out == ["#title: from include\n", "#domain: 0.2 0.2 0.2\n"]
 
+    def test_include_file_directory_is_rejected(self, tmp_path):
+        directory = tmp_path / "include_dir"
+        directory.mkdir()
+
+        with pytest.raises(ValueError, match="directory") as error:
+            process_include_files([f"#include_file: {directory}\n"])
+
+        assert str(directory) in str(error.value)
+
+    def test_missing_include_file_still_raises_file_not_found(self, tmp_path):
+        missing = tmp_path / "missing.in"
+
+        with pytest.raises(FileNotFoundError):
+            process_include_files([f"#include_file: {missing}\n"])
+
     def test_include_file_drops_comments_and_blanks(self, tmp_path):
         included = tmp_path / "with_comments.in"
         included.write_text("## this is a comment\n" "\n" "#title: kept\n" "## trailing comment\n")

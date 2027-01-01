@@ -135,28 +135,37 @@ store_current_outputs = {
     "func": Template(
         """
     // Stores only explicitly requested Ampere-loop current components. Each
-    // row of rxcurrentinfo is x, y, z, component (0=Ix, 1=Iy, 2=Iz).
+    // row of rxcurrentinfo is x, y, z, component (0=Ix, 1=Iy, 2=Iz), then
+    // the four FDTDGrid.current_loop_weights().
 
     $CUDA_IDX
 
     if (i < NCURRENT) {
-        int x = rxcurrentinfo[4 * i];
-        int y = rxcurrentinfo[4 * i + 1];
-        int z = rxcurrentinfo[4 * i + 2];
-        int component = rxcurrentinfo[4 * i + 3];
-        $REAL current = 0;
+        int x = rxcurrentinfo[8 * i];
+        int y = rxcurrentinfo[8 * i + 1];
+        int z = rxcurrentinfo[8 * i + 2];
+        int component = rxcurrentinfo[8 * i + 3];
+        int a0 = rxcurrentinfo[8 * i + 4];
+        int a1 = rxcurrentinfo[8 * i + 5];
+        int b0 = rxcurrentinfo[8 * i + 6];
+        int b1 = rxcurrentinfo[8 * i + 7];
+        // The lower weight is zero on a domain minimum, so clamp its index.
+        int xl = x > 0 ? x - 1 : 0;
+        int yl = y > 0 ? y - 1 : 0;
+        int zl = z > 0 ? z - 1 : 0;
+        $REAL current;
 
-        if (component == 0 && y != 0 && z != 0) {
-            current = dy * (Hy[IDX3D_FIELDS(x,y,z-1)] - Hy[IDX3D_FIELDS(x,y,z)])
-                    + dz * (Hz[IDX3D_FIELDS(x,y,z)] - Hz[IDX3D_FIELDS(x,y-1,z)]);
+        if (component == 0) {
+            current = dy * (b0 * Hy[IDX3D_FIELDS(x,y,zl)] - b1 * Hy[IDX3D_FIELDS(x,y,z)])
+                    + dz * (a1 * Hz[IDX3D_FIELDS(x,y,z)] - a0 * Hz[IDX3D_FIELDS(x,yl,z)]);
         }
-        else if (component == 1 && x != 0 && z != 0) {
-            current = dx * (Hx[IDX3D_FIELDS(x,y,z)] - Hx[IDX3D_FIELDS(x,y,z-1)])
-                    + dz * (Hz[IDX3D_FIELDS(x-1,y,z)] - Hz[IDX3D_FIELDS(x,y,z)]);
+        else if (component == 1) {
+            current = dx * (a1 * Hx[IDX3D_FIELDS(x,y,z)] - a0 * Hx[IDX3D_FIELDS(x,y,zl)])
+                    + dz * (b0 * Hz[IDX3D_FIELDS(xl,y,z)] - b1 * Hz[IDX3D_FIELDS(x,y,z)]);
         }
-        else if (component == 2 && x != 0 && y != 0) {
-            current = dx * (Hx[IDX3D_FIELDS(x,y-1,z)] - Hx[IDX3D_FIELDS(x,y,z)])
-                    + dy * (Hy[IDX3D_FIELDS(x,y,z)] - Hy[IDX3D_FIELDS(x-1,y,z)]);
+        else {
+            current = dx * (b0 * Hx[IDX3D_FIELDS(x,yl,z)] - b1 * Hx[IDX3D_FIELDS(x,y,z)])
+                    + dy * (a1 * Hy[IDX3D_FIELDS(x,y,z)] - a0 * Hy[IDX3D_FIELDS(xl,y,z)]);
         }
         rxcurrents[iteration * NCURRENT + i] = current;
     }
