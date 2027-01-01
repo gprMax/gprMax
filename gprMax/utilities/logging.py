@@ -137,7 +137,7 @@ def logging_config(
             filename = f"{name}-log-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}-{MPI.COMM_WORLD.rank}.txt"
         else:
             filename = name + "-log-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + ".txt"
-        handler = logging.FileHandler(filename, mode="w")
+        handler = logging.FileHandler(filename, mode="w", encoding="utf-8")
         formatter = logging.Formatter(format_full)
         handler.setLevel(logging.DEBUG)
         handler.setFormatter(formatter)

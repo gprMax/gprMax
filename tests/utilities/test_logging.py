@@ -43,3 +43,18 @@ def test_custom_formatter_handles_parameterised_messages():
 def test_logging_config_rejects_unknown_format_style():
     with pytest.raises(ValueError, match="format_style"):
         logging_config(format_style="unknown")
+
+
+def test_log_file_is_utf8_whatever_the_locale(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    logger = logging.getLogger("gprMax.utf8")
+    logging_config(name="gprMax.utf8", log_file=True)
+    try:
+        logger.info("material \u03b5-clay")
+    finally:
+        for handler in logger.handlers[:]:
+            handler.close()
+            logger.removeHandler(handler)
+
+    (log,) = tmp_path.glob("gprMax.utf8-log-*.txt")
+    assert "material \u03b5-clay" in log.read_text(encoding="utf-8")
