@@ -345,6 +345,7 @@ class FractalBox(GeometryUserObject):
                     if not volume_ready:
                         # Rank does not own any part of the extended volume.
                         continue
+                    previous_mask = self.volume.mask.copy()
                     if surface.surfaceID == "xminus":
                         surface.fractalrange = (
                             max(surface.fractalrange[0], 0),
@@ -825,6 +826,9 @@ class FractalBox(GeometryUserObject):
                                                     depth += 1
                                             k -= 1
                                         root += 1
+
+                    if surface.ID != "grass":
+                        self.volume.keep_other_faces(previous_mask)
 
                 if global_grass:
                     self._stamp_grass_global(grid, preclip_start, preclip_stop)
