@@ -92,6 +92,7 @@ def outputs_config(monkeypatch, tmp_path, request):
     model_cfg = SimpleNamespace(
         mode="3D",
         ompthreads=1,
+        model_num=0,
         appendmodelnumber="",
         output_file_path=tmp_path / "model",
         output_file_path_ext=tmp_path / "model.h5",
@@ -126,6 +127,7 @@ def outputs_config(monkeypatch, tmp_path, request):
         current_model=0,
         model_end=1,
         study=None,
+        geometry_view_files={},
     )
 
     monkeypatch.setattr(config, "sim_config", sim_cfg)

@@ -169,6 +169,17 @@ class TestSetFilename:
         view.set_filename()
         assert view.filename.name == "geo.vtkhdf"
 
+    @pytest.mark.parametrize("name", ["geo.vtkhdf", "geo.h5", "geo.vtk", "geo.VTK"])
+    def test_replaces_a_known_output_extension_with_the_model_number(
+        self, make_view_grid, outputs_config, name
+    ):
+        """Expects the extension dropped before the model number is appended,
+        so ``geo.vtk`` in model 2 is ``geo2.vtkhdf``, not ``geo.vtk2.vtkhdf``."""
+        outputs_config.model_config.appendmodelnumber = "2"
+        view = _ConcreteView(0, 0, 0, 4, 4, 4, 1, 1, 1, name, make_view_grid())
+        view.set_filename()
+        assert view.filename.name == "geo2.vtkhdf"
+
 
 class TestMetadataBasics:
     def test_records_the_gprmax_version(self, make_metadata):
@@ -726,12 +737,81 @@ class TestSaveGeometryViews:
         """Expects no error for a model with no geometry views."""
         assert save_geometry_views([]) is None
 
+    def test_does_not_warn_for_distinct_files(self, caplog):
+        """Expects no warning when every view writes its own file."""
+        views = [_SpyView("a.vtkhdf"), _SpyView("b.vtkhdf")]
+        with caplog.at_level(logging.WARNING, logger="gprMax.geometry_outputs.geometry_views"):
+            save_geometry_views(views)
+        assert not caplog.records
+
     def test_logs_blank_spacer_lines(self, caplog):
         """Expects two ``info`` records framing the progress bars — the only
         output this orchestrator produces."""
         with caplog.at_level(logging.INFO, logger="gprMax.geometry_outputs.geometry_views"):
             save_geometry_views([_SpyView()])
         assert len(caplog.records) == 2
+
+
+class TestGeometryViewFilenameCollision:
+    """A view's file name is its base name, without a known output extension,
+    followed by the model number, so different views can resolve to the same
+    file. The second view still writes, but the overwrite is reported."""
+
+    def _save(self, make_view_grid, outputs_config, model_number, names):
+        outputs_config.model_config.model_num = model_number - 1
+        outputs_config.model_config.appendmodelnumber = str(model_number)
+        views = [_WritingView(0, 0, 0, 4, 4, 4, 1, 1, 1, name, make_view_grid()) for name in names]
+        save_geometry_views(views)
+        return views
+
+    def _collisions(self, caplog):
+        return [r for r in caplog.records if "filename collision" in r.getMessage()]
+
+    def test_warns_for_a_known_extension_in_the_same_model(
+        self, make_view_grid, outputs_config, caplog
+    ):
+        """Expects ``geo`` and ``geo.vtk`` in one model, which both give
+        ``geo2.vtkhdf``, to be reported with both views named."""
+        with caplog.at_level(logging.WARNING, logger="gprMax.geometry_outputs.geometry_views"):
+            views = self._save(make_view_grid, outputs_config, 2, ["geo", "geo.vtk"])
+        assert views[0].filename == views[1].filename
+        (record,) = self._collisions(caplog)
+        message = record.getMessage()
+        assert "geo2.vtkhdf" in message
+        assert "geometry view 1 ('geo') of model 2" in message
+        assert "geometry view 2 ('geo.vtk') of model 2" in message
+
+    def test_warns_for_the_model_number_across_models(self, make_view_grid, outputs_config, caplog):
+        """Expects ``geo1`` in model 1 and ``geo.vtk`` in model 11, which both
+        give ``geo11.vtkhdf``, to be reported."""
+        with caplog.at_level(logging.WARNING, logger="gprMax.geometry_outputs.geometry_views"):
+            self._save(make_view_grid, outputs_config, 1, ["geo1"])
+            assert not self._collisions(caplog)
+            self._save(make_view_grid, outputs_config, 11, ["geo.vtk"])
+        (record,) = self._collisions(caplog)
+        message = record.getMessage()
+        assert "geo11.vtkhdf" in message
+        assert "('geo1') of model 1" in message
+        assert "('geo.vtk') of model 11" in message
+
+    def test_does_not_warn_for_the_same_name_in_each_model(
+        self, make_view_grid, outputs_config, caplog
+    ):
+        """Expects the usual B-scan case, one ``geo.vtk`` view per model, to
+        give distinct files and no warning."""
+        with caplog.at_level(logging.WARNING, logger="gprMax.geometry_outputs.geometry_views"):
+            for model_number in (1, 2, 3):
+                self._save(make_view_grid, outputs_config, model_number, ["geo.vtk"])
+        assert not self._collisions(caplog)
+        assert len(outputs_config.sim_config.geometry_view_files) == 3
+
+    def test_does_not_warn_when_a_view_is_saved_again(self, make_view_grid, outputs_config, caplog):
+        """Expects no warning when the same view of the same model writes its
+        file a second time."""
+        with caplog.at_level(logging.WARNING, logger="gprMax.geometry_outputs.geometry_views"):
+            views = self._save(make_view_grid, outputs_config, 1, ["geo"])
+            save_geometry_views(views)
+        assert not self._collisions(caplog)
 
 
 # --- Test doubles ------------------------------------------------------------
@@ -798,10 +878,11 @@ class _SpyView:
     """Records the call order ``save_geometry_views`` drives."""
 
     nbytes = 16
-    filename = Path("spy.vtkhdf")
 
-    def __init__(self):
+    def __init__(self, name="spy.vtkhdf"):
         self.calls = []
+        self.filenamebase = name
+        self.filename = Path(name)
 
     def set_filename(self):
         self.calls.append("set_filename")
@@ -811,6 +892,13 @@ class _SpyView:
 
     def write_vtk(self):
         self.calls.append("write_vtk")
+
+
+class _WritingView(_ConcreteView):
+    """A concrete view with a byte count for the progress bar, so
+    ``save_geometry_views`` can run with real file names."""
+
+    nbytes = 16
 
 
 pytestmark = pytest.mark.unit

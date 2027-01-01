@@ -19,7 +19,7 @@ import logging
 import sys
 import warnings
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import Dict, List, Optional, Union
 
 import cython
 import numpy as np
@@ -400,6 +400,11 @@ class SimulationConfig:
         # TODO: Consider if this would be better as a dictionary.
         # Or maybe a non fixed length list (i.e. append each config)
         self.model_configs: List[Optional[ModelConfig]] = [None] * self.number_of_models
+
+        # Geometry view files written so far in this simulation, each mapped
+        # to a description of the view that wrote it, so that a later view
+        # resolving to the same file is reported (see save_geometry_views).
+        self.geometry_view_files: Dict[Path, str] = {}
 
         # General settings for the simulation
         #   solver: cpu, cuda, opencl, metal.
