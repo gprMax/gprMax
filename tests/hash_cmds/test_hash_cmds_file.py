@@ -182,6 +182,21 @@ class TestProcessIncludeFiles:
         # Both lines from the included file appear, each newline-terminated
         assert out == ["#title: from include\n", "#domain: 0.2 0.2 0.2\n"]
 
+    def test_include_file_directory_is_rejected(self, tmp_path):
+        directory = tmp_path / "include_dir"
+        directory.mkdir()
+
+        with pytest.raises(ValueError, match="directory") as error:
+            process_include_files([f"#include_file: {directory}\n"])
+
+        assert str(directory) in str(error.value)
+
+    def test_missing_include_file_still_raises_file_not_found(self, tmp_path):
+        missing = tmp_path / "missing.in"
+
+        with pytest.raises(FileNotFoundError):
+            process_include_files([f"#include_file: {missing}\n"])
+
     def test_include_file_drops_comments_and_blanks(self, tmp_path):
         included = tmp_path / "with_comments.in"
         included.write_text("## this is a comment\n" "\n" "#title: kept\n" "## trailing comment\n")
@@ -336,25 +351,39 @@ class TestCheckCmdNames:
             "#sphere: 0.05 0.05 0.05 0.02 m1",
         ]
 
-    def test_duplicate_single_cmd_rejected(self):
+    def test_duplicate_single_cmd_rejected(self, caplog):
         lines = self._essentials() + [
             "#title: first\n",
             "#title: second\n",
         ]
-        with pytest.raises(SyntaxError):
+        with pytest.raises(SyntaxError, match="single instance of #title"):
             check_cmd_names(lines)
+        assert all(record.exc_info is None for record in caplog.records)
 
-    def test_unknown_command_rejected(self):
+    def test_unknown_command_rejected(self, caplog):
         lines = self._essentials() + ["#not_a_real_command: 1 2 3\n"]
-        with pytest.raises(SyntaxError):
+        with pytest.raises(SyntaxError, match="invalid command: #not_a_real_command"):
             check_cmd_names(lines)
+        assert all(record.exc_info is None for record in caplog.records)
 
-    def test_missing_space_after_colon_rejected(self):
+    def test_missing_space_after_colon_rejected(self, caplog):
         # The dispatcher requires a space between the colon and the
         # parameters (or no parameters at all).
         lines = self._essentials() + ["#title:demo\n"]
-        with pytest.raises(SyntaxError):
+        with pytest.raises(SyntaxError, match="space between the command name"):
             check_cmd_names(lines)
+        assert all(record.exc_info is None for record in caplog.records)
+
+    @pytest.mark.parametrize("line", ["#title:", "#title:\n", "#title:\r\n"])
+    def test_empty_command_params_accepted_across_line_endings(self, line):
+        single, _, _ = check_cmd_names([line], checkessential=False)
+        assert single["#title"] == ""
+
+    @pytest.mark.parametrize("line", ["#title:demo", "#title:demo\n", "#title:demo\r\n"])
+    def test_missing_space_after_colon_rejected_across_line_endings(self, caplog, line):
+        with pytest.raises(SyntaxError, match="space between the command name"):
+            check_cmd_names([line], checkessential=False)
+        assert all(record.exc_info is None for record in caplog.records)
 
     def test_missing_colon_exits(self):
         # No ``:`` in the line → ``exit(1)`` (raises SystemExit)
@@ -362,11 +391,12 @@ class TestCheckCmdNames:
         with pytest.raises(SystemExit):
             check_cmd_names(lines)
 
-    def test_missing_essentials_rejected_when_check_enabled(self):
+    def test_missing_essentials_rejected_when_check_enabled(self, caplog):
         # Only one essential present (#domain) — should fail
         lines = ["#domain: 0.1 0.1 0.1\n"]
-        with pytest.raises(SyntaxError):
+        with pytest.raises(SyntaxError, match="missing essential commands"):
             check_cmd_names(lines, checkessential=True)
+        assert all(record.exc_info is None for record in caplog.records)
 
     def test_missing_essentials_accepted_when_check_disabled(self):
         # Same input but ``checkessential=False`` lets it through

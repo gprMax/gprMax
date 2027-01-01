@@ -253,8 +253,13 @@ class ExcitationFile(GridUserObject):
 
         logger.info(self.grid_name(grid) + f"Excitation file: {excitationfile}")
 
-        # Get waveform names
-        waveformIDs = np.loadtxt(excitationfile, max_rows=1, dtype=str, ndmin=1)
+        # Get waveform names. The header and the values are read in two passes,
+        # so both decode with utf-8-sig: a UTF-8 byte order mark is a permitted
+        # way to save an ASCII table, and it must not stay glued to the first
+        # column name, which would hide a leading time column.
+        waveformIDs = np.loadtxt(
+            excitationfile, max_rows=1, dtype=str, ndmin=1, encoding="utf-8-sig"
+        )
 
         # Read all waveform values into an array
         waveformvalues = np.loadtxt(
@@ -262,6 +267,7 @@ class ExcitationFile(GridUserObject):
             skiprows=1,
             dtype=config.sim_config.dtypes["float_or_double"],
             ndmin=2,
+            encoding="utf-8-sig",
         )
         if waveformvalues.shape[0] < 2:
             raise ValueError(f"{self} requires at least two waveform samples")
@@ -1774,8 +1780,13 @@ class TransmissionLine(GridUserObject):
         resistance: float required for internal resistance (Ohms) of
                         voltage source.
         waveform_id: string required for identifier of waveform used with source.
-        start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        start: float optional start time (secs) of the excitation waveform.
+        stop: float optional time (secs) at which the excitation ends.
+
+        The line itself is active for the whole simulation. The start and stop
+        times bound only the excitation drive, which is zero outside the
+        window; before the start and after the stop the line remains coupled
+        and acts as a passive termination or receiver.
     """
 
     @property
@@ -2414,7 +2425,7 @@ class DiscretePlaneWaveAngles(GridUserObject):
         logger.info(
             f"{self.grid_name(grid)}Discrete Plane Wave has been initialized "
             + f"with field projections (Ex, Ey, Ez, Hx, Hy, Hz) = ({DPW.projections[0]:.4f}, {DPW.projections[1]:.4f}, {DPW.projections[2]:.4f}, {DPW.projections[3]:.4f}, {DPW.projections[4]:.4f}, {DPW.projections[5]:.4f})"
-            + f" , grid origin = ({DPW.origin[0]}, {DPW.origin[1]}, {DPW.origin[2]})"
+            + f", incoming corner = {DPW.incoming_corner}, first evolved row = {DPW.max_m}"
             + f" and 1D vector length = {DPW.length} cells."
         )
 
@@ -2606,7 +2617,7 @@ class DiscretePlaneWaveVector(GridUserObject):
         logger.info(
             f"{self.grid_name(grid)}Discrete Plane Wave has been initialized "
             + f"with field projections (Ex, Ey, Ez, Hx, Hy, Hz) = ({DPW.projections[0]:.4f}, {DPW.projections[1]:.4f}, {DPW.projections[2]:.4f}, {DPW.projections[3]:.4f}, {DPW.projections[4]:.4f}, {DPW.projections[5]:.4f})"
-            + f" , grid origin = ({DPW.origin[0]}, {DPW.origin[1]}, {DPW.origin[2]})"
+            + f", incoming corner = {DPW.incoming_corner}, first evolved row = {DPW.max_m}"
             + f" and 1D vector length = {DPW.length} cells."
         )
 

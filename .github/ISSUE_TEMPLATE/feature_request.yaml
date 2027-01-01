@@ -5,7 +5,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to fill out this feature request! Please note, we may not able to accommodate all feature requests given limited bandwidth but we appreciate you taking the time to share with us how to improve the gprMax software.
+        Thanks for proposing an improvement. If you plan to implement it, please
+        wait for a maintainer to agree on scope and validation before starting.
   - type: textarea
     id: feature
     attributes:
@@ -13,6 +14,11 @@ body:
       description: A clear and concise description of what you want to happen.
     validations:
       required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: Intended use and validation
+      description: What existing workflow falls short? What example, benchmark or comparison could demonstrate the improvement and protect existing behaviour?
   - type: textarea
     id: context
     attributes:

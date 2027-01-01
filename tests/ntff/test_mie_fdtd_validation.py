@@ -34,7 +34,7 @@ MIE_CENTRE = (0.048, 0.048, 0.048)
 MIE_ANGLES = np.arange(0.0, 181.0, 5.0)
 
 
-def mie_scene(threads=4):
+def mie_scene(threads=4, vector=None):
     """Build a compact production-path Mie regression model."""
 
     dl = 0.0016
@@ -44,15 +44,15 @@ def mie_scene(threads=4):
     scene.add(gprMax.TimeWindow(iterations=900))
     scene.add(gprMax.OMPThreads(n=threads))
     scene.add(gprMax.Waveform(wave_type="ricker", amp=1, freq=MIE_FREQUENCY, id="pulse"))
-    scene.add(
-        gprMax.DiscretePlaneWaveAxial(
-            p1=(0.032,) * 3,
-            p2=(0.064,) * 3,
-            axis="x",
-            psi=90,
-            waveform_id="pulse",
-        )
-    )
+    source = dict(p1=(0.032,) * 3, p2=(0.064,) * 3, psi=90, waveform_id="pulse")
+    if vector is None:
+        scene.add(gprMax.DiscretePlaneWaveAxial(axis="x", **source))
+        azimuth = 0.0
+    else:
+        # Horizontal incidence keeps E along z. Rotate the observation cut
+        # with the illumination so the Mie angles still start at forward.
+        scene.add(gprMax.DiscretePlaneWaveVector(m_vec=vector, **source))
+        azimuth = np.degrees(np.arctan2(vector[1], vector[0]))
     scene.add(gprMax.Sphere(p1=MIE_CENTRE, r=MIE_RADIUS, material_id="pec"))
     scene.add(
         gprMax.NTFFSurface(
@@ -71,7 +71,7 @@ def mie_scene(threads=4):
     )
     far_field = gprMax.KSIRFarField(
         theta=np.full(MIE_ANGLES.shape, 90.0),
-        phi=MIE_ANGLES,
+        phi=(MIE_ANGLES + azimuth) % 360,
         transform_id="mie_spectrum",
         id="mie_pattern",
         outputs=("Etheta", "Ephi", "rcs"),
@@ -81,10 +81,11 @@ def mie_scene(threads=4):
     return scene, transform, far_field
 
 
-def test_cpu_tfsf_ksir_pec_sphere_matches_mie(tmp_path):
+@pytest.mark.parametrize("vector", [None, (-3, -4, 0)], ids=["axial", "negative_oblique"])
+def test_cpu_tfsf_ksir_pec_sphere_matches_mie(tmp_path, vector):
     """Exercise the production FDTD scattering and HDF5 paths."""
 
-    scene, transform, far_field = mie_scene(threads=4)
+    scene, transform, far_field = mie_scene(threads=4, vector=vector)
     outputfile = tmp_path / "mie_sphere"
     gprMax.run(
         scenes=[scene],

@@ -2074,6 +2074,59 @@ class FDTDGrid:
         quantum = decimal.Decimal("1." + "0" * places)
         self.dt = float(decimal.Decimal(self.dt).quantize(quantum, rounding=decimal.ROUND_FLOOR))
 
+    def current_loop_weights(self, polarisation: str, x: int, y: int, z: int) -> tuple:
+        """Weights of the four H samples in the Ampere loop round an E edge.
+
+        Only one of the two H samples either side of an edge on a PMC symmetry
+        wall is in the model. Tangential H is odd about the wall, so its image
+        doubles the retained sample, as in the PMC electric field update.
+
+        Args:
+            polarisation: string for direction of current - x, y, or z.
+            x, y, z: ints for (rank-local) grid indices of the E edge.
+
+        Returns:
+            weights: tuple of ints for the lower and upper sample along the
+                        first, then the second, transverse axis in cyclic order
+                        (y, z for x; z, x for y; x, y for z). All are zero on a
+                        domain minimum without a PMC wall, where the loop does
+                        not close.
+        """
+
+        position = {"x": (x, self.nx), "y": (y, self.ny), "z": (z, self.nz)}
+        faces = self.get_local_symmetry_boundaries()
+        weights = ()
+        for axis in {"x": "yz", "y": "zx", "z": "xy"}[polarisation]:
+            index, size = position[axis]
+            if index == 0 and faces.get(f"{axis}0") != "pmc":
+                return (0, 0, 0, 0)
+            if index == 0:
+                weights += (0, 2)
+            elif index == size and faces.get(f"{axis}max") == "pmc":
+                weights += (2, 0)
+            else:
+                weights += (1, 1)
+
+        return weights
+
+    def _calculate_image_current(self, polarisation: str, x: int, y: int, z: int) -> float:
+        """Calculates current at a grid position from an image-completed loop.
+
+        Args:
+            polarisation: string for direction of current - x, y, or z.
+            x, y, z: ints for grid indices of the E edge.
+        """
+
+        a, b = {"x": "yz", "y": "zx", "z": "xy"}[polarisation]
+        a_lower, a_upper, b_lower, b_upper = self.current_loop_weights(polarisation, x, y, z)
+        below_a = (x - (a == "x"), y - (a == "y"), z - (a == "z"))
+        below_b = (x - (b == "x"), y - (b == "y"), z - (b == "z"))
+        Ha, Hb = getattr(self, f"H{a}"), getattr(self, f"H{b}")
+
+        return getattr(self, f"d{b}") * (a_upper * Hb[x, y, z] - a_lower * Hb[below_a]) - getattr(
+            self, f"d{a}"
+        ) * (b_upper * Ha[x, y, z] - b_lower * Ha[below_b])
+
     def calculate_Ix(self, x: int, y: int, z: int) -> float:
         """Calculates the x-component of current at a grid position.
 
@@ -2083,7 +2136,9 @@ class FDTDGrid:
             z: z coordinate of position in grid
         """
 
-        if y == 0 or z == 0:
+        if self.symmetry_boundaries and (y in (0, self.ny) or z in (0, self.nz)):
+            Ix = self._calculate_image_current("x", x, y, z)
+        elif y == 0 or z == 0:
             Ix = 0
         else:
             Ix = self.dy * (self.Hy[x, y, z - 1] - self.Hy[x, y, z]) + self.dz * (
@@ -2101,7 +2156,9 @@ class FDTDGrid:
             z: z coordinate of position in grid
         """
 
-        if x == 0 or z == 0:
+        if self.symmetry_boundaries and (x in (0, self.nx) or z in (0, self.nz)):
+            Iy = self._calculate_image_current("y", x, y, z)
+        elif x == 0 or z == 0:
             Iy = 0
         else:
             Iy = self.dx * (self.Hx[x, y, z] - self.Hx[x, y, z - 1]) + self.dz * (
@@ -2119,7 +2176,9 @@ class FDTDGrid:
             z: z coordinate of position in grid
         """
 
-        if x == 0 or y == 0:
+        if self.symmetry_boundaries and (x in (0, self.nx) or y in (0, self.ny)):
+            Iz = self._calculate_image_current("z", x, y, z)
+        elif x == 0 or y == 0:
             Iz = 0
         else:
             Iz = self.dx * (self.Hx[x, y - 1, z] - self.Hx[x, y, z]) + self.dy * (

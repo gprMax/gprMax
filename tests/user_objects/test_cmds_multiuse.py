@@ -97,6 +97,18 @@ class TestExcitationFile:
         assert [waveform.ID for waveform in stub_grid.waveforms] == ["pulse"]
         assert float(stub_grid.waveforms[0].userfunc(0.0)) == 0.0
 
+    def test_build_reads_a_time_column_behind_a_utf8_bom(self, stub_grid, tmp_path):
+        # A UTF-8 byte order mark must not hide the time column: the file times
+        # have to drive the interpolation instead of the simulation time axis.
+        path = tmp_path / "bom.txt"
+        path.write_text("time pulse\n0 0\n1e-9 1\n2e-9 0\n", encoding="utf-8-sig")
+
+        ExcitationFile(path).build(stub_grid)
+
+        assert [waveform.ID for waveform in stub_grid.waveforms] == ["pulse"]
+        assert float(stub_grid.waveforms[0].userfunc(0.0)) == 0.0
+        assert float(stub_grid.waveforms[0].userfunc(1e-9)) == 1.0
+
     def test_build_rejects_header_data_column_mismatch(self, stub_grid, tmp_path):
         path = tmp_path / "mismatch.txt"
         path.write_text("first second\n0\n1\n", encoding="utf-8")

@@ -25,14 +25,14 @@ pytestmark = [
 ]
 
 
-def _run(case, output, partition=None, **options):
+def _run(case, output, partition=None, ranks=None, **options):
     output.parent.mkdir(parents=True, exist_ok=True)
     command = [sys.executable, str(Path(__file__).resolve()), case, str(output)]
     if partition is not None:
         command = [
             MPIEXEC,
             "-n",
-            str(np.prod(partition)),
+            str(ranks or np.prod(partition)),
             *command,
             "--partition",
             *map(str, partition),
@@ -137,6 +137,26 @@ def test_mpi_errors_return_nonzero(tmp_path):
     assert result.returncode != 0
     assert "missing_waveform" in result.stdout + result.stderr
     assert not (tmp_path / "bad.h5").exists()
+
+
+def test_mpi_spare_ranks_do_not_block_the_run(tmp_path):
+    exact, spare = tmp_path / "exact", tmp_path / "spare"
+    _success(_run("network", exact, (2, 1, 1)))
+    _success(_run("network", spare, (2, 1, 1), ranks=3))
+    with h5py.File(exact.with_suffix(".h5")) as reference, h5py.File(
+        spare.with_suffix(".h5")
+    ) as actual:
+        for key in reference["ports/load"]:
+            np.testing.assert_array_equal(
+                actual[f"ports/load/{key}"][...], reference[f"ports/load/{key}"][...]
+            )
+
+
+def test_mpi_too_few_ranks_return_nonzero(tmp_path):
+    result = _run("network", tmp_path / "few", (2, 1, 1), ranks=1)
+    assert result.returncode != 0
+    assert "2 ranks are required" in result.stdout + result.stderr
+    assert not (tmp_path / "few.h5").exists()
 
 
 @pytest.mark.parametrize("repeat", range(3))

@@ -48,6 +48,7 @@ def _run_electric_bulk_update(dtype, updatecoeffs, m, *, h_component=0, backend=
         )
         dpw = DiscretePlaneWave.__new__(DiscretePlaneWave)
         dpw.m = m
+        dpw.source_offsets_e = np.maximum(-m[:3], 0)
         dpw.length = n
         dpw.corners = corners
         dpw.H_fields = h_fields
@@ -89,6 +90,7 @@ def _run_electric_bulk_update(dtype, updatecoeffs, m, *, h_component=0, backend=
         1e-9,
         1e9,
         b"gaussian",
+        np.maximum(-m[:3], 0),
     )
     return h_fields, e_fields
 

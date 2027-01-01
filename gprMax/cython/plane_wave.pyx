@@ -646,11 +646,12 @@ cdef void applyTFSFElectric_axial(
                     Ex[i, j, k] -= updatecoeffsE[GID[0,i,j,k],3] * H_y[index]
 
 
-cdef void initializeMagneticFields(
+cdef void prescribeSourceBand(
     int[:] m,
-    float_or_double[:, ::1] H_fields,
+    float_or_double[:, ::1] fields,
     double[:] projections,
-    float_or_double[:, :, ::1] waveformvalues_halfdt,
+    float_or_double[:, :, ::1] history,
+    bint magnetic,
     bint precompute,
     int iteration,
     double dt,
@@ -660,116 +661,41 @@ cdef void initializeMagneticFields(
     double stop,
     double freq,
     char* wavetype,
+    int[::1] offsets,
     int s0
 ):
-    """Initialises first few grid points of source waveform.
+    """Prescribe M samples per component; axial source lines use a common s0.
 
-    The source occupies 1D indices s0 .. s0 + max|m| - 1 (s0 = 0 except
-    for the source grid of axial plane waves).
-
-    Args:
-        m: int array of integer mappings, m_x, m_y, m_z which determine rational
-            angles for assignment of correct element to 3D FDTD grid from 1D
-            representation, last element stores max(m_x, m_y, m_z).
-        H_fields: double array for magnetic fields of 1D representation of plane
-                    wave in a direction along which the wave propagates.
-        projections: float array for projections of magnetic fields along
-                        different cartesian axes.
-        waveformvalues_wholedt: double array stores precomputed waveforms at
-                                each timestep to initialize magnetic fields.
-        precompute: boolean to store whether fields values have been precomputed
-                    or should be computed on the fly.
-        iterations: int stores number of iterations in the simulation.
-        dt: float of timestep for the simulation.
-        ds: float of projection vector for sourcing the plane wave.
-        c: float of speed of light in the medium.
-        start: float of start time at which source is placed in the TFSF grid.
-        stop: float of stop time at which source is removed from TFSF grid.
-        freq: float of frequency of introduced wave which determines grid points
-                per wavelength for wave source.
-        wavetype: string of type of waveform whose magnitude should be returned.
+    For homogeneous waves a reflected Yee component's band can extend
+    into the ordinary update range j >= M. Enforce it *after* that update,
+    before the next half-step reads it. No change to the signed curls.
     """
+    cdef int axis, first, r, width = m[3]
+    cdef int sample = iteration if magnetic else iteration + 1
+    cdef int projection = 3 if magnetic else 0
+    cdef double delay, t, value
 
-    cdef Py_ssize_t r = 0
-    cdef double time_x, time_y, time_z = 0.0
-    if (precompute == True):
-        for r in range(m[3]):      #loop to assign the source values of magnetic field to the first few gridpoints
-            H_fields[0, s0 + r] = projections[3] * waveformvalues_halfdt[iteration, 0, r]
-            H_fields[1, s0 + r] = projections[4] * waveformvalues_halfdt[iteration, 1, r]
-            H_fields[2, s0 + r] = projections[5] * waveformvalues_halfdt[iteration, 2, r]
-    else:
-        for r in range(m[3]):      #loop to assign the source values of magnetic field to the first few gridpoints
-            time_x = dt * (iteration + 0.5) - (r+ (abs(m[1])+abs(m[2]))*0.5) * ds/c
-            time_y = dt * (iteration + 0.5) - (r+ (abs(m[2])+abs(m[0]))*0.5) * ds/c
-            time_z = dt * (iteration + 0.5) - (r+ (abs(m[0])+abs(m[1]))*0.5) * ds/c
-            if (dt * (iteration + 0.5) >= start and dt * (iteration + 0.5) <= stop):
-            # Set the time of the waveform evaluation to account for any delay in the start
-                H_fields[0, s0 + r] = projections[3] * getSource(time_x-start, freq, wavetype, dt)
-                H_fields[1, s0 + r] = projections[4] * getSource(time_y-start, freq, wavetype, dt)
-                H_fields[2, s0 + r] = projections[5] * getSource(time_z-start, freq, wavetype, dt)
+    for axis in range(3):
+        first = s0
+        if offsets is not None:
+            first = offsets[axis]
+            # Only a reflected H band can leave unused bulk rows.
+            for r in range(width, first):
+                fields[axis, r] = 0
 
-
-cdef void initializeElectricFields(
-    int[:] m,
-    float_or_double[:, ::1] E_fields,
-    double[:] projections,
-    float_or_double[:, :, ::1] waveformvalues_wholedt,
-    bint precompute,
-    int iteration,
-    double dt,
-    double ds,
-    double c,
-    double start,
-    double stop,
-    double freq,
-    char* wavetype,
-    int s0
-):
-    """Initialises first few grid points of source waveform.
-
-    The source occupies 1D indices s0 .. s0 + max|m| - 1 (s0 = 0 except
-    for the source grid of axial plane waves).
-
-    Args:
-        m: int array of integer mappings, m_x, m_y, m_z which determine rational
-            angles for assignment of correct element to 3D FDTD grid from 1D
-            representation, last element stores max(m_x, m_y, m_z).
-        E_fields: double array for electric fields of 1D representation of plane
-                    wave in a direction along which the wave propagates.
-        projections: float array for projections of magnetic fields along
-                        different cartesian axes.
-        waveformvalues_wholedt: double array stores precomputed waveforms at
-                                each timestep to initialize magnetic fields.
-        precompute: boolean to store whether fields values have been precomputed
-                    or should be computed on the fly.
-        iterations: int stores number of iterations in the simulation.
-        dt: float of timestep for the simulation.
-        ds: float of projection vector for sourcing the plane wave.
-        c: float of speed of light in the medium.
-        start: float of start time at which source is placed in the TFSF grid.
-        stop: float of stop time at which source is removed from TFSF grid.
-        freq: float of frequency of introduced wave which determines grid points
-                per wavelength for wave source.
-        wavetype: string of type of waveform whose magnitude should be returned.
-    """
-
-    cdef Py_ssize_t r = 0
-    cdef double time_x, time_y, time_z = 0.0
-    if (precompute == True):
-        for r in range(m[3]):      #loop to assign the source values of magnetic field to the first few gridpoints
-            E_fields[0, s0 + r] = projections[0] * waveformvalues_wholedt[iteration + 1, 0, r]
-            E_fields[1, s0 + r] = projections[1] * waveformvalues_wholedt[iteration + 1, 1, r]
-            E_fields[2, s0 + r] = projections[2] * waveformvalues_wholedt[iteration + 1, 2, r]
-    else:
-        for r in range(m[3]):      #loop to assign the source values of magnetic field to the first few gridpoints
-            time_x = dt * (iteration + 1) - (r+ abs(m[0])*0.5) * ds/c
-            time_y = dt * (iteration + 1) - (r+ abs(m[1])*0.5) * ds/c
-            time_z = dt * (iteration + 1) - (r+ abs(m[2])*0.5) * ds/c
-            if (dt * (iteration + 1) >= start and dt * (iteration + 1) <= stop):
-            # Set the time of the waveform evaluation to account for any delay in the start
-                E_fields[0, s0 + r] = projections[0] * getSource(time_x-start, freq, wavetype, dt)
-                E_fields[1, s0 + r] = projections[1] * getSource(time_y-start, freq, wavetype, dt)
-                E_fields[2, s0 + r] = projections[2] * getSource(time_z-start, freq, wavetype, dt)
+        if precompute:
+            for r in range(width):
+                fields[axis, first + r] = projections[projection + axis] * history[sample, axis, r]
+        else:
+            # Match calculate1DWaveformValues, including the delayed window.
+            if magnetic:
+                delay = 0.5 * (abs(m[(axis + 1) % 3]) + abs(m[(axis + 2) % 3]))
+            else:
+                delay = 0.5 * abs(m[axis])
+            for r in range(width):
+                t = dt * (iteration + (0.5 if magnetic else 1.0)) - (r + delay) * ds / c
+                value = getSource(t - start, freq, wavetype, dt) if start <= t <= stop else 0
+                fields[axis, first + r] = projections[projection + axis] * value
 
 
 @cython.cdivision(True)
@@ -2559,10 +2485,14 @@ cpdef void updatePlaneWave_magnetic(
     double start,
     double stop,
     double freq,
-    char* wavetype
+    char* wavetype,
+    int[::1] source_offsets
 ):
-    initializeMagneticFields(m, H_fields, projections, waveformvalues_halfdt, precompute, iteration, dt, ds, c, start, stop, freq, wavetype, 0)
     updateMagneticFields(n, p, H_fields, E_fields, Ix, Iy, Iz, rcHx, rcHy, rcHz, dx, dy, dz, updatecoeffsH, m)
+    prescribeSourceBand(
+        m, H_fields, projections, waveformvalues_halfdt, True, precompute,
+        iteration, dt, ds, c, start, stop, freq, wavetype, source_offsets, 0
+    )
     applyTFSFMagnetic(nthreads, skip_axis, Hx, Hy, Hz, E_fields, updatecoeffsH, m, origin, corners, owned_lower, owned_upper)
 
 
@@ -2631,7 +2561,10 @@ cpdef void updatePlaneWave_magnetic_axial(
     char* wavetype
 ):
 
-        initializeMagneticFields(m, H_fields_s, projections, waveformvalues_halfdt, precompute, iteration, dt, ds, c, start, stop, freq, wavetype, s0)
+        prescribeSourceBand[float_or_double](
+            m, H_fields_s, projections, waveformvalues_halfdt, True, precompute,
+            iteration, dt, ds, c, start, stop, freq, wavetype, None, s0
+        )
         updateMagneticFields_axial(n, p, origin_axial, s0, H_fields, E_fields, H_fields_s, E_fields_s, Ix, Iy, Iz, Ix0, Iy0, Iz0, Ix_s, Iy_s, Iz_s, rcHx, rcHy, rcHz, rcHx0, rcHy0, rcHz0, dx, dy, dz, dpw_updatecoeffsH, ID, m)
         applyTFSFMagnetic_axial(nthreads, skip_axis, origin_axial, Hx, Hy, Hz, E_fields, updatecoeffsH, GID, m, origin, corners, owned_lower, owned_upper)
 
@@ -2680,10 +2613,14 @@ cpdef void updatePlaneWave_electric(
     double start,
     double stop,
     double freq,
-    char* wavetype
+    char* wavetype,
+    int[::1] source_offsets
 ):
-    initializeElectricFields(m, E_fields, projections, waveformvalues_wholedt, precompute, iteration, dt, ds, c, start, stop, freq, wavetype, 0)
     updateElectricFields(n, p, H_fields, E_fields, Ix, Iy, Iz, rcEx, rcEy, rcEz, dx, dy, dz, updatecoeffsE, m)
+    prescribeSourceBand(
+        m, E_fields, projections, waveformvalues_wholedt, False, precompute,
+        iteration, dt, ds, c, start, stop, freq, wavetype, source_offsets, 0
+    )
     applyTFSFElectric(nthreads, skip_axis, Ex, Ey, Ez, H_fields, updatecoeffsE, m, origin, corners, owned_lower, owned_upper)
 
 
@@ -2752,7 +2689,10 @@ cpdef void updatePlaneWave_electric_axial(
     char* wavetype
 ):
 
-        initializeElectricFields(m, E_fields_s, projections, waveformvalues_wholedt, precompute, iteration, dt, ds, c, start, stop, freq, wavetype, s0)
+        prescribeSourceBand[float_or_double](
+            m, E_fields_s, projections, waveformvalues_wholedt, False, precompute,
+            iteration, dt, ds, c, start, stop, freq, wavetype, None, s0
+        )
         updateElectricFields_axial(n, p, origin_axial, s0, H_fields, E_fields, H_fields_s, E_fields_s, Ix, Iy, Iz, Ix0, Iy0, Iz0, Ix_s, Iy_s, Iz_s, rcEx, rcEy, rcEz, rcEx0, rcEy0, rcEz0, dx, dy, dz, dpw_updatecoeffsE, ID, m)
         applyTFSFElectric_axial(nthreads, skip_axis, origin_axial, Ex, Ey, Ez, H_fields, updatecoeffsE, GID, m, origin, corners, owned_lower, owned_upper)
 
@@ -2807,10 +2747,14 @@ cpdef void updatePlaneWave_electric_dispersive(
     double start,
     double stop,
     double freq,
-    char* wavetype
+    char* wavetype,
+    int[::1] source_offsets
 ):
-    initializeElectricFields(m, E_fields, projections, waveformvalues_wholedt, precompute, iteration, dt, ds, c, start, stop, freq, wavetype, 0)
     updateElectricFields_dispersive(n, p, H_fields, E_fields, Px, Py, Pz, Ix, Iy, Iz, rcEx, rcEy, rcEz, dx, dy, dz, updatecoeffsE, updatecoeffsdispersive, num_poles, m)
+    prescribeSourceBand(
+        m, E_fields, projections, waveformvalues_wholedt, False, precompute,
+        iteration, dt, ds, c, start, stop, freq, wavetype, source_offsets, 0
+    )
     applyTFSFElectric(nthreads, skip_axis, Ex, Ey, Ez, H_fields, updatecoeffsE, m, origin, corners, owned_lower, owned_upper)
 
 
@@ -2887,7 +2831,10 @@ cpdef void updatePlaneWave_electric_dispersive_axial(
     double freq,
     char* wavetype
 ):
-    initializeElectricFields(m, E_fields_s, projections, waveformvalues_wholedt, precompute, iteration, dt, ds, c, start, stop, freq, wavetype, s0)
+    prescribeSourceBand[float_or_double](
+        m, E_fields_s, projections, waveformvalues_wholedt, False, precompute,
+        iteration, dt, ds, c, start, stop, freq, wavetype, None, s0
+    )
     updateElectricFields_dispersive_axial(n, p, origin_axial, s0, H_fields, E_fields, H_fields_s, E_fields_s, Px, Py, Pz, Px_s, Py_s, Pz_s, Ix, Iy, Iz, Ix0, Iy0, Iz0, Ix_s, Iy_s, Iz_s, rcEx, rcEy, rcEz, rcEx0, rcEy0, rcEz0, dx, dy, dz, dpw_updatecoeffsE, dpw_updatecoeffsdispersive, ID, num_poles, m)
     applyTFSFElectric_axial(nthreads, skip_axis, origin_axial, Ex, Ey, Ez, H_fields, updatecoeffsE, GID, m, origin, corners, owned_lower, owned_upper)
 

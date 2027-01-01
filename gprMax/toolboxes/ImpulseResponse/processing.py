@@ -28,7 +28,6 @@ import numpy.typing as npt
 from numpy.lib.npyio import DataSource
 from scipy.signal import fftconvolve
 
-from gprMax.toolboxes.Utilities.output_paths import atomic_output_path
 from gprMax.toolboxes.SFCW.processing import (
     SampledSignal,
     _validate_output_path,
@@ -39,6 +38,7 @@ from gprMax.toolboxes.SFCW.processing import (
     load_source,
     tail_relative_db,
 )
+from gprMax.toolboxes.Utilities.output_paths import atomic_output_path
 
 BUILTIN_WAVEFORM_TYPES = (
     "gaussian",
@@ -439,7 +439,11 @@ def waveform_energy_above(samples: npt.ArrayLike, dt: float, frequency: float) -
         raise ValueError("samples must contain one finite real one-dimensional time history")
     if not np.isfinite(dt) or dt <= 0:
         raise ValueError("sample interval must be finite and positive")
-    if not np.isfinite(frequency) or frequency <= 0 or frequency > 1 / (2 * dt):
+    # Avoid narrow NumPy arithmetic when computing and comparing the cutoff.
+    nyquist_dt = dt.item() if isinstance(dt, (np.floating, np.ndarray)) else dt
+    frequency = frequency.item() if isinstance(frequency, (np.floating, np.ndarray)) else frequency
+    nyquist = 1 / (2 * nyquist_dt)
+    if not np.isfinite(frequency) or frequency <= 0 or frequency > nyquist:
         raise ValueError("valid maximum frequency must lie in (0, Nyquist]")
     peak = float(np.max(np.abs(values)))
     if peak == 0:
@@ -450,6 +454,8 @@ def waveform_energy_above(samples: npt.ArrayLike, dt: float, frequency: float) -
     frequencies = np.fft.rfftfreq(values.size, d=dt)
     energy = np.abs(spectrum) ** 2
     if values.size % 2 == 0:
+        # The FFT grid can round its last bin differently from cutoff validation.
+        frequencies[-1] = nyquist
         energy[1:-1] *= 2
     else:
         energy[1:] *= 2

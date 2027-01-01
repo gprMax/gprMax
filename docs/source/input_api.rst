@@ -33,12 +33,12 @@ error; use ``averaging=False``. This also applies to optional optimisation
 parameters in the GPR antenna toolbox. No spelling is corrected automatically.
 Use the parameters documented for the particular command or antenna.
 
-Source/receiver positions and output bounds containing ``inf`` are resolved
-against each grid when it is built. The declaration retains its symbolic
-coordinates, so reusing it with a different grid spacing or domain does not
-freeze the first build's resolved position. This refers to independent full
-model builds; ``geometry_fixed`` and study reuse do not change an existing
-grid's discretisation.
+Source and receiver positions and output bounds containing ``inf`` are resolved
+when the grid is built. With MPI domain decomposition, an in-plane ``inf``
+coordinate in a 2D model refers to the full domain, not a rank's local grid.
+The declaration retains its symbolic coordinates, so an independent build
+with a different grid spacing or domain resolves them again. Neither
+``geometry_fixed`` nor study reuse changes an existing grid's discretisation.
 
 ``str(user_object)`` is a readable, hash-command-style diagnostic, not a general
 API-to-input-file exporter. In particular, omitted optional fields do not
@@ -1472,6 +1472,36 @@ the Yee components that it owns. For an axial plane wave, the layered material
 profile is assembled once from the distributed grid's actual update
 coefficients, including multi-pole dispersive coefficients; no additional
 plane-wave communication occurs during timestepping.
+
+.. _dpw-launch:
+
+Where does a homogeneous plane wave start?
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For angle and vector sources, the direction determines the incoming corner
+of the **model**, not the TFSF box. On each axis with a negative integer
+stride :math:`m_i`, the corner is the high-side node :math:`N_i`
+of a grid with :math:`N_i` cells. Otherwise it is node zero. Angle inputs
+are approximated in the first octant before restoring the direction signs,
+so mirrored directions use the same absolute integer strides. For example,
+:math:`(-2,3,-5)` enters at :math:`(N_x,0,N_z)`.
+
+The auxiliary grid reserves :math:`M = \max_i |m_i|` rows to launch
+the wave. A field at Yee base index :math:`r` uses row
+:math:`M + m \cdot (r - O)`, where :math:`O` is the incoming corner.
+The prescribed rows are staggered for each component so the physical grid
+samples only fields that have undergone a normal field update. Reflecting a
+model requires reflecting the polarisation and the **physical** receiver
+positions, including each component's half-cell displacement.
+
+The source start time refers to the launch waveform. The nominal propagation
+time to the incoming corner is :math:`M\,\Delta s/v`, where
+:math:`\Delta s = 1/\sqrt{\sum_i (m_i/\Delta_i)^2}` and
+:math:`v` is the reference speed in the background. Opposite signs give
+the same delay for the same absolute strides. Different incidence angles
+need not arrive in phase at a given point; account for each path when
+superposing waves. The layered axial command uses a separate source grid
+and is not subject to this launch convention.
 
 .. _dpw-termination:
 

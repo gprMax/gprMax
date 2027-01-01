@@ -36,6 +36,7 @@ from gprMax.toolboxes.SFCW.processing import (
     load_source,
     process_output,
     reconstruct_time_response,
+    spectral_window,
     tail_relative_db,
     write_sfcw_output,
 )
@@ -73,6 +74,21 @@ def test_engineering_dft_matches_explicit_sum_for_arbitrary_frequencies():
     )
 
 
+def test_engineering_dft_accepts_numpy_integer_block_size():
+    samples = np.linspace(-1, 1, 17)
+    dt = 1e-11
+    frequencies = np.array([0.7e9, 1.1e9, 2.9e9])
+
+    result = engineering_dft(samples, dt, frequencies, block_size=np.int64(2))
+
+    assert_allclose(
+        result,
+        _brute_dft(samples, dt, frequencies, 0.0),
+        rtol=2e-12,
+        atol=1e-22,
+    )
+
+
 def test_engineering_dft_transforms_each_bscan_trace_along_time_axis():
     samples = np.column_stack((np.arange(31), np.arange(31) ** 2))
     dt = 2e-11
@@ -102,7 +118,8 @@ def test_direct_response_removes_electric_source_half_step():
     assert_allclose(result.response, expected, rtol=2e-11, atol=2e-11)
 
 
-def test_homodyne_route_matches_direct_impulse_response():
+@pytest.mark.parametrize("cycles", [10, np.int64(10)], ids=["int", "numpy-int"])
+def test_homodyne_route_matches_direct_impulse_response(cycles):
     dt = 5e-11
     frequencies = np.linspace(0.25e9, 1.6e9, 15)
     source = SampledSignal("/srcs/src1", np.r_[2.0, np.zeros(255)], dt, 0.5 * dt)
@@ -113,7 +130,7 @@ def test_homodyne_route_matches_direct_impulse_response():
     receiver = SampledSignal("/rxs/rx1/Ez", 2.0 * kernel, dt, 0.0)
 
     direct = direct_frequency_response(source, receiver, frequencies)
-    homodyne = homodyne_frequency_response(source, receiver, frequencies, cycles=10)
+    homodyne = homodyne_frequency_response(source, receiver, frequencies, cycles=cycles)
 
     assert_allclose(homodyne.response, direct.response, rtol=2e-10, atol=2e-10)
 
@@ -168,6 +185,31 @@ def test_reconstruction_places_uniform_delay_at_correct_time():
     assert np.max(np.abs(result.complex_envelope)) == pytest.approx(1.0)
     assert np.max(np.abs(padded.complex_envelope)) == pytest.approx(1.0)
     assert np.argmax(np.abs(shifted.complex_envelope)) == delay_index + 3
+
+
+def test_reconstruction_accepts_numpy_integer_zero_pad_factor():
+    count = 16
+    frequencies = 100e6 + 10e6 * np.arange(count)
+    response = SimpleNamespace(
+        frequency=frequencies,
+        response=np.ones(count, dtype=np.complex128),
+    )
+
+    result = reconstruct_time_response(
+        response,
+        window="rectangular",
+        zero_pad_factor=np.int64(2),
+    )
+
+    assert result.complex_envelope.shape == (2 * count,)
+
+
+@pytest.mark.parametrize("count", [np.int8(8), np.int32(8), np.int64(8)])
+def test_spectral_window_accepts_numpy_integer_count(count):
+    weights = spectral_window("rectangular", count)
+
+    assert weights.shape == (8,)
+    assert np.all(weights == 1.0)
 
 
 def test_direct_response_and_reconstruction_preserve_bscan_trace_axis():

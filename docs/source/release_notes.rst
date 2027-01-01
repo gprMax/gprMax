@@ -6,11 +6,52 @@ Unreleased
 ==========
 
 These changes reduce per-time-step host overhead in the Apple Metal backend
-and correct the modes of eigenmode ports cut by PMC symmetry planes.
+and correct both homogeneous plane-wave launch and eigenmode ports cut by
+PMC symmetry planes.
+
+Discrete plane waves
+--------------------
+
+* Angle and vector sources now launch equivalent waves from reflected model
+  corners, including impulses starting at zero. Previously a negative stride
+  could change the pulse shape, amplitude and arrival time. Reflected angles
+  now use the same integer approximation. This can change the reported vector
+  and auxiliary grid size, particularly for unequal cell sizes. The correction
+  changes absolute timing even for positive strides: the incoming corner is
+  now one launch band beyond the source, a nominal delay of
+  :math:`M\,\Delta s/v`. Recheck time gates, phase references and superposed
+  waves. See :ref:`dpw-launch`. The two-line layered axial source is unchanged.
+
+Rough surfaces
+--------------
+
+* ``#add_surface_roughness`` and ``#add_surface_water`` on the ``xminus``,
+  ``yminus`` and ``zminus`` faces of a fractal box now reach the requested
+  limits. Previously the rough surface and the water surface on these faces
+  were both one cell short, so opposite faces were not mirror images. Models
+  with roughness on a minus face change by one cell along the face normal,
+  including models that set a seed. The plus faces are unchanged.
+
+PMC symmetry boundaries
+-----------------------
+
+* Transmission lines on a PMC symmetry face, and ``Ix``, ``Iy`` and ``Iz``
+  receivers there for currents that lie in the face, now use the current of the
+  full model, on every solver. Previously the Ampere loop left out the mirrored
+  magnetic field, so the current was zero on a minimum face and too small on a
+  maximum face. For a transmission line this also gave wrong fields, S11 and
+  input impedance. Rerun affected models. Zero-resistance voltage-source ports
+  on a maximum face are corrected too; on a minimum face their port output is
+  still omitted. Models without a PMC symmetry face are unchanged.
 
 Execution
 ---------
 
+* In 2D models with MPI domain decomposition, ``inf`` now resolves to the
+  global domain face on a partitioned in-plane axis. Previously, the local
+  grid size could truncate geometry or output regions and misplace sources
+  or receivers. Rerun affected models. Models using ``inf`` only on the
+  invariant axis are unaffected.
 * Metal far-field (KSIR and equivalent-current) frequency-domain collection no
   longer spends most of its time in Python: whether each kernel argument is a
   buffer view is now cached per type, instead of being tested with ``hasattr``
@@ -55,6 +96,18 @@ Eigenmode ports
   a physical wall, so a closed guide reduced by symmetry is classified like the
   full guide instead of reporting insufficient exterior geometry.
 
+Transmission lines
+------------------
+
+* ``#transmission_line`` start and stop times now bound only the excitation
+  waveform. The line is present and coupled for the whole simulation, so it
+  can receive external fields before its start time and keeps advancing after
+  its stop time, where waves already on the line continue to propagate and
+  the line continues to load its antenna. Previously it was inactive before
+  the start and froze at the stop, leaving the recorded total voltage and
+  current flat and the post-stop S11, input impedance and admittance wrong.
+  A zero-amplitude waveform gives a passive receiving line.
+
 Geometry import
 ---------------
 
@@ -68,6 +121,13 @@ Geometry import
   exactly one larger than the rigid arrays on every axis with a clear error
   instead of undefined behaviour. Using NumPy >= 2.2 is recommended
   regardless.
+
+Fractal surface materials
+-------------------------
+
+* ``#add_surface_water`` and ``#add_grass`` again accept a user-defined
+  ``water`` or ``grass`` material without dispersion. They previously stopped
+  with ``AttributeError: 'Material' object has no attribute 'tau'``.
 
 Source and receiver names
 -------------------------
