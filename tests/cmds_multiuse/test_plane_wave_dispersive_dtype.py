@@ -261,6 +261,7 @@ def test_homogeneous_complex_pole_current_uses_complete_product():
         0,  # waveform stop
         1,  # waveform frequency
         b"ricker",
+        np.zeros(3, dtype=np.int32),  # positive-direction source offsets
     )
 
     # Re((1 + 2j) * (3 + 4j)) = -5, hence E_new = -phi = +5.

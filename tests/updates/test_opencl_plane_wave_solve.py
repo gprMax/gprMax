@@ -64,7 +64,7 @@ def _assert_trace_parity(cpu, opencl, rtol=2e-5):
         assert_allclose(opencl[component], cpu[component], rtol=rtol, atol=rtol * scale)
 
 
-def _standard_lorentz_scene():
+def _standard_lorentz_scene(vector=(1, 2, 1)):
     scene = gprMax.Scene()
     scene.add(gprMax.OMPThreads(n=1))
     scene.add(gprMax.Discretisation(p1=(1e-3,) * 3))
@@ -87,7 +87,7 @@ def _standard_lorentz_scene():
         gprMax.DiscretePlaneWaveVector(
             p1=(4e-3,) * 3,
             p2=(16e-3,) * 3,
-            m_vec=(1, 2, 1),
+            m_vec=vector,
             psi=35,
             waveform_id="w",
             material_id="lorentz",
@@ -289,6 +289,7 @@ def test_opencl_equivalent_current_time_matches_cpu(
     "name,scene_factory",
     [
         ("standard_lorentz", _standard_lorentz_scene),
+        ("signed_lorentz", lambda: _standard_lorentz_scene((-2, 3, -5))),
         ("standard_drude", _standard_drude_scene),
         ("layered_axial", _layered_axial_scene),
         ("tm", lambda: _two_dimensional_scene("TM")),
@@ -311,6 +312,7 @@ def test_opencl_plane_wave_traces_match_cpu(tmp_path, opencl_device, name, scene
     "name,scene_factory",
     [
         ("standard_lorentz", _standard_lorentz_scene),
+        ("signed_lorentz", lambda: _standard_lorentz_scene((-2, 3, -5))),
         ("layered_axial", _layered_axial_scene),
     ],
 )

@@ -20,7 +20,7 @@ import logging
 import numpy as np
 
 from gprMax.grid.fdtd_grid import FDTDGrid
-from gprMax.materials import create_water
+from gprMax.materials import DispersiveMaterial, create_water
 from gprMax.user_objects.user_objects import GeometryUserObject
 
 logger = logging.getLogger(__name__)
@@ -189,9 +189,10 @@ class AddSurfaceWater(GeometryUserObject):
         if not any(x.ID == "water" for x in grid.materials):
             create_water(grid)
 
-        # Check if time step for model is suitable for using water
+        # Check if time step for model is suitable for using water. A user-defined
+        # water without dispersion has no relaxation time to resolve.
         water = next((x for x in grid.materials if x.ID == "water"))
-        if testwater := next((x for x in water.tau if x < grid.dt), None):
+        if isinstance(water, DispersiveMaterial) and any(x < grid.dt for x in water.tau):
             raise ValueError(
                 f"{self.__str__()} requires the time step for the model "
                 f"to be less than the relaxation time required to model water."
