@@ -27,7 +27,6 @@ from typing import Iterable
 import h5py
 import numpy as np
 
-from gprMax.utilities.utilities import natural_keys
 from gprMax.toolboxes.Utilities.receiver_identity import (
     match_receiver,
     receiver_catalogue,
@@ -35,6 +34,7 @@ from gprMax.toolboxes.Utilities.receiver_identity import (
     select_receiver,
 )
 from gprMax.toolboxes.Utilities.trace_time import read_time_history, receiver_time_offset
+from gprMax.utilities.utilities import natural_keys
 
 TIME_DOMAIN_QUANTITIES = {
     "Ex",
@@ -67,6 +67,7 @@ class TraceRecord:
     source_position: tuple[float, float, float]
     receiver_position: tuple[float, float, float]
     filename: str
+    receiver_number: int | None = None
 
 
 def _grid_group(output: h5py.File, grid_path: str = "/") -> h5py.Group:
@@ -210,10 +211,15 @@ def collect_traces(
     for filename in files:
         with h5py.File(filename, "r") as output:
             grid = _grid_group(output, grid_path)
-            receiver_path = trace_group.strip("/") if trace_group is not None else f"rxs/rx{rxnumber}"
+            receiver_path = (
+                trace_group.strip("/") if trace_group is not None else f"rxs/rx{rxnumber}"
+            )
             # Public paths/selectors identify the first file's receiver;
             # source/terminal trace groups keep their independent namespaces.
-            if receiver_path.startswith(("rxs/", "name:", "study:", "build:", "rx")) or receiver_path.isdigit():
+            if (
+                receiver_path.startswith(("rxs/", "name:", "study:", "build:", "rx"))
+                or receiver_path.isdigit()
+            ):
                 catalogue = receiver_catalogue(grid)
                 selected = (
                     select_receiver(catalogue, receiver_path)
@@ -278,12 +284,16 @@ def collect_traces(
                         f"expected {expected_offset} seconds"
                     )
 
+            # Receiver numbers are local to each file. Export headers use the
+            # first record, even when a named receiver moves between groups.
+            match = re.fullmatch(r"rxs/rx([0-9]+)", receiver_path)
             records.append(
                 TraceRecord(
                     samples=samples,
                     source_position=_position(grid[resolved_source], f"Source {resolved_source}"),
                     receiver_position=_position(grid[receiver_path], f"Receiver {rxnumber}"),
                     filename=filename.name,
+                    receiver_number=int(match[1]) if match else None,
                 )
             )
 
