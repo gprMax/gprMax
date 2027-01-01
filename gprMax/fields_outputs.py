@@ -220,25 +220,26 @@ def _receiver_time_offset(component, dt):
 
 
 def store_outputs(G: FDTDGrid, iteration: int):
-    """Stores field component values for every receiver and transmission line.
+    """Record field and loop-current samples and transmission-line totals.
 
     Args:
-        G: FDTDGrid class describing a grid in a model.
+        G: Main grid or subgrid owning the receivers.
+        iteration: Sample index on this grid's time axis.
     """
 
-    # Assign iteration and fields to local variables
-    Ex, Ey, Ez, Hx, Hy, Hz = G.Ex, G.Ey, G.Ez, G.Hx, G.Hy, G.Hz
-
     for rx in G.rxs:
-        for output in rx.outputs:
-            # Store electric or magnetic field components
-            if "I" not in output:
-                field = locals()[output]
-                rx.outputs[output][iteration] = field[rx.xcoord, rx.ycoord, rx.zcoord]
-            # Store current component
+        if not rx.outputs:
+            continue
+
+        # All channels share the same grid-local indices, which may change between runs.
+        coord = rx.coord
+        x, y, z = coord[0], coord[1], coord[2]
+        for name, history in rx.outputs.items():
+            calculate_current = _CURRENT_FUNCTIONS.get(name)
+            if calculate_current is None:
+                history[iteration] = getattr(G, name)[x, y, z]
             else:
-                func = globals()[output]
-                rx.outputs[output][iteration] = func(rx.xcoord, rx.ycoord, rx.zcoord, Hx, Hy, Hz, G)
+                history[iteration] = calculate_current(x, y, z, G.Hx, G.Hy, G.Hz, G)
 
     for tl in G.transmissionlines:
         tl.Vtotal[iteration] = tl.voltage[tl.antpos]
@@ -651,3 +652,6 @@ def Iz(x, y, z, Hx, Hy, Hz, G):
         Iz = G.dx * (Hx[x, y - 1, z] - Hx[x, y, z]) + G.dy * (Hy[x, y, z] - Hy[x - 1, y, z])
 
     return Iz
+
+
+_CURRENT_FUNCTIONS = {"Ix": Ix, "Iy": Iy, "Iz": Iz}
