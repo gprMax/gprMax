@@ -44,6 +44,7 @@ from gprMax.eigenmode_device import (
 )
 from gprMax.eigenmode_ports import DFT_PHASE_REANCHOR_INTERVAL
 from gprMax.grid.metal_grid import MetalGrid
+from gprMax.mode2d import mode2d_code
 from gprMax.network_ports import dtoh_rational_network_outputs, htod_rational_network_arrays
 from gprMax.ntff.device import MetalCombinedKSIRCollector
 from gprMax.receivers import dtoh_rx_array, htod_rx_arrays, requested_current_outputs
@@ -299,6 +300,7 @@ class MetalUpdates(Updates[MetalGrid]):
             NZ_T = 1
 
         self.knl_common = self.env.get_template("knl_common_metal.tmpl").render(
+            MODE2D=mode2d_code(config.get_model_config().mode),
             REAL=config.sim_config.dtypes["C_float_or_double"],
             DRUDELORENTZ=self.grid.drudelorentz,
             N_updatecoeffsE=self.grid.updatecoeffsE.size,

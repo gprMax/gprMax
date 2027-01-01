@@ -95,3 +95,17 @@ def mode2d_geometry(mode: str) -> Mode2DGeometry | None:
         active_electric=active_electric,
         active_magnetic=active_magnetic,
     )
+
+
+def mode2d_code(mode: str) -> int:
+    """Return the kernel mode encoding for ``mode``.
+
+    Encoding: -1 = 3D, 0/1/2 = 2D TM invariant x/y/z, 3/4/5 = 2D TE
+    invariant x/y/z.
+    """
+    geometry = mode2d_geometry(mode)
+    if geometry is None:
+        return -1
+    if geometry.polarisation == "TM":
+        return geometry.invariant_axis
+    return 3 + geometry.invariant_axis

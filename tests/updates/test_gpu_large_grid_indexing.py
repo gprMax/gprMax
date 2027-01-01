@@ -40,6 +40,7 @@ def _render_common(backend):
     env = Environment(loader=PackageLoader("gprMax", "cuda_opencl"))
     return env.get_template(f"knl_common_{backend}.tmpl").render(
         REAL="float",
+        MODE2D=-1,
         DRUDELORENTZ=False,
         NY_FIELDS=50_001,
         NZ_FIELDS=50_003,
@@ -77,13 +78,9 @@ def test_cuda_global_thread_index_uses_pointer_sized_arithmetic():
         "IDX4D_PHI2",
     ],
 )
-def test_flattened_accelerator_indices_use_pointer_sized_arithmetic(
-    backend, macro
-):
+def test_flattened_accelerator_indices_use_pointer_sized_arithmetic(backend, macro):
     source = _render_common(backend)
-    definition = next(
-        line for line in source.splitlines() if line.startswith(f"#define {macro}(")
-    )
+    definition = next(line for line in source.splitlines() if line.startswith(f"#define {macro}("))
 
     assert "(size_t)" in definition
 

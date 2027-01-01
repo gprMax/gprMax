@@ -90,7 +90,9 @@ def _fake_model_config(monkeypatch):
         config,
         "get_model_config",
         lambda: type(
-            "_MC", (), {"materials": {"maxpoles": 0, "drudelorentz": False}}
+            "_MC",
+            (),
+            {"mode": "3D", "materials": {"maxpoles": 0, "drudelorentz": False}},
         )(),
     )
     monkeypatch.setattr(config, "sim_config", type("_SC", (), {})())

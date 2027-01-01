@@ -1,5 +1,14 @@
 {% block header %}{% endblock header %}
 
+// Compile-time 2D-mode encoding: -1 = 3D, 0/1/2 = 2D TM invariant x/y/z,
+// 3/4/5 = 2D TE invariant x/y/z. Supplied by the update backend.
+//
+// Rendering without MODE2D yields an empty #define, whose first use in
+// #if fails with a cryptic "missing binary operator" - fail with a clear
+// message at the template level instead.
+{% if MODE2D is undefined %}#error MODE2D was not passed to knl_common_base.tmpl - render it with MODE2D=mode2d_code(config.get_model_config().mode){% endif %}
+#define MODE2D {{MODE2D}}
+
 // Macros for converting subscripts to linear index
 #define IDX2D_MAT(m, n) (m)*({{NY_MATCOEFFS}})+(n)
 #define IDX2D_MATDISP(m, n) (m)*({{NY_MATDISPCOEFFS}})+(n)

@@ -28,6 +28,7 @@ def _render_common(backend, real, drudelorentz):
     env = Environment(loader=PackageLoader("gprMax", "cuda_opencl"))
     return env.get_template(f"knl_common_{backend}.tmpl").render(
         REAL=real,
+        MODE2D=-1,
         DRUDELORENTZ=drudelorentz,
     )
 
@@ -39,9 +40,7 @@ def _render_common(backend, real, drudelorentz):
         ("double", "cdouble_t", "cdouble"),
     ],
 )
-def test_opencl_complex_kernel_uses_pyopencl_struct_arithmetic(
-    real, complex_type, prefix
-):
+def test_opencl_complex_kernel_uses_pyopencl_struct_arithmetic(real, complex_type, prefix):
     source = _render_common("opencl", real, drudelorentz=True)
 
     assert f"#define GPRMAX_CMUL(a, b) {prefix}_mul((a), (b))" in source
@@ -50,9 +49,9 @@ def test_opencl_complex_kernel_uses_pyopencl_struct_arithmetic(
     assert f"#define GPRMAX_CSUB(a, b) {prefix}_sub((a), (b))" in source
     assert f"#define GPRMAX_CREAL(a) {prefix}_real(a)" in source
 
-    args = knl_fields_updates.update_electric_dispersive_A[
-        "args_opencl"
-    ].substitute(REAL=real, COMPLEX=complex_type)
+    args = knl_fields_updates.update_electric_dispersive_A["args_opencl"].substitute(
+        REAL=real, COMPLEX=complex_type
+    )
     assert f"__global const {complex_type}* restrict updatecoeffsdispersive" in args
 
     if real == "double":
