@@ -1,6 +1,8 @@
 name: Unit tests
 
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
     branches:
       - devel
@@ -87,8 +89,12 @@ jobs:
 
       - name: Run distributed-FFT compatibility check
         shell: bash -el {0}
+        env:
+          # These FFTW round trips use MPI.COMM_SELF. Avoid opening sockets
+          # for unused UCX transports during single-rank MPI initialisation.
+          UCX_TLS: self
         run: |
-          python -u -m pytest -q tests/fractals/test_mpi4py_fft_compatibility.py tests/utilities/test_packaging_extras.py
+          python -u -m pytest -qs tests/fractals/test_mpi4py_fft_compatibility.py tests/utilities/test_packaging_extras.py
 
   unit:
     name: Unit tests (${{ matrix.os }})
