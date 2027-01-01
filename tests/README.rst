@@ -38,6 +38,18 @@ CI splits this coverage: ``tests.yml`` runs ``-m unit`` on several platforms,
 and ``pytest.yml`` runs ``-m "not unit and not gpu and not slow"``. Slow and
 real-device tests need a separate local or hardware-enabled run.
 
+The CPU integration selection runs on four separate GitHub runners. To
+reproduce one job, use its name from the matrix in ``pytest.yml``, for example::
+
+    python -m pytest -m "not unit and not gpu and not slow" -p testing.cpu_shards --cpu-shard modes
+
+Omit the plugin and shard option to run the whole selection locally. The
+plugin keeps each test file together; new paths outside the named groups
+run in ``remaining``. When rebalancing, use elapsed times from CI, not test
+counts. Compare the node IDs from ``--collect-only -q`` for the full selection
+against the combined shards, checking for missing and duplicate tests.
+The required ``CPU tests`` check reports the outcome of the entire matrix.
+
 Run only compact integration tests::
 
     python -m pytest -m "integration and not slow and not gpu"

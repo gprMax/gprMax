@@ -138,7 +138,7 @@ def htod_rx_arrays(G, queue=None, dev=None):
     # channels so adding Ix/Iy/Iz support does not increase every receiver's
     # device storage from six histories to nine.
     current_outputs = requested_current_outputs(G)
-    rxcurrentinfo = np.zeros((len(current_outputs), 4), dtype=np.int32)
+    rxcurrentinfo = np.zeros((len(current_outputs), 8), dtype=np.int32)
     for channel, (receiver_index, component) in enumerate(current_outputs):
         rx = G.rxs[receiver_index]
         rxcurrentinfo[channel] = (
@@ -146,6 +146,7 @@ def htod_rx_arrays(G, queue=None, dev=None):
             rx.ycoord,
             rx.zcoord,
             ("Ix", "Iy", "Iz").index(component),
+            *G.current_loop_weights(component[1], rx.xcoord, rx.ycoord, rx.zcoord),
         )
     rxcurrents = np.zeros(
         (G.iterations, len(current_outputs)),

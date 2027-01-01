@@ -14,6 +14,8 @@ import zipfile
 import pytest
 import yaml
 
+from testing.cpu_shards import SHARDS, cpu_shard
+
 
 pytestmark = pytest.mark.unit
 ROOT = Path(__file__).resolve().parents[2]
@@ -373,7 +375,7 @@ def test_artifact_installation_is_checked_without_testpypi():
 
 def test_release_matrix_matches_build_configuration():
     wheels = workflow("wheels")
-    assert "workflow_call" in wheels["on"]
+    assert {"workflow_call", "workflow_dispatch", "schedule"} <= set(wheels["on"])
     assert {entry["name"] for entry in wheels["jobs"]["wheels"]["strategy"]["matrix"]["include"]} == set(
         checks.PLATFORMS
     )
@@ -381,12 +383,39 @@ def test_release_matrix_matches_build_configuration():
     assert config["tool"]["cibuildwheel"]["build"] == [f"{python}-*" for python in checks.PYTHONS]
 
 
-@pytest.mark.parametrize("name", ["pytest", "tests"])
+@pytest.mark.parametrize("name", ["pytest", "tests", "docs"])
 def test_v4_checks_cover_stable_and_development_branches(name):
     triggers = workflow(name)["on"]
     assert {"master", "devel"} <= set(triggers["push"]["branches"])
     assert "pull_request" in triggers
     assert "workflow_dispatch" in triggers
+    assert triggers["merge_group"]["types"] == ["checks_requested"]
+
+
+def test_cpu_check_requires_every_shard():
+    jobs = workflow("pytest")["jobs"]
+    shards = jobs["cpu-shards"]
+    assert sorted(shards["strategy"]["matrix"]["shard"]) == sorted(SHARDS)
+    assert "continue-on-error" not in shards
+    command = next(
+        step["run"] for step in shards["steps"] if "python -m pytest" in step.get("run", "")
+    )
+    assert '-m "not unit and not gpu and not slow"' in command
+    assert "-p testing.cpu_shards --cpu-shard ${{ matrix.shard }}" in command
+
+    gate = jobs["cpu-tests"]
+    assert gate["name"] == "CPU tests"
+    assert gate["needs"] == "cpu-shards"
+    assert gate["if"] == "always()"
+    assert gate["steps"][0]["run"] == 'test "${{ needs.cpu-shards.result }}" = success'
+
+
+def test_cpu_shards_keep_files_together_and_include_new_suites():
+    assert cpu_shard("tests/grid/test_example.py::test_x[1]") == "boundaries"
+    assert cpu_shard("tests/grid/test_example.py::test_y[2]") == "boundaries"
+    assert cpu_shard("tests/eigenmode/ports/test_virtual_waveguide_impedance.py") == "coupling"
+    assert cpu_shard("tests/eigenmode/tracking/test_eigenmode_tracking_examples.py") == "modes"
+    assert cpu_shard("tests/new_suite/test_example.py::test_x") == "remaining"
 
 
 def test_no_mixed_testpypi_dependency_index():
