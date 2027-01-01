@@ -36,18 +36,20 @@ def test_snapshot_overlaunch_has_exactly_one_writer_and_preserves_padding(
     header += "#define IDX4D_SNAPS(p,x,y,z) ((p)*315+(x)*45+(y)*5+(z))\n"
     context = None
     if backend == "cuda":
+        index = request.getfixturevalue("gpu_device")
         import pycuda.driver as cuda
         import pycuda.gpuarray as gpuarray
         from pycuda.compiler import SourceModule
-        context = cuda.Device(request.getfixturevalue("gpu_device")).make_context()
+        context = cuda.Device(index).make_context()
         fields = [gpuarray.to_gpu(getattr(grid, name)) for name in YEE_OFFSETS]
         counter_arg = ", unsigned int *writes"
         count_write = "atomicAdd(&writes[IDX4D_SNAPS(p,x,y,z)], 1u);"
     else:
+        index = request.getfixturevalue("opencl_device")
         import pyopencl as cl
         import pyopencl.array as clarray
         devices = [device for platform in cl.get_platforms() for device in platform.get_devices()]
-        device = devices[request.getfixturevalue("opencl_device")]
+        device = devices[index]
         if precision == "double" and "cl_khr_fp64" not in device.extensions:
             pytest.skip("Selected OpenCL device lacks double precision")
         context = cl.Context([device])
