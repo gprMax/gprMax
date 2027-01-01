@@ -108,7 +108,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
 
     def _check_constant_memory_limit(self) -> None:
         """Validate that material update coefficient arrays fit in GPU constant memory."""
-        device = config.get_model_config().device["dev"]
+        device_info = config.get_model_config().device
+        device = device_info["dev"]
         if (
             self.grid.updatecoeffsE.nbytes + self.grid.updatecoeffsH.nbytes
             > device.total_constant_memory
@@ -116,13 +117,15 @@ class CUDAUpdates(Updates[CUDAGrid]):
             message = (
                 "Too many materials in the model to fit onto "
                 f"constant memory of size {humanize.naturalsize(device.total_constant_memory)} "
-                f"on {device.deviceID}: {' '.join(device.name().split())}"
+                f"on {device_info['deviceID']}: {' '.join(device.name().split())}"
             )
             logger.error(message)
             raise ValueError(message)
 
     def _initialise(self):
         """Initialise resources while the owning constructor guards the context."""
+        # Validate constant-memory capacity before compiling CUDA kernels.
+        self._check_constant_memory_limit()
         # Set common substitutions for use in kernels
         # Substitutions in function arguments
         self.subs_name_args = {
@@ -1292,9 +1295,6 @@ class CUDAUpdates(Updates[CUDAGrid]):
             knlE: kernel for electric field.
             knlH: kernel for magnetic field.
         """
-
-        # Check if coefficient arrays will fit on constant memory of GPU
-        self._check_constant_memory_limit()
 
         updatecoeffsE = knlE.get_global("updatecoeffsE")[0]
         updatecoeffsH = knlH.get_global("updatecoeffsH")[0]
