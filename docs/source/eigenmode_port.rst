@@ -947,10 +947,10 @@ anchor spacing, PML thickness, and recording duration.
 The automatic circular-pair and anisotropic-crossing demonstrations are
 :ref:`eigenmode-example-8` and :ref:`eigenmode-example-9` in the tracking guide.
 
-Direct eigenmode ports inside an HSG subgrid
+Direct eigenmode ports inside a subgrid
 --------------------------------------------
 
-The same Python objects can be added to one ``SubGridHSG`` instead of the
+The same Python objects can be added to one ``SubGridHSG`` or ``SubGridSHSG`` instead of the
 main scene. Keep the band, all associated ports, waveform, and excitations
 in that same grid. With ``autotranslate=True`` the port coordinates remain
 global physical coordinates. The FDFD solver reads the final fine-grid
@@ -959,12 +959,12 @@ advance at every fine time step.
 
 The entire aperture and its staggered Yee stencil must lie strictly within
 the subgrid working region. No endpoint or adjacent normal magnetic plane may
-touch the HSG coupling surface or enter the auxiliary/PML region. A modal
+touch the subgrid coupling surface or enter the auxiliary/PML region. A modal
 network cannot span different grids because its band and normalization are
 local to the owning grid. Results appear under
 ``/subgrids/<subgrid ID>/eigenmode_ports/portN`` with fine ``dx_dy_dz`` and
 ``dt`` metadata; the CSV ends in ``_<subgrid ID>_sparameters.csv``.
-Direct HSG ports and their optional virtual guides use the CPU or CUDA update
+Direct subgrid ports and their optional virtual guides use the CPU or CUDA update
 cycle and do not support MPI. CUDA auxiliary guides share their owner's device
 context and local timestep; their fields remain on the device during updates.
 See :doc:`input_api` for subgrid construction.
@@ -976,7 +976,7 @@ For an ordinary single run, direct eigenmode ports work on CPU, CUDA,
 OpenCL and Metal, including 2D TE/TM. On a domain-decomposed main grid,
 use MPI with the CPU solver. Three limits affect the choice of model.
 
-* **HSG subgrids.** Keep the entire port network in one grid. Direct
+* **HSG and SHSG subgrids.** Keep the entire port network in one grid. Direct
   subgrid ports and their virtual guides require CPU or CUDA and cannot
   run with MPI.
 * **Impedance walls.** SIBC ports require a CPU main grid. If a PMC
@@ -1068,7 +1068,7 @@ changing the model.
    * - ``Yee stencil must lie strictly inside the subgrid working region``
      - Move the entire aperture inward, including its adjacent magnetic plane,
        or enlarge the subgrid working region. Keep the stencil away from the
-       coupling surface and auxiliary/PML region. See the HSG notes above.
+       coupling surface and auxiliary/PML region. See the subgrid notes above.
    * - ``Eigenmode port ... is already defined`` or ``references unknown waveform``
      - Give each port a unique number and define the referenced waveform before
        its excitation. Keep the band, ports, waveform, and excitations in the

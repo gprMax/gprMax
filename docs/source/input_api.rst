@@ -166,6 +166,10 @@ Positions are calculated from their original position and the run index; for
 an ordinary run, the indices are 0 through ``n - 1``. ``SrcSteps`` moves Hertzian
 and magnetic dipoles, not complete antenna geometry or arbitrary terminal
 feeds. ``RxSteps`` moves public receivers, not source-bound internal receivers.
+Both commands act **only on the main grid**, even with ``autotranslate=True``.
+For example, a scan with one receiver on each grid moves only the main-grid
+receiver. To vary a subgrid source, receiver or antenna, build a separate
+Scene for each position and use ``geometry_fixed=False``.
 
 With ``geometry_fixed=False`` (the default), each solve gets a newly built
 model. Repeating a Scene logs a rebuilding-cost warning. If no nonzero stepping
@@ -787,7 +791,7 @@ and inserted into later simulations without rebuilding it:
         filename='reusable_geometry',
     ))
 
-A geometry view can be added to an HSG subgrid. Its points and VTK origin are
+A geometry view can be added to a subgrid. Its points and VTK origin are
 written in the global model coordinate system, even though its material data
 are sampled from the fine local grid. ``GeometryObjectsWrite`` remains a
 main-grid operation.
@@ -1014,7 +1018,7 @@ commands are in :doc:`eigenmode_port`. See :doc:`input_hash_cmds` for
 the complete command syntax, :doc:`output` for stored arrays, and
 :doc:`eigenmode_port_theory` for numerical methods.
 
-A direct eigenmode model may also be placed wholly inside one HSG subgrid.
+A direct eigenmode model may also be placed wholly inside one HSG or SHSG subgrid.
 Add its band, ports, waveform (when one is used), and excitation to that same
 subgrid object. With ``autotranslate=True``, the plane coordinates remain
 global physical coordinates:
@@ -1041,7 +1045,7 @@ The FDFD solver samples the final component-resolved material slice of the
 fine Yee grid and uses its two transverse spatial steps. Injection and modal
 observation then run at every fine-grid time step. The complete plane and its
 adjacent staggered Yee stencil must lie strictly inside the subgrid working
-region; a plane touching the HSG coupling surface or entering its auxiliary
+region; a plane touching the subgrid coupling surface or entering its auxiliary
 or PML region is rejected. Ports cannot be divided between the main grid and
 a subgrid, or between different subgrids. ``VirtualWaveguide`` can be added
 to the same subgrid and referenced to one of its ports. The auxiliary guide
@@ -1158,7 +1162,7 @@ faces because magnetic halos are synchronised before sampling. Histories are
 gathered and transformed once on the coordinator rank, while ``port.result``
 is rebound to that final result for Python API use.
 
-The source may also be placed inside a ``SubGridHSG``. Add the waveform and
+The source may also be placed inside a ``SubGridHSG`` or ``SubGridSHSG``. Add the waveform and
 voltage source to the subgrid object; the port is then sampled
 using that subgrid's finer spatial and temporal discretisation. With
 ``autotranslate=True``, the port and source use the same global physical
@@ -1275,7 +1279,7 @@ varying voltage, rather than estimated by averaging its two integer-time
 values. State is stored only for placed terminals. Independent one-port
 rational networks are supported in 3-D on the CPU, CUDA, OpenCL, and Metal
 solvers, including domain-decomposed MPI CPU models; terminals inside
-HSG subgrids use the CPU or CUDA solver. An MPI terminal is advanced only on
+HSG and SHSG subgrids use the CPU or CUDA solver. An MPI terminal is advanced only on
 the rank that owns its electric edge, and its histories are gathered for port
 post-processing. Device runs keep the network recurrence and field correction
 on the compute device
@@ -1358,7 +1362,7 @@ The corrected formulation is supported by the CPU, CUDA, OpenCL, and Metal
 solvers and by domain-decomposed MPI CPU models. Its four magnetic feed edges
 may cross internal MPI rank boundaries, and PMC image completion is supported
 at minimum-face symmetry corners. It is also supported inside a CPU or CUDA
-``SubGridHSG``. Add the waveform, PEC ground plane, thin wire, and magnetic
+``SubGridHSG`` or ``SubGridSHSG``. Add the waveform, PEC ground plane, thin wire, and magnetic
 frill to the same subgrid object,
 using the same global-coordinate convention as other subgrid sources when
 ``autotranslate=True``:
@@ -1464,8 +1468,9 @@ non-dispersive materials and multi-pole Debye, Lorentz, and Drude materials.
 Their auxiliary dispersive state uses the same real or complex precision
 selected for the main grid. A discrete plane wave must be added to the main
 scene, not to a subgrid. Its TFSF box may contain a complete subgrid; where the
-two regions overlap, the box must strictly enclose the subgrid's HSG outer
-coupling surface so that the TFSF correction stencil remains on the main grid.
+two regions overlap, the box must strictly enclose the subgrid's outer
+coupling surface. For :ref:`subgrid-shsg`, include the sampling margin
+in this check, even when the TFSF box is outside the subgrid.
 MPI domain decomposition is supported. The auxiliary one-dimensional wave is
 replicated on every rank, and each rank applies only the TFSF corrections for
 the Yee components that it owns. For an axial plane wave, the layered material
@@ -1678,7 +1683,7 @@ each requested frequency.
 Selected tagged cells that lie in boundary or internal PML regions are
 excluded automatically because PML loss is not physical material absorption.
 
-``SAR`` may be added to a :class:`SubGridHSG` in the same way as other
+``SAR`` may be added to a ``SubGridHSG`` or ``SubGridSHSG`` in the same way as other
 subgrid outputs. Fields are transformed using the fine-grid ``dt`` and the
 result is written below ``/subgrids/<subgrid ID>/sar/<output ID>``. The
 normalising source may be on the main grid or the subgrid; its waveform DFT
@@ -1687,6 +1692,17 @@ main-grid plane wave or antenna illuminates finely resolved tagged tissue.
 Mass averaging is local to the selected subgrid tag volume, so the complete
 tissue region required by an averaging cube should be contained inside the
 subgrid working region.
+
+For both SAR and radiometry, **all electric edges of every selected
+non-PML cell must carry the total field**. With HSG, keep fine-grid tags
+inside the inner surface and main-grid tags clear of the outer surface.
+Neither contribution alone gives the total field in the HSG overlap.
+With SHSG, fine-grid tags may extend through the overlap to the outer
+surface; main-grid tags must avoid the closed inner box. A cell just
+outside a surface can still share an electric edge with it. Invalid
+selections are rejected before solving, not clipped. Move the entire
+tag and monitor to the appropriate grid or enlarge the subgrid. Do not
+sum independently calculated absorption or SAR values.
 
 Reduced 2-D TM and TE main-grid models are supported. SAR is evaluated only
 on the genuine field plane (invariant index zero for TM and one for TE), and
@@ -1705,7 +1721,7 @@ lambda/8 criterion. ``spectrum_limit='nyquist'`` is an explicit research
 override: it retains the requested frequencies but does not imply spatial
 accuracy. Three- and two-dimensional CPU, CUDA, OpenCL, and Metal models are
 supported on the main grid. MPI domain-decomposed CPU models and
-three-dimensional CPU and CUDA HSG subgrids are also supported. Under MPI, source and
+three-dimensional CPU and CUDA subgrids are also supported. Under MPI, source and
 port normalisation and any requested spatial mass averaging are completed
 globally on the coordinator, so tag volumes and averaging cubes may cross rank
 boundaries. See :ref:`sar-output` for the formulation and HDF5 schema.
@@ -1808,7 +1824,7 @@ steps are applied between repeated model runs:
         filename='fields_2ns', fileext='.h5', outputs=['Ez', 'Hy'],
     ))
 
-A snapshot can also be added to an HSG subgrid. It is sampled on every fine
+A snapshot can also be added to a subgrid. It is sampled on every fine
 subgrid time step, uses the subgrid's spatial discretisation, and records its
 origin in the global model coordinate system. The requested time or iteration
 is interpreted against the owning subgrid's ``dt`` and iteration count.
@@ -1933,10 +1949,10 @@ This declaration does not build the corresponding substrate or PEC geometry.
 Only directions in the open hemisphere may be requested.
 
 NTFF definitions are main-grid objects, but their notional closed integration
-surface may enclose complete HSG subgrids. A surface must not touch or cut an
-HSG outer coupling surface: overlapping regions require the NTFF surface to
+surface may enclose complete subgrids. A surface must not touch or cut an
+outer coupling surface: overlapping regions require the NTFF surface to
 strictly enclose that outer surface. Sources and scatterers inside the subgrid
-then contribute through the normal HSG field exchange. A disjoint subgrid is
+then contribute through the normal subgrid field exchange. A disjoint subgrid is
 permitted. NTFF surfaces cannot be defined inside a subgrid.
 
 The same interface is available with MPI domain decomposition. Surface patches
@@ -2316,8 +2332,18 @@ For example:
         outputs=('Etheta', 'Ephi'),
     ))
 
-Subgrid
--------
+.. _subgrid-hsg:
+
+Huygens subgrid (HSG)
+---------------------
+
+For a :ref:`comparison of the two methods <hsg-formulation>`, see the
+feature guide. Use the Python API for both; there is no subgrid hash
+command. Use a 3D domain and an odd positive integer ``ratio``. For example,
+``ratio=3`` divides each main-grid spacing and the time step by three.
+Choose one formulation for the entire scene. See :ref:`subgrid-output`
+for time axes and phase checks when comparing signals from different grids.
+
 .. autoclass:: gprMax.SubGridHSG
 
 A subgrid is added to the main scene, but its materials and geometry are added
@@ -2325,23 +2351,59 @@ to the subgrid object. With ``autotranslate=True`` these objects can use main
 grid coordinates. Refining subgrids support the double-precision CPU and CUDA
 solvers. OpenCL, Metal, and distributed MPI subgrid execution are not supported.
 
+In both HSG and SHSG, ``autotranslate`` converts coordinates; it does not copy
+objects between grids. The fine grid owns the tangential electric fields on
+the inner faces, including the faces at ``p1`` and ``p2``. For example, add a
+PEC plate lying on the inner ``x = p1[0]`` face to the **subgrid**. Defining
+it only on the main grid can leave it absent from the fine solution.
+For a conductor or dielectric crossing both coupling surfaces, describe
+it on both grids throughout the overlap. A warning about a missing PEC edge
+identifies a possible mismatch; it does not check all geometry or repair it.
+
 Pass ``subgrid=True`` even for a geometry-only preview; a Scene containing
 subgrids without that flag is rejected before model construction. Every subgrid
 must have a nonempty ``id`` unique within its Scene. IDs cannot contain path
 separators or NUL, or be ``.`` or ``..``, because they identify HDF5 groups.
 
-The subgrid is coupled to the main grid on its Outer Surface, which lies
-``is_os_sep`` main grid cells (default 3) outside ``p1`` and ``p2``. This
-surface must be at least one main grid cell inside the domain on every side,
+In HSG [BER2011]_, ``p1`` and ``p2`` define
+the inner surface, where the main grid excites the subgrid. The subgrid
+excites the main grid at the outer surface, ``is_os_sep`` main grid cells
+(default 3) beyond the inner surface on each side. The outer surface must
+be at least one main grid cell inside the domain on every side,
 so ``p1`` must be at least ``is_os_sep + 1`` cells above the lower edge of the
 domain and ``p2`` at least ``is_os_sep + 1`` cells below its upper edge (4 cells
 with the default). A subgrid closer to the edge is rejected when the model is
 built.
 
-``ratio=1`` selects an **equal-resolution embedded region**. This is exposed
-through ``SubGridHSG`` to avoid a second, overlapping object API, but it does
-not refine space or time: values are transferred directly on the shared Yee
-lattice, the subgrid-boundary PML and filter are disabled, and no spatial or
+For multiple HSG regions, **do not let one box read another box's return
+stencil**. For boxes facing each other, leave at least five main cells
+between the inner faces for direct 1:1 transfer, or six for filtered
+refinement (default settings). In general, from box A to box B allow
+two cells plus the ``is_os_sep`` of A, plus one if B filters its incoming
+fields. Use the larger of the two directional requirements. Measure
+between the specified inner faces, not between the auxiliary PMLs.
+H is read and corrected
+half a cell beyond the respective faces. Sharing a sample can make the
+answer depend on declaration order. The builder checks the staggered
+stencils for diagonal neighbours too. SHSG has a different layout and
+uses the separate clearance rules below.
+
+Place a point feed in the fine grid for a source inside the inner box, and
+in the main grid outside the outer box. HSG allows either contribution
+in the overlap, but keep feeds away from the interfaces where possible.
+The check uses the actual staggered component after stepping.
+
+For field measurements, place subgrid receivers inside the inner surface
+and main-grid receivers outside the outer surface. In the overlap between
+the surfaces, the two grids carry contributions to the physical field.
+A single grid's trace there need not give the total field. Reconstructing
+it requires adding corresponding components at the same position and time;
+the receiver output does not do this automatically.
+
+``ratio=1`` selects an **equal-resolution embedded region** with either
+formulation. It does not refine space or time: values are transferred
+directly on the shared Yee lattice, the subgrid-boundary PML and filter
+are disabled, and no spatial or
 temporal interpolation is performed. It inherits ``cpu_precision`` or
 ``gpu_precision`` from the main CPU or CUDA grid respectively. This mode is
 useful, for example, for confining dispersive material
@@ -2385,6 +2447,118 @@ options are ignored for ``ratio=1``.
         scenes=[scene], n=1, outputfile='subgrid_model',
         subgrid=True, autotranslate=True,
     )
+
+
+.. _subgrid-shsg:
+
+Switched Huygens subgrid
+------------------------
+
+.. autoclass:: gprMax.SubGridSHSG
+
+To switch from :ref:`SubGridHSG <subgrid-hsg>`, change the constructor,
+remove any ``pml_separation`` and ``subgrid_pml_thickness`` arguments and
+check placement before running. Keep ``subgrid=True`` and use a different
+output filename. The same corners define the inner box. The outer box
+extends by ``is_os_sep`` main cells (default and minimum: 3) on each
+side. In **SHSG** the main grid drives the fine grid at the **outer** surface
+and the fine grid drives the main grid at the **inner** surface. In the ideal
+overlap each grid contains the physical field: **do not add the two traces**.
+With refinement the two estimates can differ. Compare corresponding Yee
+components at coincident positions and times.
+
+Both methods synchronise the electric fields at time zero and record
+the full fine time window (see :ref:`subgrid-output`). The default
+excitation covers all recorded fine samples. An explicit source stop
+still applies in seconds on the source's own grid. To finish the last
+half of a main step, gprMax computes the next main magnetic field only at
+the incoming sampling points, without advancing the main simulation. Keep
+the sampling stencil clear of PMLs and magnetic excitation or correction
+planes. A magnetic dipole that has already stopped, has an all-zero
+drive, or does not affect a sampled magnetic component does not require
+extrapolation. If a bulk update cannot be assumed there, gprMax warns and
+linearly extrapolates the last two corrected magnetic samples for less
+than half a main step. In that case, extend the run by one main step
+and discard the extra samples when the end of the record matters.
+
+.. literalinclude:: ../../examples/features/subgrids/switched.py
+    :language: python
+
+Use the 3D CPU or CUDA solver without MPI domain decomposition. Refinement
+uses double precision. Start with linear interpolation and the three-point
+filter. Higher spline degrees (2–5) and disabling the filter are experimental.
+``ratio=1`` uses direct transfer without the filter or subcycling. There is
+one fine guard cell beyond the outer surface, **no auxiliary subgrid PML**,
+and no HSG PML options. The main domain retains its own PML.
+
+Use ``autotranslate=True`` when comparing the two methods with the same
+physical coordinates. With ``autotranslate=False``, local coordinates
+start at the padded grid origin, **not** at ``p1``. For SHSG subtract
+``is_os_sep * main_spacing + fine_spacing`` from each component of
+``p1`` to find that origin. Reusing HSG local coordinates can therefore
+move an object or put it outside the switched grid.
+
+* Leave at least two main cells between the outer surface and the PML or
+  domain boundary (one for unfiltered or direct transfer).
+* Define traversing geometry on **both** grids using the same physical
+  media and interfaces. Extend it through the overlap and the outer guard.
+  An object wholly inside the inner box can be defined on the fine grid
+  alone. The :ref:`antenna example <examples-subgrid-antenna>` illustrates how to
+  calculate padding instead of copying local cell indices between methods.
+  At 1:1, inconsistent material properties at corresponding overlap samples
+  are rejected. At higher ratios different staircasing or averaging can
+  cause a warning. Inspect both geometry views: this check cannot identify
+  every difference between the two discretisations.
+* A main-grid TFSF box must strictly contain the outer surface **and**
+  its sampling margin, or be entirely clear of both.
+* Put main-grid sources outside the outer surface and fine-grid sources
+  strictly inside the inner surface. Prefer receivers away from both
+  surfaces. Do not mix HSG and SHSG in one scene or overlap their stencils.
+* Keep fine-grid internal PML slabs, eigenports and network terminals in
+  the working region. Main-grid internal slabs and eigenmode planes must
+  clear the outer sampling margin. Backend restrictions still apply.
+
+**Numerical losses.** The defaults follow the filtered case in [HAR2020]_,
+Section 9.2.11, Figure 9.30. These are starting values, not universal
+stability limits. Both keyword arguments are optional and are set separately
+for each subgrid. The following explicitly selects the defaults:
+
+.. code-block:: python
+
+    fine = gprMax.SubGridSHSG(
+        p1=(0.060,) * 3, p2=(0.090,) * 3, ratio=3, id="target",
+        main_loss=(0.0, 0.0375),  # (electric, magnetic) inside the inner box
+        fine_loss=(0.1, 0.1),     # (electric, magnetic) outside the outer surface
+    )
+
+Each pair contains finite, non-negative, dimensionless factors in **(E, H)**
+order, not physical conductivities. Zero disables the corresponding
+additional loss. The defaults do not change when ``filter=False``.
+Keep the main electric factor zero initially: a nonzero value also damps
+the tangential electric correction on the inner surface. Increasing loss
+can attenuate physical resonances and does not necessarily improve stability.
+Reducing or removing it can cause late-time growth. For a sensitivity study
+vary one factor at a time and compare both early waveforms and late-time
+spectra with a uniform grid. These options do not apply to ``SubGridHSG``.
+
+For traversing media the implementation **adds** the numerical loss to
+the local constitutive update, retaining physical loss, dispersion poles
+and perfect-conductor constraints. The extra coefficients exist only
+during the solve; geometry views describe the physical materials.
+See [HAR2022]_ for the switched formulation. Loss can reduce late-time
+growth but also affect the transient. It does not enforce charge conservation
+across a refinement boundary. For example, a Gaussian current pulse with
+non-zero net time integral can leave a physical static electric field and
+the refined model can also retain a spurious magnetic field. Check both
+the pulse and the late response against a uniform-grid reference over the
+required time window. Late growth may first appear in a narrow frequency
+band while the overall field amplitude is still falling. For resonant
+models compare decay rates as well as resonance frequencies.
+
+The :ref:`subgrid output group <subgrid-output>` records
+the coupling mode and both loss pairs. Its ``pml_separation`` attribute
+records the guard width in fine cells. This applies even when all receivers
+are on the main grid. Keep runs with different coupling settings separate.
 
 
 .. _pml-tuning:
@@ -2542,7 +2716,7 @@ and Metal solvers on the main 3D grid. A slab may also be added to an HSG
 subgrid, where it uses the CPU or CUDA solver and the local-grid update cycle,
 including equal-resolution regions with ``ratio=1``. A
 subgrid-owned slab must lie wholly within the working region: overlap with its
-HSG coupling or auxiliary-PML regions is rejected.
+subgrid coupling or auxiliary-PML regions is rejected.
 
 Domain-decomposed MPI CPU models are supported. The user declaration remains
 in global coordinates and may cross normal or transverse rank boundaries.

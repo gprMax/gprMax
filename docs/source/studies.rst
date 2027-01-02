@@ -50,7 +50,7 @@ decomposition and task farming are unsupported for every study family.
 
 * GPRStudy, SourceStudy and PortStudy manage main-grid objects. GPR studies
   can use supported reduced 2-D point-source models; terminal ports need 3-D.
-* EigenmodeStudy can manage ports on the main grid or an owning CPU or CUDA HSG
+* EigenmodeStudy can manage ports on the main grid or an owning CPU or CUDA
   subgrid. Ordinary dimensionality and virtual-guide restrictions still
   apply; see :doc:`eigenmode_port`.
 * PlaneWaveStudy uses a main-grid TFSF source and may enclose complete

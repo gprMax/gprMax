@@ -58,7 +58,7 @@ def test_public_model_objects_have_reference_entries():
         if not issubclass(cls, UserObject) or cls is UserObject:
             continue
         assert name in api, f"Missing public API reference: {name}"
-        if name not in {"SubGridHSG", "PMLProps"}:  # API-only / deprecated wrapper.
+        if name not in {"SubGridHSG", "SubGridSHSG", "PMLProps"}:  # API-only / deprecated wrapper.
             command = cls.hash.fget(None)
             assert command in hash_reference, f"Missing hash reference: {command}"
 

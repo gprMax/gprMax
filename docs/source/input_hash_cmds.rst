@@ -1787,7 +1787,7 @@ solvers, including domain-decomposed MPI CPU models, and a nondispersive
 terminal edge; dispersive materials may exist elsewhere in the model. In an
 MPI model the sparse terminal state is advanced only by the rank that owns its
 electric edge, then gathered for final port processing. A terminal may be
-placed in a CPU or CUDA HSG subgrid through the Python API, where it uses the
+placed in a CPU or CUDA subgrid through the Python API, where it uses the
 local spatial and temporal steps. On an accelerator the complete recurrence
 and local field correction remain device-resident during time stepping.
 Several independent terminals may be used, but a coupled multiport
@@ -1837,7 +1837,7 @@ prescribe only the initial impulse and then release the edge, use
 ``f5=0`` and :math:`0<f6<\Delta t` (the source's local time step, if inside
 a subgrid). ``f6=\Delta t`` includes a second, zero-valued prescription.
 This initialisation occurs once per run, including geometry reuse, on CPU,
-CUDA, OpenCL, Metal, MPI CPU grids, and supported CPU or CUDA HSG subgrids.
+CUDA, OpenCL, Metal, MPI CPU grids, and supported CPU or CUDA subgrids.
 
 Every supported 3-D voltage port stores its terminal voltage and
 frequency-domain ``S11``, ``Zin``, and ``Yin``. No separate receiver-port
@@ -2085,7 +2085,7 @@ ground plane at z = 0 by a 50 Ohm coax is:
 
 The hash command creates a main-grid source and remains valid in a model that
 also contains subgrids. To place the frill, its attached thin wire, and its
-ground plane inside a ``SubGridHSG``, use the Python API and add all four
+ground plane inside a ``SubGridHSG`` or ``SubGridSHSG``, use the Python API and add all four
 objects (including the waveform) to the same subgrid object.
 
 .. note::
@@ -2139,7 +2139,7 @@ For example, to specify a discrete plane wave in a TFSF box (0.010, 0.010, 0.010
     * The active TFSF correction nodes must use the declared background material's electromagnetic properties. The check compares only the properties each corrected component reads: electric parameters and dispersion for E, magnetic parameters for H. A differently named material with equivalent properties for that component is accepted; PEC/PMC on the boundary is rejected. Where equivalence cannot be established reliably, a warning is issued. Use ``#plane_wave_axial`` for layered or half-space models.
     * Plane waves support non-dispersive dielectric backgrounds and multi-pole Debye, Lorentz, and Drude media. They do not currently support ``user``-defined waveforms.
     * The TFSF box must lie strictly inside the model domain: no face may coincide with a domain boundary. Beyond such a face there is no scattered-field region and the auxiliary one-dimensional grid has no cells outside the domain projection, so the corrections there would be ill-defined. Use ``#plane_wave_axial`` for normally incident waves that fill or half-fill the domain; its box may span the domain.
-    * The plane-wave command must be defined on the main grid. Its TFSF box may contain a complete subgrid, but must strictly enclose the subgrid's HSG outer coupling surface wherever the two regions overlap.
+    * Define the plane wave on the main grid. Keep the TFSF box disjoint from each subgrid or strictly enclose its outer coupling surface. For :ref:`subgrid-shsg`, include the sampling margin in this check.
     * MPI domain decomposition is supported. Every rank advances an identical, small auxiliary one-dimensional DPW, while TFSF corrections are restricted to the Yee components owned by that rank. This adds no per-timestep plane-wave communication beyond the normal field-halo exchange.
     * This plane wave implementation was based on an initial implementation made possible by a `Google Summer of Code <https://summerofcode.withgoogle.com/>`_ (GSoC) project and `more details can be found in the original pull request <https://github.com/gprMax/gprMax/pull/373>`_.
     * Internally, theta and phi are approximated by an integer direction vector (Mx, My, Mz) found to within a maximum acceptable angular difference of 3 arc minutes (0.05 degrees) by default. This tolerance can be relaxed or tightened using the ``max_angle_diff`` parameter (in degrees) when using the Python API.
@@ -2172,7 +2172,7 @@ For example, to specify a discrete plane wave in a TFSF box (0.010, 0.010, 0.010
     * The active TFSF correction nodes must use the declared background material's electromagnetic properties. The check compares only the properties each corrected component reads: electric parameters and dispersion for E, magnetic parameters for H. A differently named material with equivalent properties for that component is accepted; PEC/PMC on the boundary is rejected. Where equivalence cannot be established reliably, a warning is issued. Use ``#plane_wave_axial`` for layered or half-space models.
     * Plane waves support non-dispersive dielectric backgrounds and multi-pole Debye, Lorentz, and Drude media. They do not currently support ``user``-defined waveforms.
     * The TFSF box must lie strictly inside the model domain: no face may coincide with a domain boundary. Beyond such a face there is no scattered-field region and the auxiliary one-dimensional grid has no cells outside the domain projection, so the corrections there would be ill-defined. Use ``#plane_wave_axial`` for normally incident waves that fill or half-fill the domain; its box may span the domain.
-    * The plane-wave command must be defined on the main grid. Its TFSF box may contain a complete subgrid, but must strictly enclose the subgrid's HSG outer coupling surface wherever the two regions overlap.
+    * Define the plane wave on the main grid. Keep the TFSF box disjoint from each subgrid or strictly enclose its outer coupling surface. For :ref:`subgrid-shsg`, include the sampling margin in this check.
     * MPI domain decomposition is supported. Every rank advances an identical, small auxiliary one-dimensional DPW, while TFSF corrections are restricted to the Yee components owned by that rank. This adds no per-timestep plane-wave communication beyond the normal field-halo exchange.
     * This plane wave implementation was based on an initial implementation made possible by a `Google Summer of Code <https://summerofcode.withgoogle.com/>`_ (GSoC) project and `more details can be found in the original pull request <https://github.com/gprMax/gprMax/pull/373>`_.
 
@@ -2202,7 +2202,7 @@ For example, to specify a discrete plane wave in a TFSF box (0.010, 0.010, 0.010
     * For simulations that do not involve half-space setups it is recommended to use either the ``#plane_wave_angles`` or ``#plane_wave_vector`` commands instead as the formulations are more efficient and faster if the background medium of propagation for the plane wave is homogeneous.
     * Plane waves support non-dispersive dielectric layers and multi-pole Debye, Lorentz, and Drude layers. They do not currently support ``user``-defined waveforms.
     * The TFSF box may span the model domain: faces that coincide with domain boundaries are allowed (unlike ``#plane_wave_angles`` and ``#plane_wave_vector``, which require the box strictly inside the domain).
-    * The plane-wave command must be defined on the main grid. Its TFSF box may contain a complete subgrid, but must strictly enclose the subgrid's HSG outer coupling surface wherever the two regions overlap.
+    * Define the plane wave on the main grid. Keep the TFSF box disjoint from each subgrid or strictly enclose its outer coupling surface. For :ref:`subgrid-shsg`, include the sampling margin in this check.
     * MPI domain decomposition is supported. The layered one-dimensional material profile is assembled collectively once during model construction using the actual electric, magnetic, and dispersive update-coefficient rows. The compact auxiliary profile is then replicated, and the timestep loop requires no plane-wave-specific MPI communication.
     * This plane wave implementation was based on an initial implementation made possible by a `Google Summer of Code <https://summerofcode.withgoogle.com/>`_ (GSoC) project and `more details can be found in the original pull request <https://github.com/gprMax/gprMax/pull/373>`_.
 
@@ -2416,7 +2416,7 @@ and output definitions.
 
     * Hash commands define eigenmode ports on the main grid, where the CPU,
       CUDA, OpenCL, and Metal solvers are supported. Direct eigenmode ports may
-      also be added to an HSG subgrid through the Python API; they then use the
+      also be added to a subgrid through the Python API; they then use the
       local material slice, spatial step, time step, and CPU or CUDA update cycle.
       The complete port stencil must remain strictly inside the subgrid working
       region. See :doc:`eigenmode_port`.
@@ -2465,9 +2465,9 @@ orientations on the CPU, including passive constant/dispersive SIBC and
 ``resistance inf`` PMC walls. The 3D implementation supports
 non-dispersive guide cross-sections with the CPU, CUDA, OpenCL, and Metal
 solvers. Through the Python API, a virtual waveguide may instead be attached
-to an HSG-subgrid port; it then inherits that subgrid's fine material slice,
+to a subgrid port; it then inherits that subgrid's fine material slice,
 spatial and temporal steps, and CPU or CUDA update cycle. Main-grid
-domain-decomposed MPI CPU models are also supported; HSG with MPI is not.
+domain-decomposed MPI CPU models are also supported; subgridding with MPI is not.
 The compact MPI auxiliary guide is replicated, while one
 aperture-sized collective communicates the three required H sheets after each
 magnetic halo exchange.
@@ -2558,7 +2558,7 @@ Every material in the selected final tagged cells must have a positive mass
 density. Tagged cells inside boundary or internal PML regions are excluded
 automatically. Three- and two-dimensional CPU, CUDA, OpenCL, and Metal
 main-grid models, MPI domain-decomposed CPU models, and three-dimensional CPU
-or CUDA HSG subgrids are supported. In 2-D, only invariant index zero for TM or
+or CUDA subgrids are supported. In 2-D, only invariant index zero for TM or
 index one for TE is sampled; tag mass and absorbed power are reported per unit
 invariant length. A ``#sar`` command inside a subgrid block samples the fine
 grid at its own timestep and writes
@@ -2683,7 +2683,9 @@ network remains useful as a passive measured port, for which ``Zin`` and
 #src_steps: and #rx_steps:
 --------------------------
 
-Provides a simple method to allow you to move the location of all simple sources (``#src_steps``) or all receivers (``#rx_steps``) between runs of a model. The syntax of the commands is:
+Move simple sources (``#src_steps``) or public receivers (``#rx_steps``) on the
+main grid between runs of a model. Neither command moves subgrid objects or
+source-bound receivers. The syntax of the commands is:
 
 .. code-block:: none
 
@@ -2965,7 +2967,7 @@ planes.
 .. tip::
     A series of snapshots can be more easily defined using a loop and our :ref:`Python API <input-api>`, see :ref:`outputs-snaps`.
 
-    The Python API can also add a snapshot to an HSG subgrid. Such a snapshot
+    The Python API can also add a snapshot to a subgrid. Such a snapshot
     uses the subgrid's finer spatial discretisation and time step, while its
     file origin remains in the global model coordinate system. The hash
     command above always defines a main-grid snapshot.
@@ -3011,7 +3013,7 @@ The following conventions apply to every NTFF command:
 * the implementation requires a three-dimensional model and does not support
   geometry-fixed reuse. NTFF commands are main-grid objects, but their closed
   surface may contain complete subgrids. A surface that overlaps a subgrid
-  must strictly enclose its HSG outer coupling surface; it cannot touch or cut
+  must strictly enclose its outer coupling surface; it cannot touch or cut
   the coupling region. Both time- and frequency-domain KSIR collection and
   frequency-domain equivalent-current collection are available with the
   serial CPU, CUDA, OpenCL, Metal, and MPI domain-decomposition solvers.
@@ -4005,8 +4007,8 @@ current formulation.
 
 An automatically generated internal identifier is reported in the log. The
 hash command defines a slab on the main 3D grid. With the Python API a slab may
-instead be added to an HSG subgrid, provided the complete slab lies inside its
-working region and does not overlap the HSG coupling or auxiliary-PML regions.
+instead be added to a subgrid, provided the complete slab lies inside its
+working region and does not overlap the subgrid coupling or auxiliary-PML regions.
 Subgrid slabs use the CPU or CUDA solver and the subgrid's local spatial and
 temporal discretisation. Main-grid domain-decomposed MPI CPU models are also
 supported. A slab may cross any number of rank boundaries. Its CFS grading is

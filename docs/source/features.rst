@@ -519,24 +519,82 @@ cases remain available through the planar-layered frequency transform. Exact
 grazing is singular. CPU and MPI execution use a Cython/OpenMP accumulation
 kernel; CUDA, OpenCL, and Metal use device-resident collection and deposition.
 
+.. _hsg-formulation:
+
 Subgridding
 ===========
 
-Including finely detailed objects or regions of high dielectric strength in FDTD modeling can dramatically increase the computational burden of the method. This is because the conditionally stable nature of the algorithm requires a minimum time step for a given spatial discretization. Thus, when the spatial discretization is lowered, either to reduce numerical dispersion or include small-sized features, the time step must be reduced. Also, the number of spatial cells is increased. One approach to reducing the overall computational cost is to introduce local finely discretized regions into a coarser finite-difference grid. This approach is known as subgridding. The computing time is reduced since there are fewer cells to solve. Also, there are fewer iterations since the coarse time step is maintained in the coarse region. Early gprMax subgridding research used an ADI-FDTD formulation developed by Diamanti and Giannopoulos [DIA2009]_. The current code uses a Huygens subgridding (HSG) algorithm with an artificial-loss mechanism called switched Huygens subgridding (SHSG), developed by Hartley *et al.* [HAR2021]_.
+Resolving a small object on a uniform FDTD grid increases the number of cells
+throughout the domain and reduces the maximum stable time step. Subgridding
+confines the fine cells and their shorter time step to a local region.
+Early gprMax research used ADI-FDTD [DIA2009]_.
 
-HSG supports CPU and CUDA execution. Refining regions (``ratio`` greater than
+Use :ref:`SubGridHSG <subgrid-hsg>` to reproduce existing Huygens
+subgridding (HSG) models. Bérenger introduced HSG and investigated
+spatial filtering and absorbing layers to delay late-time instability
+[BER2006]_ [BER2011]_. John Hartley contributed the original gprMax HSG
+implementation and evaluated these measures for GPR. His thesis shows
+how the subgrid PML also affects field leakage and accuracy at higher
+refinement ratios [HAR2020]_, Chapters 6–8.
+
+The main grid excites the
+subgrid at the **inner** surface. The subgrid excites the main grid at the
+**outer** surface. For refinement, the defaults include a three-point
+filter on the main-grid samples and a PML around the subgrid. These measures
+can delay late-time instability but do not guarantee stability for every
+model or time window.
+
+:ref:`SubGridSHSG <subgrid-shsg>` implements switched Huygens
+subgridding, developed by Hartley [HAR2020]_, Chapter 9, and published by
+Hartley, Giannopoulos and Davidson [HAR2022]_. It reverses the roles of the two surfaces
+and applies artificial loss in the non-working regions. This is a distinct
+method, not an option selected by the HSG filter or PML settings. Try SHSG
+when comparing late-time behaviour or when the auxiliary PML is expensive.
+Neither method is unconditionally stable. Check the complete time window
+and compare the signal with a uniform-grid reference before relying on it.
+
+.. list-table:: Choosing a formulation
+   :header-rows: 1
+
+   * - Property
+     - HSG
+     - SHSG
+   * - Main grid drives subgrid
+     - Inner surface
+     - Outer surface
+   * - Subgrid drives main grid
+     - Outer surface
+     - Inner surface
+   * - Overlap between surfaces
+     - Two contributions to the field
+     - Two estimates of the same field; do not add them
+   * - Termination with refinement
+     - Auxiliary subgrid PML by default
+     - One guard cell and numerical loss, no subgrid PML
+
+Both methods support CPU and CUDA execution. Refining regions (``ratio`` greater than
 one) use double precision. The default linear interpolation and stabilising
 filter are retained; the Python API also exposes experimental spline degrees
 2–5 with matching CPU/CUDA interpolation. OpenCL, Metal, and distributed MPI
-HSG execution are not supported.
+subgrid execution are not supported.
 
-Setting ``ratio=1`` creates an equal-resolution embedded region: the HSG
-ownership and coupling machinery is retained, but field transfer is direct
+Setting ``ratio=1`` creates an equal-resolution embedded region. Each method
+retains its own coupling surfaces, but field transfer is direct
 and no subgrid-boundary PML, filter, spatial interpolation, or temporal
 interpolation/subcycling is used. This mode inherits the selected CPU or CUDA
 precision of the main grid. Explicit internal PML slabs remain active.
-Examples are in :ref:`Advanced features <examples-subgrid>`; configuration
+See the :ref:`worked comparison <examples-subgrid-comparison>`; configuration
 details and restrictions are in :doc:`input_api`.
+
+**Scattering from a refined interface.** Neither method is completely
+transparent. For a weak target, repeat the simulation with the target
+replaced by the background, keeping the subgrid, illumination, observation
+surfaces and time window identical. Compare the empty response with the
+target response. If appropriate, subtract the complex scattered fields at
+the same phase reference **before** computing power or RCS; do not subtract
+RCS values. This cannot remove changes in the target's illumination or
+multiple scattering with the interface. Check sensitivity to the box
+position and refinement, and compare with a uniform fine mesh when practical.
 
 Dispersive materials
 ====================
