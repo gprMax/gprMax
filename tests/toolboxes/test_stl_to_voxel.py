@@ -612,6 +612,35 @@ def test_output_dir_custom_directory_folder(tmp_path):
     assert not list(input_dir.glob("*.json"))
 
 
+@pytest.mark.parametrize("name", ("lid.stl", "lid.STL", "lid.Stl"))
+def test_folder_converts_every_stl_whatever_the_case_of_its_extension(tmp_path, name):
+    folder = tmp_path / "assembly"
+    folder.mkdir()
+    _write_stl(folder / "base.stl", _box_triangles((0, 0, 0), (20, 20, 10)))
+    _write_stl(folder / name, _box_triangles((0, 0, 10), (20, 20, 20)))
+    (folder / "notes.txt").write_text("not a part")
+
+    stltovoxel.main([str(folder), "-dxdydz", "0.002"])
+
+    with h5py.File(folder / "assembly_geo.h5") as geometry:
+        cells = geometry["data"][()]
+        settings = json.loads(geometry.attrs["conversion_settings"])
+    assert settings["source_files"] == [str(folder / "base.stl"), str(folder / name)]
+    # Two 10 x 10 x 5 cell halves, one material each, fill the whole grid.
+    assert cells.shape == (10, 10, 10)
+    assert np.all(cells[:, :, :5] == 0)
+    assert np.all(cells[:, :, 5:] == 1)
+
+
+def test_prepare_lists_stl_files_with_an_uppercase_extension(tmp_path):
+    _write_stl(tmp_path / "organ.STL", _box_triangles((0, 0, 0), (20, 20, 20)))
+    assignments = tmp_path / "anatomy.csv"
+
+    stltovoxel.main([str(tmp_path), "--prepare", str(assignments)])
+
+    assert "organ.STL,y,0,organ,organ" in assignments.read_text(encoding="utf-8")
+
+
 def test_output_dir_creates_nested_directories(tmp_path):
     stl = _write_stl(tmp_path / "cube.stl", _box_triangles([0, 0, 0], [20, 20, 20]))
     nested_out = tmp_path / "deep" / "nested" / "results"
