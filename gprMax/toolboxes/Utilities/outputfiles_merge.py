@@ -793,11 +793,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     requested_output = Path(args.output_file).resolve() if args.output_file else None
-    outputfiles = [
-        str(filename)
-        for filename in discover_files(args.basefilename)
-        if requested_output is None or filename.resolve() != requested_output
-    ]
+    outputfiles = []
+    for filename in discover_files(args.basefilename):
+        if requested_output is not None and filename.resolve() == requested_output:
+            # Only a previous merge can be excluded from the input series on a rerun.
+            with h5py.File(filename, "r") as existing:
+                if existing.attrs.get("MergedOutput"):
+                    continue
+        outputfiles.append(filename)
     if not outputfiles:
         parser.error(f"No output files match {args.basefilename}*.h5")
     merge_files(outputfiles, merged_outputfile=args.output_file, removefiles=args.remove_files)
