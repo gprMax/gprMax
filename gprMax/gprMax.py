@@ -137,7 +137,11 @@ help_msg = {
 def _existing_input_file(value: str) -> Path:
     """Return an input path or raise an argparse-friendly error."""
 
-    path = Path(value).expanduser()
+    try:
+        path = Path(value).expanduser()
+    except RuntimeError as exc:
+        raise argparse.ArgumentTypeError(f"cannot expand home directory: {value}") from exc
+
     if not path.is_file():
         raise argparse.ArgumentTypeError(f"input file does not exist: {value}")
     return path
