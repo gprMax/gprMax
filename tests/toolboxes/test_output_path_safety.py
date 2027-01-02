@@ -78,3 +78,21 @@ def test_successful_merge_publishes_then_removes_inputs(tmp_path):
     with h5py.File(destination) as output:
         np.testing.assert_array_equal(output["rxs/rx1/Ez"][:], np.arange(8.0)[:, None] + [0, 1])
     assert not list(tmp_path.glob(".merged.h5.*"))
+
+
+def test_cli_rejects_a_numbered_input_as_destination(tmp_path):
+    inputs = _inputs(tmp_path)
+    before = [path.read_bytes() for path in inputs]
+    with pytest.raises(ValueError, match="must not overwrite an input"):
+        merger.main([str(tmp_path / "input"), "-o", str(inputs[0]), "--remove-files"])
+    assert [path.read_bytes() for path in inputs] == before
+
+
+def test_cli_can_replace_a_previous_merge_with_a_numbered_name(tmp_path):
+    _inputs(tmp_path)
+    destination = tmp_path / "input2.h5"
+    args = [str(tmp_path / "input"), "-o", str(destination)]
+    assert merger.main(args) == 0
+    assert merger.main(args) == 0
+    with h5py.File(destination) as output:
+        np.testing.assert_array_equal(output["rxs/rx1/Ez"][:], np.arange(8.0)[:, None] + [0, 1])
