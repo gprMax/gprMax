@@ -18,7 +18,7 @@ CASES = [(3, order, filtered) for order in range(1, 6) for filtered in (False, T
 ]
 
 
-def scene(ratio=3, order=1, filtered=True):
+def scene(ratio=3, order=1, filtered=True, grid_type=gprMax.SubGridHSG):
     model = gprMax.Scene()
     for obj in (
         gprMax.Domain(p1=(0.096, 0.090, 0.084)),
@@ -28,7 +28,7 @@ def scene(ratio=3, order=1, filtered=True):
         gprMax.OMPThreads(1),
     ):
         model.add(obj)
-    fine = gprMax.SubGridHSG(
+    fine = grid_type(
         p1=(0.030,) * 3,
         p2=(0.063, 0.060, 0.057),
         ratio=ratio,
@@ -37,7 +37,8 @@ def scene(ratio=3, order=1, filtered=True):
         filter=filtered,
     )
     model.add(fine)
-    for owner, point, axis in ((model, (0.021, 0.036, 0.039), "z"), (fine, (0.045, 0.045, 0.042), "x")):
+    x = 0.018 if grid_type is gprMax.SubGridSHSG else 0.021
+    for owner, point, axis in ((model, (x, 0.036, 0.039), "z"), (fine, (0.045, 0.045, 0.042), "x")):
         owner.add(gprMax.Waveform(wave_type="ricker", amp=1, freq=4e9, id="pulse"))
         owner.add(gprMax.HertzianDipole(p1=point, polarisation=axis, waveform_id="pulse"))
     model.add(gprMax.Rx(p1=(0.072, 0.039, 0.039), id="outer"))
@@ -123,6 +124,15 @@ def test_cuda_random_precursors_and_interfaces_match_cpu(
                     coefficients = getattr(grid, name)
                     setattr(grid, name, rng.uniform(0.05, 0.2, (11, coefficients.shape[1])).astype(coefficients.dtype))
                 grid.htod_mat_coeff_arrays()
+            if ratio > 1:
+                assert cpu.predict_magnetic()
+                assert device.predict_magnetic()
+                for name in cpu.fn_m:
+                    np.testing.assert_allclose(
+                        device.dev_1[name].get(), getattr(cpu, name + "_1"), rtol=1e-11, atol=1e-11, err_msg=name
+                    )
+                for name in FIELDS:
+                    np.testing.assert_array_equal(getattr(main, name + "_dev").get(), getattr(main, name))
             for method in ("update_electric_is", "update_magnetic_is", "update_electric_os", "update_magnetic_os"):
                 for grid in (main, fine):
                     for name in FIELDS:
@@ -154,10 +164,11 @@ def test_cuda_random_precursors_and_interfaces_match_cpu(
 
 
 @pytest.mark.parametrize("ratio,order,filtered", CASES)
-def test_cuda_full_solve_and_reused_geometry_match_cpu(tmp_path, gpu_device, ratio, order, filtered):
+@pytest.mark.parametrize("grid_type", [gprMax.SubGridHSG, gprMax.SubGridSHSG])
+def test_cuda_full_solve_and_reused_geometry_match_cpu(tmp_path, gpu_device, ratio, order, filtered, grid_type):
     for backend in ("cpu", "cuda"):
         run(
-            scene(ratio, order, filtered),
+            scene(ratio, order, filtered, grid_type),
             tmp_path / backend,
             gpu_device if backend == "cuda" else None,
             n=2,
@@ -176,13 +187,14 @@ def test_cuda_full_solve_and_reused_geometry_match_cpu(tmp_path, gpu_device, rat
                 np.testing.assert_array_equal(first[prefix + "rxs/rx1/" + name], second[prefix + "rxs/rx1/" + name])
 
 
-def test_cuda_buffered_and_streamed_subgrid_snapshots_match_cpu(tmp_path, gpu_device, monkeypatch):
+@pytest.mark.parametrize("grid_type", [gprMax.SubGridHSG, gprMax.SubGridSHSG])
+def test_cuda_buffered_and_streamed_subgrid_snapshots_match_cpu(tmp_path, gpu_device, monkeypatch, grid_type):
     from gprMax import config, contexts
 
     factory = contexts.create_solver
     observed = []
     for backend in ("cpu", "buffered", "streamed"):
-        model = scene()
+        model = scene(grid_type=grid_type)
         fine = model.subgrid_objects[0]
         for owner, name, p1, p2, dl in (
             (model, "main", (0.012,) * 3, (0.075, 0.072, 0.069), (0.006,) * 3),
@@ -254,11 +266,12 @@ def test_cuda_unity_ratio_internal_pml_matches_cpu_and_monolithic_grid(tmp_path,
 
 
 @pytest.mark.parametrize("precision", ["single", "double"])
-def test_cuda_unity_ratio_debye_currents_and_snapshots_match_monolithic_cpu(tmp_path, gpu_device, precision):
+@pytest.mark.parametrize("grid_type", [gprMax.SubGridHSG, gprMax.SubGridSHSG])
+def test_cuda_unity_ratio_debye_currents_and_snapshots_match_monolithic_cpu(tmp_path, gpu_device, precision, grid_type):
     from tests.subgrids.test_per_grid_dispersion import _parity_scene, _receiver
 
     gprMax.run(
-        scenes=[_parity_scene(use_subgrid=False)],
+        scenes=[_parity_scene()],
         outputfile=tmp_path / "reference",
         cpu_precision=precision,
         hide_progress_bars=True,
@@ -268,7 +281,7 @@ def test_cuda_unity_ratio_debye_currents_and_snapshots_match_monolithic_cpu(tmp_
     for backend in ("cpu", "cuda"):
         options = {} if backend == "cpu" else {"gpu": [gpu_device]}
         gprMax.run(
-            scenes=[_parity_scene(use_subgrid=True)],
+            scenes=[_parity_scene(grid_type=grid_type)],
             outputfile=tmp_path / backend,
             subgrid=True,
             autotranslate=True,

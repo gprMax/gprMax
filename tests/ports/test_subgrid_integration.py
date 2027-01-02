@@ -24,8 +24,8 @@ import pytest
 import gprMax
 
 
-@pytest.fixture(scope="module")
-def subgrid_port_result(tmp_path_factory):
+@pytest.fixture(scope="module", params=[gprMax.SubGridHSG, gprMax.SubGridSHSG])
+def subgrid_port_result(tmp_path_factory, request):
     """Run one hard-source port on a 1 mm grid nested in a 3 mm grid."""
 
     output = tmp_path_factory.mktemp("subgrid_port") / "hard_source"
@@ -38,7 +38,7 @@ def subgrid_port_result(tmp_path_factory):
     scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(gprMax.OMPThreads(1))
 
-    subgrid = gprMax.SubGridHSG(
+    subgrid = request.param(
         p1=(0.03, 0.03, 0.03),
         p2=(0.06, 0.06, 0.06),
         ratio=3,
@@ -106,7 +106,10 @@ def test_subgrid_port_and_source_store_same_global_position(subgrid_port_result)
         np.testing.assert_allclose(source.attrs["Position"], source_position)
         np.testing.assert_allclose(port.attrs["Position"], source_position)
         np.testing.assert_allclose(port.attrs["Position"], source.attrs["Position"])
-        np.testing.assert_array_equal(port.attrs["GridPosition"], (33, 33, 33))
+        # 15 cells to the inner surface, 9 to the outer one. HSG adds
+        # 3 separation and 6 PML cells; SHSG only adds one guard cell.
+        local = {"refining_hsg": 33, "refining_shsg": 25}[subgrid.attrs["coupling_mode"]]
+        np.testing.assert_array_equal(port.attrs["GridPosition"], (local,) * 3)
 
 
 def _ratio_one_hard_source_scene(*, use_subgrid):

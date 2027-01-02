@@ -36,20 +36,15 @@ from gprMax.subgrids.cuda_subgrid_interface import (
     SubgridGeometry,
 )
 from gprMax.subgrids.subgrid_hsg import SubGridHSG
+from gprMax.subgrids.subgrid_shsg import SubGridSHSG
 
 logger = logging.getLogger(__name__)
 
 FIELD_NAMES = ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz")
 
 
-class CUDASubGridHSG(SubGridHSG, CUDAGrid):
-    """HSG subgrid whose interface corrections run on the GPU.
-
-    MRO is CUDASubGridHSG -> SubGridHSG -> SubGridBaseGrid -> CUDAGrid ->
-    FDTDGrid, so SubGridBaseGrid.__init__'s super().__init__() reaches
-    CUDAGrid.__init__ and the gpuarray handle, tpb and bpg are set up as for
-    any other CUDA grid.
-    """
+class _CUDAInterfaces:
+    """Bind incoming and returning transfers to the right boxes at setup."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -70,13 +65,25 @@ class CUDASubGridHSG(SubGridHSG, CUDAGrid):
                         'update_electric_os', 'update_magnetic_os'.
             main_grid: the CUDAGrid this subgrid sits inside.
         """
+        self._main_grid = main_grid
+        if isinstance(self, SubGridSHSG):
+            # The outer surface only receives fields. The one-cell guard
+            # suffices for this; only the return stencil needs half a coarse cell.
+            self.iface = self._interface(kernels, self.outer)
+            self.return_iface = self._interface(kernels, self.inner)
+        else:
+            self.iface = self.return_iface = self._interface(kernels, self)
+        self.return_iface.g.check()
+
+    def _interface(self, kernels, surface):
+        main_grid = self._main_grid
         geom = SubgridGeometry(
-            nwx=self.nwx, nwy=self.nwy, nwz=self.nwz,
+            nwx=surface.nwx, nwy=surface.nwy, nwz=surface.nwz,
             ratio=self.ratio,
-            is_os_sep=self.is_os_sep,
-            n_boundary_cells=self.n_boundary_cells,
-            i0=self.i0, j0=self.j0, k0=self.k0,
-            i1=self.i1, j1=self.j1, k1=self.k1,
+            is_os_sep=surface.is_os_sep,
+            n_boundary_cells=surface.n_boundary_cells,
+            i0=surface.i0, j0=surface.j0, k0=surface.k0,
+            i1=surface.i1, j1=surface.j1, k1=surface.k1,
             sub_shape=(self.nx + 1, self.ny + 1, self.nz + 1),
             main_shape=(main_grid.nx + 1, main_grid.ny + 1, main_grid.nz + 1),
             sub_id=self.ID_dev.gpudata,
@@ -85,11 +92,7 @@ class CUDASubGridHSG(SubGridHSG, CUDAGrid):
             main_id_lookup=main_grid.IDlookup,
             ny_matcoeffs=self.updatecoeffsE.shape[1],
         )
-        # Turns a silently out-of-bounds read into an error at setup
-        geom.check()
-
-        self.iface = CUDASubgridInterface(kernels, geom, tpb=self.tpb[0])
-        self._main_grid = main_grid
+        return CUDASubgridInterface(kernels, geom, tpb=self.tpb[0])
 
     def _sub_fields(self):
         return {n: getattr(self, f"{n}_dev").gpudata for n in FIELD_NAMES}
@@ -119,15 +122,23 @@ class CUDASubGridHSG(SubGridHSG, CUDAGrid):
         )
 
     def update_electric_os(self, main_grid):
-        self.iface.update_electric_os(
+        self.return_iface.update_electric_os(
             main_grid.updatecoeffsE_dev.gpudata,
             self._main_fields(),
             self._sub_fields(),
         )
 
     def update_magnetic_os(self, main_grid):
-        self.iface.update_magnetic_os(
+        self.return_iface.update_magnetic_os(
             main_grid.updatecoeffsH_dev.gpudata,
             self._main_fields(),
             self._sub_fields(),
         )
+
+
+class CUDASubGridHSG(_CUDAInterfaces, SubGridHSG, CUDAGrid):
+    """Ordinary HSG with CUDA-resident fields and surface corrections."""
+
+
+class CUDASubGridSHSG(_CUDAInterfaces, SubGridSHSG, CUDAGrid):
+    """Switched HSG with CUDA-resident fields and surface corrections."""

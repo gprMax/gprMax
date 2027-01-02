@@ -155,7 +155,7 @@ def create_solver(model: Model) -> Solver:
     """
     grid = model.G
     if getattr(model, "subgrids", ()) and not config.sim_config.general["subgrid"]:
-        raise ValueError("Model contains subgrids; run with subgrid=True (CPU only).")
+        raise ValueError("Model contains subgrids; run with subgrid=True (CPU or CUDA).")
     # Model.build() has reset fields and applied source stepping/Study state.
     # Do this once per run, before backend constructors upload the host fields
     # or create the subgrid coupling state. Never advance additive sources here.

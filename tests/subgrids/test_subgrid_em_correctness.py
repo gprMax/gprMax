@@ -31,7 +31,7 @@ just metadata, the two bugs fixed in SubGridBase.setup()/SubGridBaseGrid:
     (rx position - src position, read back from the output file's Position
     attributes) would be wrong, and the analytical comparison below would
     fail even though the underlying field data was fine.
-  - Timewindow inheritance (sg.timewindow = model.G.timewindow): before this
+  - Timewindow coverage (at least the main time window): before this
     fix, a subgrid source with no explicit stop defaulted to stop=0.0 and
     only fired at iteration 0, silently going to near-zero/noise for the
     rest of the run - the analytical comparison below would fail by many
@@ -113,7 +113,7 @@ def run_plain_model(tmp_path: Path) -> Path:
     return outfile.with_suffix(".h5")
 
 
-def run_subgrid_model(tmp_path: Path) -> Path:
+def run_subgrid_model(tmp_path: Path, grid_type=gprMax.SubGridHSG) -> Path:
     """Coarse main grid (3mm) + a ratio-3 subgrid (1mm) enclosing the source
     and receiver, both added via subgrid.add(...) with no explicit
     start/stop - the exact scenario the timewindow-inheritance bug affected.
@@ -129,7 +129,7 @@ def run_subgrid_model(tmp_path: Path) -> Path:
     scene.add(gprMax.Domain(p1=(0.18, 0.18, 0.18)))
     scene.add(gprMax.TimeWindow(time=3e-9))
 
-    subgrid = gprMax.SubGridHSG(p1=(0.075, 0.075, 0.075), p2=(0.105, 0.105, 0.105), ratio=ratio, id="sg")
+    subgrid = grid_type(p1=(0.075, 0.075, 0.075), p2=(0.105, 0.105, 0.105), ratio=ratio, id="sg")
     scene.add(subgrid)
 
     wf = gprMax.Waveform(wave_type="gaussianprime", amp=1, freq=1e9, id="mypulse")
@@ -175,6 +175,12 @@ def test_plain_model_matches_analytical(plain_h5):
     with h5py.File(plain_h5, "r") as f:
         maxdiff = _compare_to_analytical(f)
     assert maxdiff < MAX_ACCEPTABLE_DIFF_DB
+
+
+def test_switched_subgrid_matches_analytical(tmp_path):
+    """Apply the same six-component free-space dipole criterion to SHSG."""
+    with h5py.File(run_subgrid_model(tmp_path, gprMax.SubGridSHSG), "r") as f:
+        assert _compare_to_analytical(f["subgrids/sg"]) < MAX_ACCEPTABLE_DIFF_DB
 
 
 def test_subgrid_model_matches_analytical(subgrid_h5):

@@ -295,7 +295,7 @@ material are reported when the model is built.
 
     * Multiple independently identified voltage ports are supported in 3-D
       CPU, CUDA, OpenCL and Metal models, domain-decomposed MPI CPU models,
-      and CPU or CUDA HSG subgrids. The automatic port is not available in 2-D;
+      and CPU or CUDA subgrids. The automatic port is not available in 2-D;
       excitation support and port support are distinct.
     * Sources inside PML are rejected. Finite-resistance ports support
       dispersive source edges; hard sources on those edges are rejected.

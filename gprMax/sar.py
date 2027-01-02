@@ -598,6 +598,24 @@ class SARMonitor:
                 "SAR selected geometry tags contain no physical cells outside PML regions"
             )
         self.cell_tag_ids = np.asarray(tag_data[mask], dtype=tag_data.dtype)
+        if model is not None and model.subgrids:
+            # Validate once, before constructing the DFT and mass-averaging
+            # stencils. Clipping a tag would change its mass and absorbed power.
+            coupled_grids = model.subgrids if grid is model.G else (grid,)
+            for subgrid in coupled_grids:
+                invalid = subgrid.invalid_absorption_cells(self.cells, fine=grid is subgrid)
+                count = np.count_nonzero(invalid)
+                if count:
+                    affected = np.unique(self.cell_tag_ids[invalid])
+                    names = [name for name, i in zip(self.tag_names, self.tag_ids) if i in affected]
+                    kind = "SAR" if require_density else "Radiometry"
+                    raise ValueError(
+                        f"{kind} {self.output_id!r} on {grid.name}, tag(s) {names}: "
+                        f"{count} cell(s) sample electric edges without the total field "
+                        f"at subgrid {subgrid.name!r}. Place the whole target and monitor "
+                        "inside the fine working region or clear of the coupling surface "
+                        "on the main grid."
+                    )
         self.cell_material_ids = np.asarray(grid.solid[mask], dtype=np.uint32)
 
         material_by_id = {int(material.numID): material for material in grid.materials}

@@ -98,6 +98,29 @@ class SubGridBaseGrid(FDTDGrid, ABC):
         i0 = np.array([self.i0, self.j0, self.k0])
         return (np.asarray(coord) - boundary + i0 * self.ratio) * self.dl
 
+    def invalid_absorption_cells(self, cells: np.ndarray, *, fine: bool) -> np.ndarray:
+        """Flag 3D cells whose twelve electric edges do not all carry the total field.
+
+        HSG injects into the fine grid at the inner surface and returns at
+        the outer one. SHSG reverses those roles. Tangential E on each
+        surface belongs to the closed interior, not to the exterior.
+        """
+        if fine:
+            # Fine cell indices include boundary padding. In SHSG only the
+            # single guard cell beyond the outer surface must be excluded.
+            pad = getattr(self, "outer", self).n_boundary_cells
+            upper = np.array((self.nx, self.ny, self.nz)) - pad
+            return np.any((cells < pad) | (cells >= upper), axis=1)
+
+        surface = getattr(self, "inner", self)
+        lower = np.array((surface.i0, surface.j0, surface.k0)) - surface.is_os_sep
+        upper = np.array((surface.i1, surface.j1, surface.k1)) + surface.is_os_sep
+        # In main-grid indices a face or edge contact shares at least
+        # one E sample with the interior. A point contact shares none.
+        touches = np.all((cells >= lower - 1) & (cells <= upper), axis=1)
+        spans_edge = np.any((cells >= lower) & (cells < upper), axis=1)
+        return touches & spans_edge
+
     @abstractmethod
     def update_magnetic_is(self, precursors):
         pass

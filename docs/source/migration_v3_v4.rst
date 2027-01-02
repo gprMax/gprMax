@@ -469,8 +469,8 @@ not move the antenna around it. Study cases supply their run count; do not
 combine a study with ordinary source/receiver stepping controls. Studies
 currently do not support MPI task farming or domain decomposition.
 
-Backend support is feature-specific. CPU and CUDA support HSG subgrids;
-OpenCL, Metal and distributed MPI do not. Refining HSG regions require
+Backend support is feature-specific. CPU and CUDA support HSG and SHSG subgrids;
+OpenCL, Metal and distributed MPI do not. Refining subgrids require
 double precision, while equal-resolution ratio=1 regions inherit the main
 grid's supported precision. Do not assume a new backend supports every
 source, output or study combination. Consult :doc:`accelerators` and the

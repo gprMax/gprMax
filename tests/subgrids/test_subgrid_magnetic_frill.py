@@ -24,8 +24,8 @@ import pytest
 import gprMax
 
 
-@pytest.fixture(scope="module")
-def subgrid_frill_result(tmp_path_factory):
+@pytest.fixture(scope="module", params=[gprMax.SubGridHSG, gprMax.SubGridSHSG])
+def subgrid_frill_result(tmp_path_factory, request):
     output = tmp_path_factory.mktemp("subgrid_frill") / "frill"
     feed = (0.045, 0.045, 0.045)
 
@@ -36,7 +36,7 @@ def subgrid_frill_result(tmp_path_factory):
     scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(gprMax.OMPThreads(1))
 
-    subgrid = gprMax.SubGridHSG(
+    subgrid = request.param(
         p1=(0.03, 0.03, 0.03),
         p2=(0.06, 0.06, 0.06),
         ratio=3,

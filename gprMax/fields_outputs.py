@@ -272,17 +272,11 @@ def write_hdf5_outputfile(outputfile: Path, title: str, model: Model):
         if config.sim_config is not None and config.sim_config.study is not None:
             config.sim_config.study.write_hdf5(f)
 
-        # Write meta data and data for any subgrids
-        sg_rxs = [True for sg in model.subgrids if sg.rxs]
-        sg_tls = [True for sg in model.subgrids if sg.transmissionlines]
-        sg_frills = [True for sg in model.subgrids if sg.magneticfrillsources]
-        sg_ports = [True for sg in model.subgrids if sg.port_monitors]
-        sg_eigenmode_ports = [True for sg in model.subgrids if sg.eigenmodeports]
-        sg_sar = [True for sg in model.subgrids if getattr(sg, "sar_monitors", ())]
-        if sg_rxs or sg_tls or sg_frills or sg_ports or sg_eigenmode_ports or sg_sar:
-            for sg in model.subgrids:
-                grp = f.create_group(f"/subgrids/{sg.name}")
-                write_hd5_data(grp, sg, is_subgrid=True)
+        # Even a passive scatterer with no local receivers affects main-grid
+        # traces. The merger needs its coupling settings for every run.
+        for sg in model.subgrids:
+            grp = f.create_group(f"/subgrids/{sg.name}")
+            write_hd5_data(grp, sg, is_subgrid=True)
 
     logger.basic("")
     logger.basic(f"Written output file: {outputfile.name}\n")
@@ -443,6 +437,10 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
 
     if is_subgrid:
         # Write additional meta data about subgrid
+        # Physical origin of the padded grid, even for a passive scatterer
+        # with no local sources or receivers from which to infer placement.
+        basegrp.attrs["CellIndexOrigin"] = grid.local_to_global((0, 0, 0))
+        basegrp.attrs["CellIndexOriginUnits"] = "m"
         basegrp.attrs["Iterations"] = grid.iterations
         basegrp.attrs["srcsteps"] = grid.srcsteps
         basegrp.attrs["rxsteps"] = grid.rxsteps
@@ -452,7 +450,13 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
         basegrp.attrs["filter"] = grid.filter
         basegrp.attrs["ratio"] = grid.ratio
         basegrp.attrs["interpolation"] = grid.interpolation
-        basegrp.attrs["coupling_mode"] = getattr(grid, "coupling_mode", "refining_hsg")
+        mode = getattr(grid, "coupling_mode", "refining_hsg")
+        basegrp.attrs["coupling_mode"] = mode
+        if grid.ratio > 1:
+            basegrp.attrs["coupling_time_alignment"] = "coincident_v1"
+        if mode.endswith("_shsg"):
+            basegrp.attrs["shsg_main_loss_EH"] = grid.main_loss
+            basegrp.attrs["shsg_fine_loss_EH"] = grid.fine_loss
 
     # Create group for sources (except transmission lines); add type and positional data attributes
     srclist = (

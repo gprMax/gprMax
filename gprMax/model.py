@@ -452,6 +452,17 @@ class Model:
             config.sim_config.study.apply_case(self)
 
         # Positions are now final for this run
+        if self.subgrids:
+            from gprMax.subgrids.ownership import check_hsg_sources
+            from gprMax.subgrids.subgrid_hsg import SubGridHSG
+            from gprMax.subgrids.subgrid_shsg import SubGridSHSG
+
+            for subgrid in self.subgrids:
+                if isinstance(subgrid, SubGridSHSG):
+                    subgrid.validate(self.G)
+                elif isinstance(subgrid, SubGridHSG):
+                    check_hsg_sources(self.G, subgrid)
+
         for grid in grids:
             grid.refresh_stepped_labels()
 
@@ -571,7 +582,28 @@ class Model:
 
         for grid in grids:
             grid.build()
-            grid.dispersion_analysis(self.iterations)
+
+        # Waves cross both ways. Estimate each source once on its own clock;
+        # each mesh must resolve the band in the media it actually contains.
+        if self.subgrids:
+            band = FDTDGrid.coupled_source_band(grids)
+            # Report every failing mesh together; a coarse-grid failure
+            # must not hide a shorter wavelength inside a fine inclusion.
+            failures = []
+            for grid in grids:
+                try:
+                    grid.dispersion_analysis(grid.iterations, source_band=band)
+                except ValueError as exc:
+                    failures.append(str(exc))
+            if failures:
+                raise ValueError("\n".join(failures))
+        else:
+            self.G.dispersion_analysis(self.iterations)
+
+        if self.subgrids:
+            from gprMax.subgrids.ownership import check_ownership
+
+            check_ownership(self.G, self.subgrids)
 
     def _check_stateful_sources_with_geometry_fixed(self, grids: Sequence[FDTDGrid]):
         # These sources and monitors own state outside the principal Yee

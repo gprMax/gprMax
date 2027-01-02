@@ -5,9 +5,48 @@ Release notes
 Unreleased
 ==========
 
-These changes reduce per-time-step host overhead in the Apple Metal backend
+These changes add switched Huygens subgridding on CPU and CUDA,
+reduce per-time-step host overhead in the Apple Metal backend
 and correct both homogeneous plane-wave launch and eigenmode ports cut by
 PMC symmetry planes.
+
+Subgridding
+-----------
+
+* Added switched Huygens subgridding (:ref:`subgrid-shsg`),
+  including 3D CPU and CUDA execution and material traversal. Optional
+  ``main_loss`` and ``fine_loss`` pairs control the numerical electric and
+  magnetic losses per switched subgrid. The :ref:`HDF5 subgrid group
+  <subgrid-output>` records both pairs. Existing
+  ``SubGridHSG`` models still use HSG. Earlier documentation incorrectly
+  described the original implementation as switched.
+* Corrected the initial time alignment of refined Huygens subgrids on
+  CPU and CUDA. Previously the first main-grid electric transfer took
+  place after ``(ratio - 1) / 2`` fine steps. This changes cross-grid
+  phase, including in existing HSG models. Output lengths, the main time
+  step and direct 1:1 coupling are unchanged. See :ref:`subgrid-output`
+  before comparing or combining old and new runs.
+* Default source windows now cover all saved fine samples, including the
+  last coincident sample when independently rounded clocks differ. Explicit
+  stops remain inclusive. Inactive and off-stencil magnetic dipoles no longer
+  trigger unnecessary extrapolation at the end of a refined run.
+* SAR and radiometry now reject tagged cells using electric edges that
+  do not carry the total field. This also affects existing HSG models:
+  keep a target and its monitor together in the fine working region.
+* HDF5 files now record every subgrid's settings, padded origin and local
+  sources, even without a subgrid receiver or monitor. The merger preserves
+  per-trace origins and sizes and rejects incompatible coupling settings.
+* HSG rejects invalid coupling parameters, overlapping transfer stencils
+  and point sources on the wrong grid. Previously, some close subgrids
+  produced results that depended on construction order.
+* Resolution checks now use the full local waveform record and check the
+  combined excitation band on each mesh. Previously accepted coarse or
+  fine meshes can now trigger an under-resolution error.
+* Rigidly translated subgrid transmission lines and magnetic frills can
+  be merged into B-scans. Their generated IDs are saved per trace.
+* Automatic PEC enclosures now follow their internal PML slab when
+  subgrid coordinates are local (``autotranslate=False``). Previously
+  the enclosure could be displaced by the padded grid origin.
 
 Discrete plane waves
 --------------------

@@ -46,6 +46,64 @@ absorption outputs (``radiometry``), and KSIR outputs (``ntff``) when
 requested. Eigenmode sources and receivers add ``eigenmode_ports``. Within these are
 further groups for each named or numbered output.
 
+.. _subgrid-output:
+
+HSG and SHSG output
+-------------------
+
+Read a main-grid receiver from ``/rxs/rxN`` and a subgrid receiver from
+``/subgrids/<id>/rxs/rxN``. Each receiver number is local to its grid.
+Use the owning group's ``dt`` and ``Iterations``, and the time offset of
+the field component. With refinement, comparing the same sample index on
+both grids compares different times.
+
+For both HSG and SHSG the fine and main electric fields start at the same
+time. For refinement ratio ``r``, main electric sample ``n`` corresponds to
+fine electric sample ``n*r``. Magnetic samples precede their electric samples
+by half a step **of their own grid**. To compare magnetic fields, account
+for that difference as well as the Yee positions. For phase-sensitive
+work, check both transmission directions against a uniform-grid solution;
+spatial and temporal interpolation still introduce errors.
+
+For ``N`` main samples, a refined subgrid saves ``N*r`` electric samples.
+The last coincident index is ``(N-1)*r`` (zero based). The remaining
+``r-1`` samples are also driven by default. When comparing with the main
+grid, use only the common instants. An explicitly specified source stop
+is inclusive and does not move to the end of the fine record.
+
+Refined groups record ``coupling_time_alignment = coincident_v1``. Older
+refined HSG runs started the fine coupling ``(r-1)/2`` fine steps ahead.
+The effect depends on which grid drives the other: do not shift entire
+files to compensate. Rerun those models before combining them with new
+results. The merger rejects different or missing markers when only one
+file has the new timing. Two legacy files can still be merged.
+
+The subgrid group's ``coupling_mode`` is ``refining_hsg`` or
+``equal_resolution`` for HSG, and ``refining_shsg`` or
+``equal_resolution_shsg`` for SHSG. The latter also records
+``shsg_main_loss_EH`` and ``shsg_fine_loss_EH``, each in electric,
+magnetic order. See :ref:`subgrid-shsg` for their meaning.
+
+Every subgrid has a group, even when it only contains a scatterer and all
+receivers are on the main grid. In that case the group has ``nrx=0``.
+The merger checks the saved coupling settings before combining traces.
+Older files may lack the group if there were no subgrid monitors. Check
+the original inputs before combining such files: missing settings cannot
+be inferred from the main-grid traces.
+
+``CellIndexOrigin`` is the global position in metres of local index
+``(0, 0, 0)``, including the subgrid padding. ``nx_ny_nz`` is the padded
+cell count. For a merged scan, read these triples from the subgrid's
+``trace_metadata/CellIndexOrigin`` and ``trace_metadata/nx_ny_nz`` datasets
+in trace order. A group attribute is retained only when it is constant
+across all traces. The subgrid spacing must match. Older inputs without
+origins can still be merged with each other, but not with inputs that
+record origins.
+
+Receiver and snapshot fields belong to the recorded grid. In particular,
+the main field inside the SHSG inner surface is not the physical field.
+Use the fine grid there; see :ref:`subgrid-shsg` for the overlap convention.
+
 .. _sar-output:
 
 Absorbed power density and specific absorption rate
@@ -199,7 +257,7 @@ The datasets include ``frequency``, ``cell_indices``, ``tag_id``,
 power, mass-average SAR, and peak voxel SAR.
 ``CellIndexOrigin`` and ``CellCentreOffset`` map the integer
 ``cell_indices`` to physical cell-centre positions. ``CellIndexFrame`` is
-``main-grid`` for a normal output and ``subgrid-local`` for an HSG output.
+``main-grid`` for a normal output and ``subgrid-local`` for a subgrid output.
 MPI output uses globally sorted main-grid cell indices and the same HDF5 schema
 as the serial solver. The gathered sparse spectra and completed frequency-by-
 cell arrays reside on the coordinator during finalisation; for extremely large
@@ -873,6 +931,11 @@ Within each individual ``tl`` group are the following attributes:
   impedance calculation. ``CurrentCheckMethod`` identifies the independent
   discrete-line current-wave calculation.
 
+For a grid with ``N`` iterations, a raw transmission-line history can
+contain an extra solver sample at index ``N``. The physical voltage trace
+and merged B-scan columns use only indices ``0`` through ``N - 1``, on
+the time axis of the grid that owns the line.
+
 Within each individual ``tl`` group are the following datasets:
 
 * ``Vinc`` is an array containing the time history (for the model time window) of the values of the incident voltage in the transmission line.
@@ -1241,7 +1304,7 @@ Eigenmode-port and S-parameter output
 -------------------------------------
 
 Each explicitly numbered main-grid eigenmode source or receiver is stored
-below ``/eigenmode_ports/portN``. A direct port owned by an HSG subgrid is
+below ``/eigenmode_ports/portN``. A direct port owned by a subgrid is
 stored below ``/subgrids/<subgrid ID>/eigenmode_ports/portN`` and uses that
 grid's fine ``dx_dy_dz``, ``dt``, and iteration count. ``frequency`` contains
 the direct-DFT bins.
@@ -1788,9 +1851,9 @@ scattering models, the associated total-field/scattered-field box must be
 strictly enclosed by the NTFF surface. The integration surface then samples
 the scattered-field region outside the TFSF box, while the associated
 numerical plane wave supplies the incident-field normalization used for RCS.
-Sources and scatterers may reside on an HSG subgrid enclosed by these
+Sources and scatterers may reside on a subgrid enclosed by these
 main-grid surfaces. Neither an NTFF surface nor a TFSF correction surface may
-touch or cut the HSG outer coupling surface; an overlapping surface must
+touch or cut the outer coupling surface; an overlapping surface must
 strictly enclose the complete subgrid coupling region.
 
 
@@ -1859,7 +1922,7 @@ For example, inspect one used realization with:
 Snapshots
 ---------
 
-Snapshot files contain a snapshot of the electromagnetic field values of a specified volume of the model domain at a specified point in time during the simulation. By default, snapshot files use version 2.2 of the open source `Visualization ToolKit (VTK) <http://www.vtk.org>`_ VTKHDF format. ParaView 5.12 or newer is required to view these files; the gprMax macro has been tested directly with ParaView 6.0.1. ParaView is an open-source, multi-platform data analysis and visualization application available for Linux, macOS, and Windows. You can optionally output snapshot files using the HDF5 format if desired. HDF5 snapshots include ``origin`` (global x, y, z coordinates), ``dx_dy_dz``, ``nx_ny_nz``, ``iteration``, ``time``, and ``magnetic_time`` attributes. ``time`` is the electric-field time :math:`n\Delta t`, and ``magnetic_time`` is the native staggered magnetic-field time :math:`(n-1/2)\Delta t`; no temporal averaging is applied. A snapshot owned by an HSG subgrid uses its fine-grid iteration and time step and is still positioned in this global coordinate frame.
+Snapshot files contain a snapshot of the electromagnetic field values of a specified volume of the model domain at a specified point in time during the simulation. By default, snapshot files use version 2.2 of the open source `Visualization ToolKit (VTK) <http://www.vtk.org>`_ VTKHDF format. ParaView 5.12 or newer is required to view these files; the gprMax macro has been tested directly with ParaView 6.0.1. ParaView is an open-source, multi-platform data analysis and visualization application available for Linux, macOS, and Windows. You can optionally output snapshot files using the HDF5 format if desired. HDF5 snapshots include ``origin`` (global x, y, z coordinates), ``dx_dy_dz``, ``nx_ny_nz``, ``iteration``, ``time``, and ``magnetic_time`` attributes. ``time`` is the electric-field time :math:`n\Delta t`, and ``magnetic_time`` is the native staggered magnetic-field time :math:`(n-1/2)\Delta t`; no temporal averaging is applied. A snapshot owned by a subgrid uses its fine-grid iteration and time step and is still positioned in this global coordinate frame.
 
 A requested real time is rounded to the nearest full electric-field step
 (halfway values round to the earlier step). An integer iteration selects that

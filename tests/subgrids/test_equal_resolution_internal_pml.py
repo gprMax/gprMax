@@ -30,7 +30,10 @@ PHI_NAMES = ("EPhi1", "EPhi2", "HPhi1", "HPhi2")
 COMPONENTS = ("Ez", "Hy")
 
 
-def _scene(embedded, absorbing, formulation):
+def _scene(embedded, absorbing, formulation, *, grid_type=gprMax.SubGridHSG, origin=0.0):
+    def point(*xyz):
+        return tuple(np.asarray(xyz) - origin)
+
     scene = gprMax.Scene()
     for obj in (
         gprMax.Domain(p1=(0.064,) * 3),
@@ -43,14 +46,14 @@ def _scene(embedded, absorbing, formulation):
         scene.add(obj)
     owner = scene
     if embedded:
-        owner = gprMax.SubGridHSG(p1=(0.020,) * 3, p2=(0.044,) * 3, ratio=1, id="fine")
+        owner = grid_type(p1=(0.020,) * 3, p2=(0.044,) * 3, ratio=1, id="fine")
         owner.add(gprMax.PMLFormulation(formulation=formulation))
         scene.add(owner)
     if absorbing:
         owner.add(
             gprMax.PMLSlab(
-                p1=(0.024, 0.024, 0.024),
-                p2=(0.030, 0.040, 0.040),
+                p1=point(0.024, 0.024, 0.024),
+                p2=point(0.030, 0.040, 0.040),
                 maximum_face="x0",
                 id="internal_load",
             )
@@ -65,12 +68,12 @@ def _scene(embedded, absorbing, formulation):
             ((0.024, 0.024, 0.024), (0.030, 0.040, 0.024)),
             ((0.024, 0.024, 0.040), (0.030, 0.040, 0.040)),
         ):
-            owner.add(gprMax.Plate(p1=lower, p2=upper, material_id="pec"))
+            owner.add(gprMax.Plate(p1=point(*lower), p2=point(*upper), material_id="pec"))
     owner.add(gprMax.Waveform(wave_type="ricker", amp=1, freq=8e9, id="drive"))
     owner.add(
-        gprMax.HertzianDipole(p1=(0.036, 0.032, 0.032), polarisation="z", waveform_id="drive")
+        gprMax.HertzianDipole(p1=point(0.036, 0.032, 0.032), polarisation="z", waveform_id="drive")
     )
-    owner.add(gprMax.Rx(p1=(0.034, 0.032, 0.032)))
+    owner.add(gprMax.Rx(p1=point(0.034, 0.032, 0.032)))
     return scene
 
 
@@ -131,6 +134,28 @@ def _relative_l2(actual, expected):
     expected_norm = np.linalg.norm(expected.astype(np.float64))
     assert expected_norm > 0
     return float(np.linalg.norm(actual.astype(np.float64) - expected) / expected_norm)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("grid_type, padding", [(gprMax.SubGridHSG, 5), (gprMax.SubGridSHSG, 4)])
+def test_local_internal_pml_enclosure_matches_uniform(tmp_path, grid_type, padding):
+    # Global positions minus the padded origin give the same physical
+    # slab, source and probe in the local API. PEC walls must follow them.
+    origin = 0.020 - padding * 0.002
+    _run(_scene(False, True, "HORIPML"), tmp_path / "uniform", False, "double")
+    local = _scene(True, True, "HORIPML", grid_type=grid_type, origin=origin)
+    gprMax.run(
+        scenes=[local],
+        outputfile=tmp_path / "local",
+        subgrid=True,
+        autotranslate=False,
+        cpu_precision="double",
+        hide_progress_bars=True,
+    )
+    reference = _histories(tmp_path / "uniform.h5", False)
+    actual = _histories(tmp_path / "local.h5", True)
+    for component in COMPONENTS:
+        assert _relative_l2(actual[component], reference[component]) < 1e-10
 
 
 @pytest.mark.integration

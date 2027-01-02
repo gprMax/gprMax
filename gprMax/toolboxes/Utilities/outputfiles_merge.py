@@ -37,6 +37,7 @@ TIME_DOMAIN_RECEIVER_OUTPUTS = frozenset(("Ex", "Ey", "Ez", "Hx", "Hy", "Hz", "I
 TIME_DOMAIN_VOLTAGE_OUTPUTS = frozenset(("Vtotal",))
 VOLTAGE_TRACE_PARENTS = ("ports", "tls", "frills")
 MERGED_OUTPUT_SCHEMA_VERSION = 2
+SUBGRID_TRACE_ATTRIBUTES = {"CellIndexOrigin": np.float64, "nx_ny_nz": np.int64}
 
 
 def _grid_group(output, grid_path="/"):
@@ -261,25 +262,15 @@ def _voltage_sample_count(group, parent_name, iterations, filename):
         sample_count = dataset.size
         if "time" in group and group["time"].shape != (sample_count,):
             raise ValueError(f"{group.name}/time in {filename} is inconsistent with Vtotal")
-    elif parent_name == "tls":
-        if dataset.size != iterations:
-            raise ValueError(
-                f"{path} in {filename} has {dataset.size} samples; expected {iterations}"
-            )
-        sample_count = iterations
-        if "time_voltage" in group and group["time_voltage"].shape != (sample_count,):
-            raise ValueError(f"{group.name}/time_voltage in {filename} is inconsistent with Vtotal")
     else:
+        # Transmission lines and magnetic frills may retain a storage endpoint.
+        # As in the port transforms, merge only the N physical voltage samples.
         if dataset.size not in (iterations, iterations + 1):
             raise ValueError(
                 f"{path} in {filename} has {dataset.size} samples; expected "
                 f"{iterations} or {iterations + 1}"
             )
-        # A magnetic-frill source stores one extra endpoint in its raw arrays;
-        # the port transform and physical output use the first Iterations values.
         sample_count = iterations
-        if "time" in group and group["time"].shape != (sample_count,):
-            raise ValueError(f"{group.name}/time in {filename} is inconsistent with Vtotal")
     return sample_count
 
 
@@ -303,6 +294,43 @@ def _validate_voltage_time_axis(group, parent_name, sample_count, dt, filename):
             f"{group.name}/{time_name} in {filename} is inconsistent with the "
             "grid time step and voltage offset"
         )
+
+
+def _translated_feed(reference, candidate, path):
+    """Recognise a rigidly translated subgrid feed, not arbitrary changes of ID."""
+    family = path.split("/", 1)[0]
+    source = {"tls": "TransmissionLine", "frills": "MagneticFrillSource"}.get(family)
+    if source is None or reference.name == "/":
+        return False
+    # The generated ID uses global indices in units of fine cells. The
+    # stored GridPosition instead includes the local boundary padding.
+    for grid in (reference, candidate):
+        attrs = grid[path].attrs
+        required = ("GridPosition", "Position", "Polarisation", "ReferenceImpedance", "ID")
+        if not all(key in attrs for key in required):
+            return False
+        if not all(key in grid.attrs for key in ("CellIndexOrigin", "dx_dy_dz", "nx_ny_nz")):
+            return False
+        dl = np.asarray(grid.attrs["dx_dy_dz"])
+        if dl.shape != (3,) or not np.all(np.isfinite(dl) & (dl > 0)):
+            return False
+        local = np.asarray(attrs["GridPosition"])
+        if local.shape != (3,) or not np.issubdtype(local.dtype, np.integer):
+            return False
+        _validate_position(grid[path], "Position", path)
+        global_cells = attrs["Position"] / dl
+        expected = local + grid.attrs["CellIndexOrigin"] / dl
+        if not np.allclose(global_cells, expected, rtol=0, atol=1e-7):
+            return False
+        if not np.allclose(global_cells, np.rint(global_cells), rtol=0, atol=1e-7):
+            return False
+        xyz = ",".join(str(round(value)) for value in global_cells)
+        if attrs["ID"] != f"{source}({xyz})":
+            return False
+    return (
+        _values_equal(reference.attrs["nx_ny_nz"], candidate.attrs["nx_ny_nz"])
+        and _values_equal(reference[path].attrs["GridPosition"], candidate[path].attrs["GridPosition"])
+    )
 
 
 def _validate_voltage_traces(reference, candidate, grid_path, filename):
@@ -348,16 +376,42 @@ def _validate_voltage_traces(reference, candidate, grid_path, filename):
             "PortMode",
             "Polarisation",
             "ReferenceImpedance",
+            "Resistance",
+            "Z0",
+            "InnerConductorRadius",
+            "Mirror1",
+            "Mirror2",
         ):
             if (attribute in reference[path].attrs) != (attribute in candidate[path].attrs):
                 raise ValueError(f"Voltage-port metadata {attribute} differs for {path}")
             if attribute in reference[path].attrs and not _values_equal(
                 reference[path].attrs[attribute], candidate[path].attrs[attribute]
             ):
+                if attribute == "ID" and _translated_feed(reference, candidate, path):
+                    continue
                 raise ValueError(f"Voltage-port metadata {attribute} differs for {path}")
 
 
 def _validate_grid(reference, candidate, grid_path, filename):
+    if grid_path:
+        # A merge copies one set of attributes for all traces. Equal clocks
+        # do not make two different interface formulations interchangeable.
+        for key in (
+            "dx_dy_dz", "CellIndexOriginUnits",
+            "coupling_mode", "coupling_time_alignment", "ratio", "is_os_sep", "interpolation", "filter",
+            "subgrid_pml_thickness", "pml_separation", "shsg_main_loss_EH", "shsg_fine_loss_EH",
+        ):
+            if not _values_equal(reference.attrs.get(key), candidate.attrs.get(key)):
+                raise ValueError(f"Inconsistent {key} for grid {grid_path} in {filename}")
+        for key in SUBGRID_TRACE_ATTRIBUTES:
+            if (key in reference.attrs) != (key in candidate.attrs):
+                raise ValueError(f"Inconsistent {key} for grid {grid_path} in {filename}")
+            _validate_position(candidate, key, f"{grid_path} in {filename}")
+        if "nx_ny_nz" in candidate.attrs:
+            size = np.asarray(candidate.attrs["nx_ny_nz"])
+            if not np.issubdtype(size.dtype, np.integer) or np.any(size <= 0):
+                raise ValueError(f"Invalid nx_ny_nz for grid {grid_path} in {filename}")
+
     for attribute in ("Iterations", "nrx", "dt"):
         if attribute not in reference.attrs or attribute not in candidate.attrs:
             raise ValueError(f"Missing {attribute} metadata for grid {grid_path or '/'}")
@@ -526,8 +580,19 @@ def _create_trace_metadata(destination_grid, reference_grid, outputfiles):
         dtype=string_dtype,
     )
 
+    if reference_grid.name != "/":
+        for key, dtype in SUBGRID_TRACE_ATTRIBUTES.items():
+            if key in reference_grid.attrs:
+                metadata.create_dataset(key, shape=(len(outputfiles), 3), dtype=dtype)
+
     for path in _position_group_paths(reference_grid):
         group = metadata.require_group(path)
+        if (
+            path.startswith(("tls/", "frills/"))
+            and "Vtotal" in reference_grid[path]
+            and "ID" in reference_grid[path].attrs
+        ):
+            group.create_dataset("ID", shape=(len(outputfiles),), dtype=string_dtype)
         if path.startswith("rxs/"):
             group.create_dataset("InputReceiverPath", shape=(len(outputfiles),), dtype=string_dtype)
             group.create_dataset("Name", shape=(len(outputfiles),), dtype=string_dtype)
@@ -541,6 +606,16 @@ def _write_trace_metadata(destination_grid, source_grid, index, filename, receiv
     """Write acquisition positions for one B-scan column."""
 
     metadata = destination_grid["trace_metadata"]
+    if source_grid.name != "/":
+        for key in SUBGRID_TRACE_ATTRIBUTES:
+            if key in metadata:
+                value = source_grid.attrs[key]
+                metadata[key][index] = value
+                # Retain a single group attribute only for a fixed grid.
+                if key in destination_grid.attrs and not _values_equal(
+                    destination_grid.attrs[key], value
+                ):
+                    del destination_grid.attrs[key]
     expected_paths = set()
     for parent_name in ("srcs", "ports", "tls", "frills", "rxs"):
         if parent_name in metadata:
@@ -558,6 +633,13 @@ def _write_trace_metadata(destination_grid, source_grid, index, filename, receiv
     for path in expected_paths:
         source_path = receiver_paths.get(path, path)
         source = source_grid[source_path]
+        if f"{path}/ID" in metadata:
+            metadata[f"{path}/ID"][index] = source.attrs["ID"]
+            # Do not advertise the first trace's generated ID as a fixed ID.
+            if path in destination_grid:
+                attrs = destination_grid[path].attrs
+                if "ID" in attrs and attrs["ID"] != source.attrs["ID"]:
+                    del attrs["ID"]
         if path.startswith("rxs/"):
             metadata[f"{path}/InputReceiverPath"][index] = source_path
             metadata[f"{path}/Name"][index] = source.attrs.get("Name", "")

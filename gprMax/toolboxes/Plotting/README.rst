@@ -73,6 +73,19 @@ lines and magnetic frills use paths such as ``tls/tl1`` and
 ``frills/frill1``. S-parameters, impedance, and spectra are intentionally not
 B-scan quantities and cannot be selected here.
 
+The default grid is the main grid. Select one subgrid by its HDF5 path
+to use its receivers, time step and trace availability. Terminal paths
+are relative to that grid. For example, for a subgrid named ``fine``:
+
+.. code-block:: none
+
+    python -m gprMax.toolboxes.Plotting.plot_Bscan scan_merged.h5 Ez --grid subgrids/fine
+    python -m gprMax.toolboxes.Plotting.plot_Bscan scan_merged.h5 Vtotal \
+        --grid subgrids/fine --trace-group tls/tl1
+
+In Python, pass the same ``grid_path="subgrids/fine"`` to the loader and
+to ``plot_Bscan.mpl_plot``. Gathering receivers is confined to that grid.
+
 Image pixel centres are placed at the physical sample times. Gathering
 receivers rejects mismatched time axes. For Python callers,
 ``get_output_data(..., return_time_offset=True)`` and

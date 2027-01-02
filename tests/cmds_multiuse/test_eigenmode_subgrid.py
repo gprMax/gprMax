@@ -23,9 +23,11 @@ import pytest
 
 import gprMax
 import gprMax.model as model_mod
-from gprMax.subgrids.subgrid_hsg import SubGridHSG
 
 FREQUENCY = 12e9
+# The 1 mm guide resolves the 48 GHz diagnostic band, the 3 mm exterior
+# does not. These tests compare local modes/ports, not exterior radiation.
+ALLOW_COARSE_EXTERIOR = True
 
 
 def _add_modal_commands(
@@ -143,6 +145,7 @@ def _uniform_fine_scene(
 
 def _subgrid_scene(
     *,
+    grid_type=gprMax.SubGridHSG,
     timewindow=5e-10,
     iterations=None,
     normal_axis=0,
@@ -159,7 +162,7 @@ def _subgrid_scene(
         scene.add(gprMax.TimeWindow(iterations=iterations))
     scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(gprMax.OMPThreads(1))
-    subgrid = gprMax.SubGridHSG(
+    subgrid = grid_type(
         p1=(0.03, 0.03, 0.03),
         p2=(0.06, 0.06, 0.06),
         ratio=3,
@@ -206,18 +209,12 @@ def _subgrid_scene(
     return scene, subgrid
 
 
-def _capture_built_grids(monkeypatch, *, uniform_source_stop_iteration=None):
+def _capture_built_grids(monkeypatch):
     captured = []
     original_build = model_mod.Model.build
 
     def patched_build(self):
         original_build(self)
-        if uniform_source_stop_iteration is not None and not self.subgrids:
-            for source in self.G.eigenmodesources:
-                source.stop = uniform_source_stop_iteration * self.G.dt
-            for guide in self.G.virtual_waveguides:
-                if guide.aux_source is not None:
-                    guide.aux_source.stop = uniform_source_stop_iteration * self.G.dt
         captured.append([self.G, *self.subgrids])
 
     monkeypatch.setattr(model_mod.Model, "build", patched_build)
@@ -244,6 +241,7 @@ def test_subgrid_fdfd_slice_matches_translated_uniform_fine_grid(
         geometry_only=True,
         outputfile=tmp_path / "subgrid",
         subgrid=True,
+        allow_underresolved=ALLOW_COARSE_EXTERIOR,
         autotranslate=True,
         cpu_precision="double",
         hide_progress_bars=True,
@@ -333,6 +331,7 @@ def test_subgrid_virtual_waveguide_inherits_fine_grid(monkeypatch, tmp_path, nor
         geometry_only=True,
         outputfile=tmp_path / "subgrid_virtual",
         subgrid=True,
+        allow_underresolved=ALLOW_COARSE_EXTERIOR,
         autotranslate=True,
         cpu_precision="double",
         hide_progress_bars=True,
@@ -368,8 +367,9 @@ def test_subgrid_virtual_waveguide_inherits_fine_grid(monkeypatch, tmp_path, nor
 
 
 @pytest.mark.integration
-def test_subgrid_virtual_waveguide_transient_matches_uniform_fine_grid(monkeypatch, tmp_path):
-    captured = _capture_built_grids(monkeypatch, uniform_source_stop_iteration=3)
+@pytest.mark.parametrize("grid_type", [gprMax.SubGridHSG, gprMax.SubGridSHSG])
+def test_subgrid_virtual_waveguide_transient_matches_uniform_fine_grid(monkeypatch, tmp_path, grid_type):
+    captured = _capture_built_grids(monkeypatch)
     fine_iterations = 6
     gprMax.run(
         scenes=[
@@ -384,6 +384,7 @@ def test_subgrid_virtual_waveguide_transient_matches_uniform_fine_grid(monkeypat
         hide_progress_bars=True,
     )
     scene, _ = _subgrid_scene(
+        grid_type=grid_type,
         iterations=fine_iterations // 3,
         virtual_waveguide=True,
     )
@@ -391,6 +392,7 @@ def test_subgrid_virtual_waveguide_transient_matches_uniform_fine_grid(monkeypat
         scenes=[scene],
         outputfile=tmp_path / "subgrid_virtual_transient",
         subgrid=True,
+        allow_underresolved=ALLOW_COARSE_EXTERIOR,
         autotranslate=True,
         cpu_precision="double",
         hide_progress_bars=True,
@@ -398,6 +400,9 @@ def test_subgrid_virtual_waveguide_transient_matches_uniform_fine_grid(monkeypat
 
     uniform_guide = captured[0][0].virtual_waveguides[0]
     fine_guide = captured[1][1].virtual_waveguides[0]
+    for guide in (uniform_guide, fine_guide):
+        assert guide.aux_source.stop >= (fine_iterations - 1) * guide.aux_grid.dt
+        assert np.any(guide.aux_grid.Ex)
     for field_name in ("Ex", "Ey", "Ez", "Hx", "Hy", "Hz"):
         np.testing.assert_allclose(
             getattr(fine_guide.aux_grid, field_name),
@@ -409,13 +414,13 @@ def test_subgrid_virtual_waveguide_transient_matches_uniform_fine_grid(monkeypat
 
 
 @pytest.mark.integration
-def test_subgrid_transient_modal_response_matches_uniform_fine_grid(monkeypatch, tmp_path):
+@pytest.mark.parametrize("grid_type", [gprMax.SubGridHSG, gprMax.SubGridSHSG])
+def test_subgrid_transient_modal_response_matches_uniform_fine_grid(monkeypatch, tmp_path, grid_type):
     """Compare identical fine updates before a boundary return can arrive."""
 
-    # An HSG run performs ``ratio`` fine updates per main iteration but all
-    # sources inherit the main grid's last output time. Give the uniform-fine
-    # reference the same source stop time before comparing those updates.
-    captured = _capture_built_grids(monkeypatch, uniform_source_stop_iteration=3)
+    # Both default drives must cover the last fine sample, not just the
+    # last coincident main sample (index 3 on this six-sample lattice).
+    captured = _capture_built_grids(monkeypatch)
     fine_iterations = 6
     uniform_output = tmp_path / "uniform_transient"
     subgrid_output = tmp_path / "subgrid_transient"
@@ -430,11 +435,12 @@ def test_subgrid_transient_modal_response_matches_uniform_fine_grid(monkeypatch,
         cpu_precision="double",
         hide_progress_bars=True,
     )
-    scene, _ = _subgrid_scene(iterations=fine_iterations // 3)
+    scene, _ = _subgrid_scene(grid_type=grid_type, iterations=fine_iterations // 3)
     gprMax.run(
         scenes=[scene],
         outputfile=subgrid_output,
         subgrid=True,
+        allow_underresolved=ALLOW_COARSE_EXTERIOR,
         autotranslate=True,
         cpu_precision="double",
         hide_progress_bars=True,
@@ -443,6 +449,9 @@ def test_subgrid_transient_modal_response_matches_uniform_fine_grid(monkeypatch,
     uniform_grid = captured[0][0]
     fine_grid = captured[1][1]
     assert fine_grid.iterations == fine_iterations
+    for grid in (uniform_grid, fine_grid):
+        assert grid.eigenmodesources[0].stop >= (fine_iterations - 1) * grid.dt
+        assert np.any(grid.Ey)
     inner = np.asarray(
         (
             fine_grid.n_boundary_cells_x,
@@ -510,6 +519,7 @@ def test_subgrid_eigenmode_source_runs_and_writes_fine_grid_port(
         scenes=[scene],
         outputfile=outputfile,
         subgrid=True,
+        allow_underresolved=ALLOW_COARSE_EXTERIOR,
         autotranslate=True,
         cpu_precision="double",
         hide_progress_bars=True,
@@ -622,6 +632,7 @@ def test_subgrid_eigenmode_study_switches_modal_source(tmp_path, monkeypatch, vi
         study=study,
         outputfile=outputfile,
         subgrid=True,
+        allow_underresolved=ALLOW_COARSE_EXTERIOR,
         autotranslate=True,
         cpu_precision="double",
         hide_progress_bars=True,

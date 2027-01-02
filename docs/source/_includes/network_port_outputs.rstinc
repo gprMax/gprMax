@@ -3,7 +3,7 @@
 Output is explicit: add ``#network_port: feed`` or
 ``scene.add(gprMax.NetworkPort(terminal_id='feed'))`` for terminal ``feed``.
 The network and its excitation alone do not request port results. Output is
-``/ports/feed``, or ``/subgrids/<subgrid ID>/ports/feed`` for a CPU or CUDA HSG port.
+``/ports/feed``, or ``/subgrids/<subgrid ID>/ports/feed`` for a port on a CPU or CUDA subgrid.
 
 ``time``, ``Vgenerator``, ``Vtotal`` and ``Inetwork`` describe the generator,
 gap voltage (V) and network current (A). Terminal-current spectra remove the

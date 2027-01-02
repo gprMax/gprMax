@@ -34,6 +34,14 @@ Spatial resolution should be chosen to mitigate numerical dispersion and to adeq
 
 The diagnostic estimates the source bandwidth, then samples the material
 responses within that band, including known relaxation and resonance scales.
+With Huygens subgrids, it estimates each nonzero waveform on its own
+grid's time step and sample count. A wave can travel in either direction,
+so every coupled grid checks the combined band against **its own** materials
+and cell sizes. A high-permittivity inclusion confined to a fine region
+does not set the wavelength in the coarse grid. Conversely, a coarse grid
+without a source can still be under-resolved. This conservative check
+does not assume that a local guide or a lossy region confines the signal.
+
 It includes both relative permittivity and relative permeability. In a
 lossless, nondispersive isotropic medium the physical phase speed is
 

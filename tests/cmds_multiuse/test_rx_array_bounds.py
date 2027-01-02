@@ -284,6 +284,26 @@ def test_off_origin_subgrid_uses_fine_grid_and_correct_coordinate_frame(built_mo
     assert [rx.build_index for rx in grid.rxs] == list(range(4))
 
 
+@pytest.mark.parametrize("autotranslate", (True, False))
+def test_switched_array_uses_same_physical_positions_in_both_frames(built_model, tmp_path, autotranslate):
+    scene = _scene((0.003,) * 3, (0.09,) * 3)
+    fine = gprMax.SubGridSHSG(p1=(0.03,) * 3, p2=(0.06,) * 3, ratio=3, id="fine")
+    # 30 mm minus three coarse cells and one fine guard cell. The HSG
+    # example above cannot reuse its raw local coordinates on this mesh.
+    origin_mm = 20
+    offset = 0 if autotranslate else origin_mm
+    start = tuple((np.array([41, 50, 50]) - offset) * 0.001)
+    stop = tuple((np.array([48, 50, 50]) - offset) * 0.001)
+    fine.add(gprMax.RxArray(p1=start, p2=stop, dl=(0.002, 0, 0)))
+    scene.add(fine)
+    _build(scene, built_model, tmp_path, subgrid=True, autotranslate=autotranslate)
+    grid = built_model["subgrids"][0]
+    positions = [grid.local_to_global(rx.coord) for rx in grid.rxs]
+    expected = np.array([(x, 50, 50) for x in (41, 43, 45, 47)]) * 0.001
+    np.testing.assert_allclose(positions, expected, rtol=0, atol=1e-15)
+    assert [rx.build_index for rx in grid.rxs] == list(range(4))
+
+
 @pytest.mark.parametrize("precision", ("single", "double"))
 @pytest.mark.parametrize("on_edge", (False, True))
 def test_hash_array_writes_only_requested_receivers(built_model, tmp_path, precision, on_edge):

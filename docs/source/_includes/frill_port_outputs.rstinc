@@ -1,7 +1,7 @@
 .. rubric:: Port and outputs
 
 The source automatically writes ``/frills/frillN`` in creation order, or
-``/subgrids/<subgrid ID>/frills/frillN`` for a CPU or CUDA HSG source. ``Vinc`` is
+``/subgrids/<subgrid ID>/frills/frillN`` for a source on a CPU or CUDA subgrid. ``Vinc`` is
 half the generator waveform (V), ``Vtotal`` is the solved terminal voltage
 (V), and ``Itot`` is the feed current (A), centred using adjacent magnetic
 half steps. ``Zcoax`` is the wave-reference impedance. This continuous-wire,

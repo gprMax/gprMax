@@ -24,7 +24,6 @@ from gprMax.geometry_tags import GeometryTagMap, GeometryTagRegistry
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.materials import create_built_in_materials
 from gprMax.model import Model
-from gprMax.subgrids.grid import SubGridBaseGrid
 from gprMax.subgrids.user_objects import SubGridBase as SubGridUserBase
 from gprMax.subgrids.user_objects import validate_subgrid_id
 from gprMax.user_objects.cmds_geometry.add_grass import AddGrass
@@ -303,17 +302,16 @@ class Scene:
                 faces.append((p1, p2))
 
             for p1, p2 in faces:
-                if isinstance(grid, SubGridBaseGrid):
-                    continuous_p1 = tuple(grid.local_to_global(p1))
-                    continuous_p2 = tuple(grid.local_to_global(p2))
-                else:
-                    continuous_p1 = tuple(np.asarray(grid.dl) * p1)
-                    continuous_p2 = tuple(np.asarray(grid.dl) * p2)
-                Plate(
-                    p1=continuous_p1,
-                    p2=continuous_p2,
+                # The slab indices already belong to the receiving grid.
+                # Re-entering the global input frame would displace these
+                # walls when a subgrid is specified in local coordinates.
+                plate = Plate(
+                    p1=tuple(np.asarray(grid.dl) * p1),
+                    p2=tuple(np.asarray(grid.dl) * p2),
                     material_id="pec",
-                ).build(grid)
+                )
+                plate.autotranslate = False
+                plate.build(grid)
 
             grid.pmls["internal_registry"][spec.ID]["generated_pec_faces"] = len(faces)
             logger.info(

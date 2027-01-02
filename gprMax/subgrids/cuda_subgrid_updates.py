@@ -24,6 +24,7 @@ from gprMax.cuda_opencl import knl_subgrid_hsg, knl_subgrid_precursors
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.subgrids.grid import SubGridBaseGrid
 from gprMax.subgrids.precursor_nodes import PrecursorNodes
+from gprMax.subgrids.subcycling import SubgridPhases
 
 from ..updates.cuda_updates import CUDAUpdates
 
@@ -37,6 +38,7 @@ INTERFACE_KNLS = {
 
 PRECURSOR_KNLS = {
     "gather_taps": knl_subgrid_precursors.gather_taps,
+    "gather_terminal_h": knl_subgrid_precursors.gather_terminal_h,
     "bilinear_interp": knl_subgrid_precursors.bilinear_interp,
     "spline_rows": knl_subgrid_precursors.spline_rows,
     "spline_columns": knl_subgrid_precursors.spline_columns,
@@ -54,15 +56,14 @@ def _upload_mat_coeffs(grid):
     grid.htod_mat_coeff_arrays()
 
 
-class CUDASubgridUpdater(CUDAUpdates):
+class CUDASubgridUpdater(CUDAUpdates, SubgridPhases):
     """Handles updating the electric and magnetic fields of an HSG subgrid on
     the GPU. The IS, OS, subgrid region and the electric/magnetic sources are
     updated using the precursor regions.
 
     The subgrid it drives is a CUDASubGridHSG, whose update_*_is/os methods
     launch kernels; the precursors are CUDAPrecursorNodes, which keep their
-    slices on the device. Neither appears in the phase sequence, so the copy
-    below stays textually identical to the CPU original.
+    slices on the device. SubgridPhases owns the shared CPU/CUDA sequence.
     """
 
     def __init__(self, subgrid: SubGridBaseGrid, precursors: PrecursorNodes, G: FDTDGrid, shared=None):
@@ -111,6 +112,8 @@ class CUDASubgridUpdater(CUDAUpdates):
 
         self.knls_precursor = {}
         for name, knl in PRECURSOR_KNLS.items():
+            if name == "gather_terminal_h" and self.grid.ratio == 1:
+                continue
             if name == "bilinear_interp" and self.grid.interpolation != 1:
                 continue
             if name.startswith("spline_") and self.grid.interpolation <= 1:
@@ -118,8 +121,6 @@ class CUDASubgridUpdater(CUDAUpdates):
             bld = self._build_knl(knl, self.subs_name_args, self.subs_func)
             module = self.source_module(bld, options=opts)
             self.knls_precursor[name] = module.get_function(name)
-
-    # ---- verbatim from SubgridUpdater; see the module docstring ----------
 
     def store_outputs(self):
         """Store one complete fine-grid Yee time level.
@@ -158,84 +159,6 @@ class CUDASubgridUpdater(CUDAUpdates):
         # iteration counter, so the terminal history index is one behind it.
         return super().update_network_terminals(self.iteration - 1)
 
-    def hsg_1(self):
-        """First half of the subgrid update. Takes the time step up to the main
-        grid magnetic update.
-        """
-
-        G = self.G
-        subgrid = self.grid
-        precursors = self.precursors
-
-        # Copy the main grid electric fields at the IS position
-        precursors.update_electric()
-
-        upper_m = int(subgrid.ratio / 2 - 0.5)
-
-        for m in range(1, upper_m + 1):
-            self.update_electric_a()
-            self.update_electric_pml()
-            precursors.interpolate_magnetic_in_time(int(m + subgrid.ratio / 2 - 0.5))
-            subgrid.update_electric_is(precursors)
-            self.update_electric_sources()
-            self.update_electric_b()
-            self.update_network_terminals()
-            self.store_outputs()
-            self.update_magnetic()
-            self.update_magnetic_pml()
-            precursors.interpolate_electric_in_time(m)
-            subgrid.update_magnetic_is(precursors)
-            self.update_magnetic_sources()
-
-        self.update_electric_a()
-        self.update_electric_pml()
-        precursors.calc_exact_magnetic_in_time()
-        subgrid.update_electric_is(precursors)
-        self.update_electric_sources()
-        self.update_electric_b()
-        self.update_network_terminals()
-        self.store_outputs()
-        subgrid.update_electric_os(G)
-
-    def hsg_2(self):
-        """Second half of the subgrid update. Takes the time step up to the main
-        grid electric update.
-        """
-
-        G = self.G
-        subgrid = self.grid
-        precursors = self.precursors
-
-        # Copy the main grid magnetic fields at the IS position
-        precursors.update_magnetic()
-
-        if self.iteration == 0:
-            self.store_outputs()
-
-        upper_m = int(subgrid.ratio / 2 - 0.5)
-
-        for m in range(1, upper_m + 1):
-            self.update_magnetic()
-            self.update_magnetic_pml()
-            precursors.interpolate_electric_in_time(int(m + subgrid.ratio / 2 - 0.5))
-            subgrid.update_magnetic_is(precursors)
-            self.update_magnetic_sources()
-            self.update_electric_a()
-            self.update_electric_pml()
-            precursors.interpolate_magnetic_in_time(m)
-            subgrid.update_electric_is(precursors)
-            self.update_electric_sources()
-            self.update_electric_b()
-            self.update_network_terminals()
-            self.store_outputs()
-
-        self.update_magnetic()
-        self.update_magnetic_pml()
-        precursors.calc_exact_electric_in_time()
-        subgrid.update_magnetic_is(precursors)
-        self.update_magnetic_sources()
-        subgrid.update_magnetic_os(G)
-
 
 class CUDASubgridUpdates(CUDAUpdates):
     """Updates for subgrids on the GPU.
@@ -268,6 +191,8 @@ class CUDASubgridUpdates(CUDAUpdates):
         outputs come back as zeros - which looks like a solver bug rather than
         a missing copy.
         """
+        for sg_updater in self.updaters:
+            sg_updater.finish_subcycling()
         super().finalise()
         for sg_updater in self.updaters:
             sg_updater.finalise()
@@ -321,7 +246,7 @@ def create_cuda_updates(model, subgrid_hsg_cls):
                 cls = CUDAPrecursorNodesEqualResolution
             else:
                 cls = CUDAPrecursorNodesFiltered if sg.filter else CUDAPrecursorNodes
-            precursors = cls(model.G, sg)
+            precursors = cls(model.G, getattr(sg, "outer", sg))
 
             sgu = CUDASubgridUpdater(sg, precursors, model.G, shared=updates)
             # Register immediately so subsequent setup errors clean up this child.

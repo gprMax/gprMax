@@ -15,9 +15,11 @@ from tests.cmds_multiuse.test_eigenmode_subgrid import _add_modal_commands, _sub
 pytestmark = [pytest.mark.gpu, pytest.mark.integration]
 
 
-def _scene(placement, normal_axis=0, *, virtual=True, ratio=3):
+def _scene(placement, normal_axis=0, *, virtual=True, ratio=3, grid_type=gprMax.SubGridHSG):
     if placement == "fine":
-        scene, owner = _subgrid_scene(normal_axis=normal_axis, virtual_waveguide=virtual)
+        scene, owner = _subgrid_scene(
+            grid_type=grid_type, normal_axis=normal_axis, virtual_waveguide=virtual
+        )
         owner.kwargs["ratio"] = ratio
         if ratio == 1:
             # Retain the guide's resolved 1 mm lattice without refinement.
@@ -44,7 +46,7 @@ def _scene(placement, normal_axis=0, *, virtual=True, ratio=3):
             passive_port=True,
             virtual_waveguide=virtual,
         )
-        scene.add(gprMax.SubGridHSG(p1=(0.036,) * 3, p2=(0.048,) * 3, ratio=ratio, id="fine"))
+        scene.add(grid_type(p1=(0.036,) * 3, p2=(0.048,) * 3, ratio=ratio, id="fine"))
     if virtual:
         # Both directions: port 1 launches into the model; port 2 is a matched
         # passive guide until the study switches the excitation to it.
@@ -149,7 +151,12 @@ def test_cuda_virtual_guides_match_cpu_across_repeated_runs(
             scene, _, prefix = _scene(placement, normal_axis)
             # Raw geometry_fixed is deliberately forbidden for modal sources;
             # reuse is covered through the supported EigenmodeStudy below.
-            _run(scene, tmp_path / f"{backend}{index}", gpu_device if backend == "cuda" else None)
+            # Only the fine guide at 3:1 has the coarse 3 mm exterior
+            # of test_eigenmode_subgrid. Keep 1 mm cases strict.
+            _run(
+                scene, tmp_path / f"{backend}{index}", gpu_device if backend == "cuda" else None,
+                allow_underresolved=placement == "fine",
+            )
     assert len(calls) == 4  # active and passive auxiliaries constructed on each run
     first = _read(tmp_path / "cuda1.h5", prefix)
     for index in (1, 2):
@@ -161,21 +168,26 @@ def test_cuda_virtual_guides_match_cpu_across_repeated_runs(
 
 
 @pytest.mark.parametrize("placement,virtual", [("main", True), ("fine", True), ("fine", False)])
+@pytest.mark.parametrize("grid_type", [gprMax.SubGridHSG, gprMax.SubGridSHSG])
 def test_cuda_modal_study_matches_cpu_when_switching_active_port(
     tmp_path,
     gpu_device,
     placement,
     virtual,
+    grid_type,
 ):
     results = []
     for backend in ("cpu", "cuda"):
-        scene, owner, prefix = _scene(placement, virtual=virtual)
+        scene, owner, prefix = _scene(placement, virtual=virtual, grid_type=grid_type)
         objects = owner.grid_objects if placement == "main" else owner.children_grid
         excitation = next(obj for obj in objects if isinstance(obj, gprMax.EigenmodeExcitation))
         study = gprMax.EigenmodeStudy(
             [gprMax.StudyCase(f"drive_{port}", [gprMax.ObjectState(excitation, port=port, mode=1)]) for port in (1, 2)]
         )
-        _run(scene, tmp_path / backend, gpu_device if backend == "cuda" else None, study=study)
+        _run(
+            scene, tmp_path / backend, gpu_device if backend == "cuda" else None,
+            study=study, allow_underresolved=placement == "fine",
+        )
         results.append(study.result)
     assert results[0].coefficient_valid_s.any()
     np.testing.assert_array_equal(results[1].coefficient_valid_s, results[0].coefficient_valid_s)
@@ -214,10 +226,10 @@ def test_cuda_subgrid_failure_releases_context_and_allows_another_model(
             patch.setattr(target, method, fail)
             scene, _, _ = _scene(placement)
             with pytest.raises(RuntimeError, match="controlled HSG setup failure"):
-                _run(scene, tmp_path / "failed", gpu_device)
+                _run(scene, tmp_path / "failed", gpu_device, allow_underresolved=placement == "fine")
         assert cuda.Context.get_current() == before
         scene, _, prefix = _scene(placement)
-        _run(scene, tmp_path / "recovery", gpu_device)
+        _run(scene, tmp_path / "recovery", gpu_device, allow_underresolved=placement == "fine")
         assert cuda.Context.get_current() == before
         assert np.isfinite(_read(tmp_path / "recovery.h5", prefix)["port1/incident"]).all()
     finally:

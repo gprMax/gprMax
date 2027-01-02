@@ -20,6 +20,8 @@ import logging
 import numpy as np
 from scipy import interpolate
 
+from .terminal import PredictedH, bulk_stencil
+
 logger = logging.getLogger(__name__)
 
 
@@ -249,14 +251,24 @@ class PrecursorNodesBase:
             # f = f_i[self.ratio:-self.ratio, self.ratio:-self.ratio]
             setattr(self, obj[0], f)
 
-    def update_magnetic(self):
-        # Copy previous time step magnetic field values to the previous
-        # time step variables
+    def predict_magnetic(self):
+        """Gather H(N+½) without touching the main grid or its histories."""
+        if not bulk_stencil(self):
+            logger.warning(
+                "Non-bulk H stencil: extrapolating corrected magnetic precursors "
+                "over the final fine-grid half-step."
+            )
+            return False
+        self.update_magnetic(terminal=True)
+        return True
+
+    def update_magnetic(self, *, terminal=False):
         self.update_previous_timestep_fields(self.fn_m)
 
-        for obj in self.magnetic_slices:
-            # Grab the main grid fields used to interpolate across the IS
-            # f = self.Hi[slice]
+        slices = self.magnetic_slices
+        if terminal:
+            slices = [[*obj[:-1], PredictedH(self.G, obj[0][1])] for obj in slices]
+        for obj in slices:
             f_1, f_2 = self.get_transverse_h(obj)
 
             if "left" in obj[0] or "bottom" in obj[0] or "front" in obj[0]:
@@ -286,6 +298,8 @@ class PrecursorNodesBase:
 
 
 class PrecursorNodes(PrecursorNodesBase):
+    magnetic_halo = 1
+
     def __init__(self, fdtd_grid, sub_grid):
         super().__init__(fdtd_grid, sub_grid)
 
@@ -544,6 +558,8 @@ class PrecursorNodesEqualResolution(PrecursorNodes):
 
 
 class PrecursorNodesFiltered(PrecursorNodesBase):
+    magnetic_halo = 2
+
     def __init__(self, fdtd_grid, sub_grid):
         super().__init__(fdtd_grid, sub_grid)
 

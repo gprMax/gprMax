@@ -316,6 +316,7 @@ class TestHsgPhaseTwo:
         def _make(ratio=3):
             c = coupled_grids(ratio=ratio)
             u = SubgridUpdater(c.sub, c.precursors, c.main)
+            u.iteration = ratio  # Ordinary phase, after startup.
             calls = spy_updater(u, c.precursors, c.sub)
             return u, calls, c
 
@@ -338,18 +339,18 @@ class TestHsgPhaseTwo:
 
     def test_initial_output_precedes_the_first_magnetic_update(self, phase):
         u, calls, _ = phase()
+        u.iteration = 0
         u.hsg_2()
+        assert calls.count("update_magnetic") == 1
+        assert "update_electric_a" not in calls
         assert calls.index("store_outputs") < calls.index("update_magnetic")
 
     def test_interpolated_outputs_follow_complete_electric_updates(self, phase):
         u, calls, _ = phase(ratio=5)
         u.hsg_2()
         stores = [index for index, call in enumerate(calls) if call == "store_outputs"]
-        assert len(stores) == 3
-        # The first store is E(0), H(-1/2). Later stores must follow the
-        # completed electric update rather than the preceding H update.
-        assert calls[stores[0] - 1] == "precursors.update_magnetic"
-        assert all(calls[index - 1] == "update_network_terminals" for index in stores[1:])
+        assert len(stores) == 2
+        assert all(calls[index - 1] == "update_network_terminals" for index in stores)
 
     @pytest.mark.parametrize("ratio,expected", [(3, 1), (5, 2), (7, 3)])
     def test_interpolated_step_count_is_half_the_ratio(self, phase, ratio, expected):
@@ -469,12 +470,80 @@ def test_transmission_line_samples_once_per_completed_fine_h_step(
     ):
         monkeypatch.setattr(c.sub, name, lambda *args: None)
 
+    monkeypatch.setattr(c.precursors, "predict_magnetic", lambda: True)
     for _ in range(3):
         updater.hsg_2()
         updater.hsg_1()
+    updater.finish_subcycling()
 
     assert updater.iteration == 3 * ratio
     assert samples == [(iteration, iteration + 1) for iteration in range(3 * ratio)]
+
+
+@pytest.mark.parametrize("filtered", [False, True])
+def test_face_lookahead_matches_bulk_without_changing_main(coupled_grids, filtered):
+    """Check every face, curl sign, coefficient column and filter tap."""
+    from gprMax.updates.cpu_updates import CPUUpdates
+
+    c = coupled_grids(ratio=5, filtered=filtered)
+    grid, p = c.main, c.precursors
+    grid.set_pml_thickness(4)
+    rng = np.random.default_rng(343)
+    grid.ID[:] = rng.integers(0, 2, size=grid.ID.shape)
+    grid.updatecoeffsH[:] = rng.random(grid.updatecoeffsH.shape)
+    fields = (grid.Ex, grid.Ey, grid.Ez, grid.Hx, grid.Hy, grid.Hz)
+    for field in fields:
+        field[:] = rng.normal(size=field.shape)
+    original = [field.copy() for field in fields]
+    assert p.predict_magnetic()
+    for field, expected in zip(fields, original):
+        np.testing.assert_array_equal(field, expected)
+
+    predicted = {name: getattr(p, name + "_1").copy() for name in p.fn_m}
+    CPUUpdates(grid).update_magnetic()
+    p.update_magnetic()
+    for name, values in predicted.items():
+        np.testing.assert_allclose(values, getattr(p, name + "_1"), rtol=0, atol=1e-12)
+
+
+def test_nonbulk_terminal_uses_corrected_history(coupled_grids):
+    c = coupled_grids(ratio=5, filtered=True)
+    p = c.precursors
+    # The default fixture PML reaches the incoming filter.
+    c.main.Hx.fill(1)
+    p.update_magnetic()
+    c.main.Hx.fill(3)
+    p.update_magnetic()
+    assert not p.predict_magnetic()
+    p.interpolate_magnetic_in_time(5 + 2)
+    np.testing.assert_allclose(p.hx_front, 3.8)
+
+
+@pytest.mark.parametrize("filtered", [False, True])
+def test_terminal_dipole_requires_active_matching_tap(coupled_grids, filtered):
+    c = coupled_grids(ratio=5, filtered=filtered)
+    p = c.precursors
+    c.main.set_pml_thickness(4)
+    c.main.timewindow = 1e-9
+    x = p.i0 - (2 if filtered else 1)
+    dipole = SimpleNamespace(
+        coord=(x, 12, 13), polarisation="y", stop=c.main.timewindow,
+        waveformvalues_wholedt=np.array([1.0, 0.0]),
+    )
+    c.main.magneticdipoles = [dipole]
+    # The last array entry alone is not evidence of a disabled drive.
+    assert not p.predict_magnetic()
+    dipole.coord = (x - 1, 12, 13)
+    assert p.predict_magnetic()
+    dipole.coord = (x, 12, 13)
+    dipole.polarisation = "x"  # normal H is not sampled on this face
+    assert p.predict_magnetic()
+    dipole.polarisation = "y"
+    dipole.stop = 0.5e-9
+    assert p.predict_magnetic()
+    dipole.stop = c.main.timewindow
+    dipole.waveformvalues_wholedt.fill(0)
+    assert p.predict_magnetic()
 
 
 pytestmark = pytest.mark.unit

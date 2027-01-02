@@ -1,7 +1,7 @@
 .. rubric:: Port and outputs
 
 In a supported 3-D model this source automatically writes
-``/ports/<id>`` (default ID ``portN``); no extra ``Rx`` is needed. A CPU or CUDA HSG
+``/ports/<id>`` (default ID ``portN``); no extra ``Rx`` is needed. A CPU or CUDA
 port is below ``/subgrids/<subgrid ID>/ports/<id>``. A hard source on a
 domain-minimum transverse boundary remains an excitation but has no automatic
 port because its full magnetic-current loop is unavailable. Reduced 2-D

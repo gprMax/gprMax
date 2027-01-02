@@ -177,6 +177,32 @@ def test_gather_rejects_inconsistent_timing(tmp_path, attribute, value):
         plot_Bscan.gather_receiver_outputs(path, "Ez")
 
 
+@pytest.mark.parametrize("selection", [[], ["-gather"], ["--trace-group", "name:A"]])
+def test_bscan_uses_selected_grid_for_clock_and_missing_columns(tmp_path, monkeypatch, selection):
+    files = [receiver_file(tmp_path / f"main{i}.h5", ("B",)) for i in range(2)]
+    for index, file in enumerate(files):
+        fine = receiver_file(tmp_path / f"fine{index}.h5", ("A",), dt=2e-11, muted=("A",) if index else ())
+        with h5py.File(file, "a") as main, h5py.File(fine) as source:
+            grid = main.create_group("subgrids/fine")
+            grid.attrs.update(source.attrs)
+            source.copy("rxs", grid)
+    merged = merge_files(files, tmp_path / "merged.h5")
+    figures = []
+    monkeypatch.setattr(plot_Bscan, "handle_plot_output", lambda _plt, fig, *a, **k: figures.append(fig))
+    try:
+        plot_Bscan.main([str(merged), "Hy", "--grid", "/subgrids/fine", *selection])
+        image = figures[0].axes[0].images[0]
+        assert "subgrids/fine/" in figures[0].get_label()
+        np.testing.assert_array_equal(image.get_array()[:, 0], 10)
+        assert image.get_array().mask[:, 1].all()
+        np.testing.assert_allclose(image.get_extent()[2:], [7 * 2e-11, -2e-11], atol=1e-25)
+    finally:
+        plt.close("all")
+
+    with pytest.raises(ValueError, match="Grid path"):
+        plot_Bscan.gather_receiver_outputs(merged, "Hy", grid_path="subgrids/absent")
+
+
 def test_bscan_gather_skips_muted_receiver(tmp_path):
     path = receiver_file(tmp_path / "fields.h5", ("A", "B"), muted=("B",))
     samples, _ = plot_Bscan.gather_receiver_outputs(path, "Ez")
@@ -306,6 +332,26 @@ def test_marimo_stack_reports_muted_receiver(tmp_path):
     result = stack_traces([recorded, muted], preferred_component="Ez", preferred_receiver="rx1")
     assert result["matrix"].shape == (8, 1)
     assert "was not recorded" in result["warnings"][0]
+
+
+def test_fine_only_terminal_bscan(tmp_path, monkeypatch):
+    path = tmp_path / "line.h5"
+    values = np.arange(16, dtype=float).reshape(8, 2)
+    with h5py.File(path, "w") as output:
+        grid = output.create_group("subgrids/fine")
+        grid.attrs.update(Iterations=8, dt=2e-11, nrx=0)
+        line = grid.create_group("tls/tl1")
+        line["time_voltage"] = np.arange(8) * 2e-11
+        line["Vtotal"] = values
+    figures = []
+    monkeypatch.setattr(plot_Bscan, "handle_plot_output", lambda _plt, fig, *a, **k: figures.append(fig))
+    try:
+        plot_Bscan.main([str(path), "Vtotal", "--grid", "subgrids/fine", "--trace-group", "tls/tl1"])
+        image = figures[0].axes[0].images[0]
+        np.testing.assert_array_equal(image.get_array(), values)
+        np.testing.assert_allclose(image.get_extent()[2:], [15e-11, -1e-11], atol=1e-25)
+    finally:
+        plt.close("all")
 
 
 def test_terminal_bscan_loader_preserves_offset_and_legacy_return(tmp_path, monkeypatch):
