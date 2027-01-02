@@ -428,6 +428,7 @@ def test_small_reduced_system_uses_dense_eigensolve():
 
 def test_sparse_eigensolve_retries_perturbed_singular_shift():
     solver = object.__new__(FDFD_2D_mode_solver)
+    solver.mode_solver = "cpu"
     solver.num_modes = 1
     solver.guess = -4.0
     matrix = diags((-4.0, -2.0, -1.0), format="csr")
@@ -436,3 +437,76 @@ def test_sparse_eigensolve_retries_perturbed_singular_shift():
 
     np.testing.assert_allclose(eigenvalues, (-4.0,), rtol=0, atol=1e-12)
     assert eigenvectors.shape == (3, 1)
+
+def _ritz_guide(shape, frequency, backend="cpu"):
+    n, m = 20, (10 if shape in ("rectangular", "dielectric") else 20)
+    x, y = np.ogrid[:n+1, :m+1]
+    r2 = (x - n/2)**2 + (y - m/2)**2
+    wall = (x == 0) | (x == n) | (y == 0) | (y == m)
+    if shape in ("circular", "coax"):
+        wall = r2 >= 9.5**2
+    if shape == "coax":
+        wall |= r2 <= 3.5**2
+    er = 2.25 if shape == "dielectric" else 1.0
+    return FDFD_2D_mode_solver(
+        frequency=frequency, du=1e-3, dv=1e-3, mode_index=int(shape in ("square", "circular")),
+        eps_r_uu=np.full((n, m+1), er), eps_r_vv=np.full((n+1, m), er),
+        eps_r_ww=np.full((n+1, m+1), er), mu_r_uu=np.ones((n+1, m)),
+        mu_r_vv=np.ones((n, m+1)), mu_r_ww=np.ones((n, m)),
+        pec_u_mask=wall[1:, :] & wall[:-1, :], pec_v_mask=wall[:, 1:] & wall[:, :-1],
+        pec_w_mask=wall, guess=-er-0.01, fdtd_dt=1.5e-12, propagation_spacing=1e-3,
+        mode_solver=backend,
+    )
+
+
+def _check_ritz_guide(shape, backend="cpu"):
+    from scipy.linalg import subspace_angles
+
+    from gprMax.eigenmode_ritz_yee import _reconstruct
+
+    low = _ritz_guide(shape, 4e9, backend)
+    high = _ritz_guide(shape, 12e9, backend)
+    low.solve()
+    high.solve()
+    ids = np.arange(low.num_modes)
+    if low.num_modes == 2:
+        # Both columns must survive a change of gauge inside a doublet.
+        high.eigenvectors = high.eigenvectors @ (np.array([[1, 1j], [1j, 1]]) / np.sqrt(2))
+
+    def projected(hz):
+        trial = _ritz_guide(shape, hz)
+        residual = _reconstruct(trial, trial._assemble_mode_operators(), low, high, ids)
+        assert np.max(residual) < 1e-7
+        return trial
+
+    if shape in ("rectangular", "square", "dielectric"):
+        # TE10 (also TE01 in the square) with both Yee difference symbols.
+        index = 1.5 if shape == "dielectric" else 1.
+        fc = np.arcsin(low.c * low.fdtd_dt * np.sin(np.pi/40) / (low.du * index)) / (np.pi * low.fdtd_dt)
+        exact = projected(fc)
+        assert (exact.operator_neff == 0).all() and not exact.power_valid.any()
+        assert not projected(fc - 2e6).power_valid.any()
+        assert projected(fc + 2e6).power_valid.all()
+    elif shape == "coax":
+        np.testing.assert_allclose(projected(7e9).operator_neff, 1, atol=1e-9)
+    else:
+        assert not low.power_valid.any() and high.power_valid.all()
+
+    def columns(solver):
+        fields = (solver.Eu, solver.Ev, solver.Ew, solver.Hu, solver.Hv, solver.Hw)
+        return np.vstack([f.reshape(-1, len(ids)) * (1 if i < 3 else solver.eta0)
+                          for i, f in enumerate(fields)])
+
+    for hz in (6e9, 10e9):
+        trial = projected(hz)
+        direct = _ritz_guide(shape, hz)
+        direct.solve()
+        np.testing.assert_allclose(trial.eigenvalues, direct.eigenvalues, atol=1e-8, rtol=1e-8)
+        np.testing.assert_array_equal(trial.power_valid, direct.power_valid)
+        angles = subspace_angles(columns(direct), columns(trial))
+        assert len(angles) == len(ids) and max(angles) < 1e-7
+
+
+@pytest.mark.parametrize("shape", ["rectangular", "dielectric", "square", "circular", "coax"])
+def test_projected_modes_across_cutoff(shape):
+    _check_ritz_guide(shape)

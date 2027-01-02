@@ -36,6 +36,8 @@ from gprMax.utilities.utilities import timer
 class CPUUpdates(Updates[GridType]):
     """Defines update functions for CPU-based solver."""
 
+    hybrid = None
+
     def __init__(self, G: GridType):
         """
         Args:
@@ -43,6 +45,7 @@ class CPUUpdates(Updates[GridType]):
         """
         super().__init__(G)
 
+        self.split_outputs = getattr(G, "split_outputs", None)
         mode = config.get_model_config().mode
         if mode.startswith("2D TM"):
             self.mode2d = "xyz".index(mode[-1])
@@ -50,6 +53,10 @@ class CPUUpdates(Updates[GridType]):
             self.mode2d = 3 + "xyz".index(mode[-1])
         else:
             self.mode2d = -1
+
+        self.hybrid = getattr(G, "metal64", None)
+        if self.hybrid is not None:
+            self.hybrid.bind(self)
 
         for monitor in self.grid.ntff_monitors:
             monitor.validate_materials(self.grid.ID, self.grid.IDlookup)
@@ -60,6 +67,12 @@ class CPUUpdates(Updates[GridType]):
     def store_outputs(self, iteration):
         """Stores field component values for every receiver and transmission line."""
         store_outputs_cpu(self.grid, iteration)
+        if self.split_outputs is not None:
+            if self.split_outputs.receivers is not None:
+                self.split_outputs.receivers.store(iteration)
+            snapshot = self.split_outputs.snapshots.get(iteration)
+            if snapshot is not None:
+                snapshot.store(0)
 
     def store_snapshots(self, iteration):
         """Store snapshots at the current electric-field time level.
@@ -91,26 +104,38 @@ class CPUUpdates(Updates[GridType]):
 
     def observe_eigenmode_ports(self, iteration):
         """Project E(n) and H(n+1/2) and advance each modal DFT bin once."""
+        if self.hybrid is not None and self.hybrid.modal:
+            return self.hybrid.modal.observe(iteration)
         for monitor in getattr(self.grid, "eigenmodeports", ()):
             monitor.observe(self.grid, iteration)
 
     def update_magnetic(self):
         """Updates magnetic field components."""
-        update_magnetic_cpu(
-            self.grid.nx,
-            self.grid.ny,
-            self.grid.nz,
-            self.mode2d,
-            config.get_model_config().ompthreads,
-            self.grid.updatecoeffsH,
-            self.grid.ID,
-            self.grid.Ex,
-            self.grid.Ey,
-            self.grid.Ez,
-            self.grid.Hx,
-            self.grid.Hy,
-            self.grid.Hz,
-        )
+        if self.hybrid is not None:
+            self.hybrid.curl(False)
+        else:
+            update_magnetic_cpu(
+                self.grid.nx,
+                self.grid.ny,
+                self.grid.nz,
+                self.mode2d,
+                config.get_model_config().ompthreads,
+                self.bulk_coefficients.updatecoeffsH,
+                self.bulk_coefficients.ID,
+                self.grid.Ex,
+                self.grid.Ey,
+                self.grid.Ez,
+                self.grid.Hx,
+                self.grid.Hy,
+                self.grid.Hz,
+            )
+
+        system = getattr(self.grid, "impedance_surfaces", None)
+        if system is not None and system.split is not None:
+            if self.hybrid is not None:
+                self.hybrid.wall.update_magnetic()
+            else:
+                system.split.update_magnetic(self.grid, config.get_model_config().ompthreads)
 
     def update_magnetic_pml(self):
         """Updates magnetic field components with the PML correction."""
@@ -183,11 +208,14 @@ class CPUUpdates(Updates[GridType]):
 
     def update_eigenmode_sources_electric(self, iteration):
         """Updates eigenmode source electric fields."""
-        for source in self.grid.eigenmodesources:
-            source.update_eigenmode_electric(iteration, self.grid)
-            system = getattr(self.grid, "impedance_surfaces", None)
-            if system is not None:
-                system.capture_modal_source(self.grid, source, iteration)
+        if self.hybrid is not None and self.hybrid.modal:
+            self.hybrid.modal.electric(iteration)
+        else:
+            for source in self.grid.eigenmodesources:
+                source.update_eigenmode_electric(iteration, self.grid)
+                system = getattr(self.grid, "impedance_surfaces", None)
+                if system is not None:
+                    system.capture_modal_source(self.grid, source, iteration)
         for guide in self.grid.virtual_waveguides:
             guide.update_electric(iteration)
 
@@ -213,23 +241,28 @@ class CPUUpdates(Updates[GridType]):
 
     def update_eigenmode_sources_magnetic(self, iteration):
         """Updates eigenmode source magnetic fields."""
-        for source in self.grid.eigenmodesources:
-            source.update_eigenmode_magnetic(iteration, self.grid)
+        if self.hybrid is not None and self.hybrid.modal:
+            self.hybrid.modal.magnetic(iteration)
+        else:
+            for source in self.grid.eigenmodesources:
+                source.update_eigenmode_magnetic(iteration, self.grid)
         for guide in self.grid.virtual_waveguides:
             guide.update_magnetic(iteration)
 
     def update_electric_a(self):
         """Updates electric field components."""
         # All materials are non-dispersive so do standard update.
-        if self.grid.maxpoles == 0:
+        if self.grid.maxpoles == 0 and self.hybrid is not None:
+            self.hybrid.curl(True)
+        elif self.grid.maxpoles == 0:
             update_electric_cpu(
                 self.grid.nx,
                 self.grid.ny,
                 self.grid.nz,
                 self.mode2d,
                 config.get_model_config().ompthreads,
-                self.grid.updatecoeffsE,
-                self.grid.ID,
+                self.bulk_coefficients.updatecoeffsE,
+                self.bulk_coefficients.ID,
                 self.grid.Ex,
                 self.grid.Ey,
                 self.grid.Ez,
@@ -337,7 +370,9 @@ class CPUUpdates(Updates[GridType]):
         """Apply locally implicit surface-impedance edge corrections."""
 
         system = getattr(self.grid, "impedance_surfaces", None)
-        if system is not None:
+        if self.hybrid is not None and self.hybrid.wall is not None:
+            self.hybrid.wall.update()
+        elif system is not None:
             system.update(self.grid)
 
     def set_dispersive_updates(self):

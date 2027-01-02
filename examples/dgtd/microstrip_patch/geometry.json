@@ -1,0 +1,20 @@
+{
+  "length_unit": "mm",
+  "board_min": [-23.3, -18.7, 0.0],
+  "board_max": [20.1, 18.7, 2.0],
+  "ground_bottom": -1.0,
+  "patch_min": [-13.4, -12.2, 2.0],
+  "patch_max": [4.0, 12.2, 3.0],
+  "feed_axis_xy": [0.0, 0.0],
+  "housing_radius": 7.5,
+  "housing_bottom": -13.0,
+  "bore_radius": 4.6,
+  "bore_bottom": -12.0,
+  "pin_radius": 2.0,
+  "port_z": -5.0,
+  "relative_permittivity": 4.4,
+  "conductivity_S_per_m": 0.005,
+  "reference_ohm": 50.0,
+  "frequencies_GHz": [3.0, 3.25, 3.5, 3.75, 4.0, 4.25, 4.5, 4.75, 5.0, 5.25, 5.5],
+  "reflection_detail_GHz": [3.55, 3.575, 3.6, 3.625, 3.65, 3.675, 3.7, 3.725, 3.775, 3.8, 3.825, 3.85]
+}

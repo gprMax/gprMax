@@ -197,7 +197,7 @@ def collocate_love_currents(
             magnetic[:, :, component_axis] = _collocate_tangential_component(
                 surface_data[MAGNETIC_COMPONENTS[component_axis]], face_id
             )
-        all_positions.append(positions)
+        all_positions.append(positions + np.asarray(first.surface.grid_origin, dtype=real_dtype))
         all_normals.append(normals)
         all_areas.append(areas)
         all_electric_current.append(np.cross(normals[np.newaxis, :, :], magnetic))
@@ -263,6 +263,17 @@ def evaluate_equivalent_current_far_zone(
     """Return Cartesian ``r exp(+jkr) E`` using the engineering convention."""
 
     currents = collocate_love_currents(surface_data)
+    return evaluate_love_currents(
+        currents, frequencies, directions, origin=origin, wave_speed=wave_speed,
+        impedance=impedance, nthreads=nthreads,
+    )
+
+
+def evaluate_love_currents(
+    currents: EquivalentCurrentPhasors, frequencies, directions, *, origin, wave_speed,
+    impedance, nthreads=1,
+):
+    """Evaluate surface quadrature from any solver with collocated Love-current phasors."""
     frequency_values = np.asarray(frequencies, dtype=currents.positions.dtype)
     direction_values = np.asarray(directions, dtype=currents.positions.dtype)
     origin_values = np.asarray(origin, dtype=currents.positions.dtype)

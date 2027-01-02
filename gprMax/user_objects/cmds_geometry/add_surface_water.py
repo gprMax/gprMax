@@ -115,12 +115,13 @@ class AddSurfaceWater(GeometryUserObject):
         xs, ys, zs = discretised_p1
         xf, yf, zf = discretised_p2
 
-        if depth <= 0:
-            raise ValueError(f"{self.__str__()} requires a positive value for the depth of water")
-
         # Check for valid orientations
         if np.count_nonzero(discretised_p1 == discretised_p2) != 1:
             raise ValueError(f"{self.__str__()} dimensions are not specified correctly")
+
+        axis = int(np.flatnonzero(discretised_p1 == discretised_p2)[0])
+        if depth <= uip.origin[axis]:
+            raise ValueError(f"{self.__str__()} requires a positive value for the depth of water above the lower bound")
 
         if xs == xf:
             # xminus surface

@@ -1,0 +1,293 @@
+{
+  "regenerated_utc": "2026-12-28T00:12:52.779698+00:00",
+  "tracking": "auto",
+  "anchors": "auto",
+  "midpoint_refinement": true,
+  "matched_ports": [
+    1,
+    2
+  ],
+  "precision": "double",
+  "backend": "CPU",
+  "requested_modes": [
+    1,
+    2
+  ],
+  "launches": [
+    {
+      "mode": 1,
+      "frequency_Hz": [
+        20000000000.0,
+        20100000000.0,
+        20200000000.0,
+        20300000000.0,
+        20400000000.0,
+        20500000000.0,
+        20600000000.0,
+        20700000000.0,
+        20800000000.0,
+        20900000000.0,
+        21000000000.0,
+        21100000000.0,
+        21200000000.0,
+        21300000000.0,
+        21400000000.0,
+        21500000000.0,
+        21600000000.0,
+        21700000000.0,
+        21800000000.0,
+        21900000000.0,
+        22000000000.0,
+        22100000000.0,
+        22200000000.0,
+        22300000000.0,
+        22400000000.0,
+        22500000000.0,
+        22600000000.0,
+        22700000000.0,
+        22800000000.0,
+        22900000000.0,
+        23000000000.0,
+        23100000000.0,
+        23200000000.0,
+        23300000000.0,
+        23400000000.0,
+        23500000000.0,
+        23600000000.0,
+        23700000000.0,
+        23800000000.0,
+        23900000000.0,
+        24000000000.0
+      ],
+      "maximum_s11_dB": -75.87168027801445,
+      "maximum_s21_magnitude_error_dB": 1.8795356516627945e-05,
+      "maximum_cross_channel_amplitude": 4.644641577834246e-16,
+      "power_wave_valid": true,
+      "coefficient_valid": true,
+      "all_scattering_finite": true,
+      "dt_s": 1.92583320154647e-12,
+      "anchor_frequency_Hz": [
+        16987371348.53088,
+        17740528511.398163,
+        18493685674.26544,
+        20000000000.0,
+        20354310984.383793,
+        20708621968.767586,
+        21062932953.15138,
+        21417243937.53517,
+        22000000000.0,
+        22500000000.0,
+        23000000000.0,
+        23500000000.0,
+        24000000000.0,
+        27002314158.485653
+      ],
+      "reference_frequency_Hz": 22000000000.0,
+      "initial_anchors": 6,
+      "adaptive_anchors": 8,
+      "validation": {
+        "port1": {
+          "all_anchor_validity_masks": true,
+          "minimum_balanced_power": 1.013918963076915,
+          "maximum_combined_residual": 8.905468147848669e-14,
+          "unresolved_tracking_intervals": 0,
+          "confinement_flags": [],
+          "separation_rejected_trials": [],
+          "stored_source_revision": "8c617a2"
+        },
+        "port2": {
+          "all_anchor_validity_masks": true,
+          "minimum_balanced_power": 1.013918963076915,
+          "maximum_combined_residual": 8.905468147848669e-14,
+          "unresolved_tracking_intervals": 0,
+          "confinement_flags": [],
+          "separation_rejected_trials": [],
+          "stored_source_revision": "8c617a2"
+        }
+      },
+      "receiver_fields_finite": true,
+      "receiver_peak_V_per_m": {
+        "Ex": 4394.764911502685,
+        "Ey": 2.9424746630900366e-12
+      },
+      "raw_hdf5_sha256": "168520f87d0007ee2ba8d3ff164ff07c7fd0379f7bbbe603784920792cf46077"
+    },
+    {
+      "mode": 2,
+      "frequency_Hz": [
+        20000000000.0,
+        20100000000.0,
+        20200000000.0,
+        20300000000.0,
+        20400000000.0,
+        20500000000.0,
+        20600000000.0,
+        20700000000.0,
+        20800000000.0,
+        20900000000.0,
+        21000000000.0,
+        21100000000.0,
+        21200000000.0,
+        21300000000.0,
+        21400000000.0,
+        21500000000.0,
+        21600000000.0,
+        21700000000.0,
+        21800000000.0,
+        21900000000.0,
+        22000000000.0,
+        22100000000.0,
+        22200000000.0,
+        22300000000.0,
+        22400000000.0,
+        22500000000.0,
+        22600000000.0,
+        22700000000.0,
+        22800000000.0,
+        22900000000.0,
+        23000000000.0,
+        23100000000.0,
+        23200000000.0,
+        23300000000.0,
+        23400000000.0,
+        23500000000.0,
+        23600000000.0,
+        23700000000.0,
+        23800000000.0,
+        23900000000.0,
+        24000000000.0
+      ],
+      "maximum_s11_dB": -75.87168027796167,
+      "maximum_s21_magnitude_error_dB": 1.8795356519520932e-05,
+      "maximum_cross_channel_amplitude": 4.1602172207578077e-16,
+      "power_wave_valid": true,
+      "coefficient_valid": true,
+      "all_scattering_finite": true,
+      "dt_s": 1.92583320154647e-12,
+      "anchor_frequency_Hz": [
+        16987371348.53088,
+        17740528511.398163,
+        18493685674.26544,
+        20000000000.0,
+        20354310984.383793,
+        20708621968.767586,
+        21062932953.15138,
+        21417243937.53517,
+        22000000000.0,
+        22500000000.0,
+        23000000000.0,
+        23500000000.0,
+        24000000000.0,
+        27002314158.485653
+      ],
+      "reference_frequency_Hz": 22000000000.0,
+      "initial_anchors": 6,
+      "adaptive_anchors": 8,
+      "validation": {
+        "port1": {
+          "all_anchor_validity_masks": true,
+          "minimum_balanced_power": 1.013918963076915,
+          "maximum_combined_residual": 8.905468147848669e-14,
+          "unresolved_tracking_intervals": 0,
+          "confinement_flags": [],
+          "separation_rejected_trials": [],
+          "stored_source_revision": "8c617a2"
+        },
+        "port2": {
+          "all_anchor_validity_masks": true,
+          "minimum_balanced_power": 1.013918963076915,
+          "maximum_combined_residual": 8.905468147848669e-14,
+          "unresolved_tracking_intervals": 0,
+          "confinement_flags": [],
+          "separation_rejected_trials": [],
+          "stored_source_revision": "8c617a2"
+        }
+      },
+      "receiver_fields_finite": true,
+      "receiver_peak_V_per_m": {
+        "Ex": 2.9981428424540837e-12,
+        "Ey": 4394.764911502683
+      },
+      "raw_hdf5_sha256": "ee72d2ea5197fb88f4c24bb3e1e3b260137d3855d47ceaa652b85477f1b0cf36"
+    }
+  ],
+  "source_sha256": {
+    "gprMax/eigenmode_tracking.py": "3332f9a46ad99ac0f53ee759c675228862fc700c1970dccec0a5dbfff7f573cc",
+    "gprMax/eigenmode_symmetry.py": "7feddaf38056edede3b65407aaaca99039e3c67f112be66fa0b8247740965d8a",
+    "gprMax/eigenmode_config.py": "f4c00c2c2682dcf23029d782c3b1ab64ae9ffe79f1550e61c4b5b440310e201a",
+    "gprMax/sources.py": "43bd396e877ba28a5650c2275fd9808ff341f87d3a2bc9cf7f405b9536a820bb",
+    "gprMax/fdfd_eigenmode_solver/fdfd_2d_mode_solver.py": "14d6aacb28572245da6e11fe80df41d6d7b0d06989aa5f85ec43934b9f905232",
+    "gprMax/fdfd_eigenmode_solver/surface_impedance_operator.py": "24baa590d527568701638b8a25a2f026e4d62f80936c8a5fdc751636ce7f6bca",
+    "gprMax/eigenmode_ports.py": "89b85ceb99a41f9b6e2bc35bf77c63255bb2e45f86213c3439c15103f04d4095",
+    "gprMax/matched_aperture.py": "0fd3def6ac9442a6fff704bc2b3cd664f6b889a177522e7c5832581cebb9a8d9",
+    "examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py": "bf074d0e05974d753525c09c2ea214b1ee5085eab0c5a4062e26a33c16987980",
+    "examples/features/eigenmode_ports/example_7_auto_degenerate_te11/plot_results.py": "48623768d0cc0897e378071ba7399bfbfae33d866e4c912743c63d6bf9400f5b",
+    "examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.in": "308a00c1906057c1300ffc1547e0d991649a88bf69810d609fca9f6308037d3b",
+    "gprMax/virtual_waveguide.py": "87c6a337a4f7edc6184c15253ff77977d6cf28e274db2936302576f23e624d89"
+  },
+  "runs": [
+    {
+      "command": [
+        "python",
+        "examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py",
+        "--geometry-only",
+        "--output",
+        "te11_preview"
+      ],
+      "status": "complete"
+    },
+    {
+      "command": [
+        "python",
+        "examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py",
+        "--mode",
+        "1",
+        "--output",
+        "auto_degenerate_te11_mode1"
+      ],
+      "status": "complete"
+    },
+    {
+      "command": [
+        "python",
+        "examples/features/eigenmode_ports/example_7_auto_degenerate_te11/plot_results.py",
+        "--mode",
+        "1",
+        "--input",
+        "auto_degenerate_te11_mode1"
+      ],
+      "status": "complete"
+    },
+    {
+      "command": [
+        "python",
+        "examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11.py",
+        "--mode",
+        "2",
+        "--output",
+        "auto_degenerate_te11_mode2"
+      ],
+      "status": "complete"
+    },
+    {
+      "command": [
+        "python",
+        "examples/features/eigenmode_ports/example_7_auto_degenerate_te11/plot_results.py",
+        "--mode",
+        "2",
+        "--input",
+        "auto_degenerate_te11_mode2"
+      ],
+      "status": "complete"
+    }
+  ],
+  "geometry": "Circular PEC guide",
+  "guide_end_planes_mm": [
+    24,
+    64
+  ],
+  "domain_pml_air_gaps_mm": [
+    16,
+    8
+  ]
+}

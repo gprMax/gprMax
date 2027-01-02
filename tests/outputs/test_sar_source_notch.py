@@ -13,6 +13,10 @@ from gprMax.utilities.utilities import round_value
 pytestmark = pytest.mark.integration
 
 
+def _impulse_phasor():
+    return 2e-12 * (1 + 1j) * np.exp(-2j * np.pi * 5e9 * 1e-12)
+
+
 def _scene(waveform_file):
     dt = 2e-12
     dl = 0.002
@@ -83,8 +87,9 @@ def test_single_and_double_precision_sar_reject_analytical_source_zero(tmp_path)
                 assert np.isnan(sar["absorbed_power_density"][1]).all()
                 assert np.isfinite(sar["sar"][0]).all()
                 assert np.all(sar["sar"][0] > 0)
-                # The 5 GHz source phasor is dt*(1+j); at 10 GHz it is zero.
-                assert_allclose(sar["source_spectrum"][0], 2e-12 * (1 + 1j), rtol=2e-7)
+                # Both impulses are at half steps. The delay rotates the
+                # 5 GHz phasor while preserving the 10 GHz cancellation.
+                assert_allclose(sar["source_spectrum"][0], _impulse_phasor(), rtol=2e-7)
                 supported_sar[precision][normalisation] = sar["sar"][0]
             # Current-moment normalisation includes the dipole's 2 mm length.
             assert_allclose(
@@ -135,6 +140,6 @@ def test_device_sar_rejects_analytical_source_zero(tmp_path, request, backend):
             assert sar["source_relative_db"][1] < -100
             assert np.isnan(sar["sar"][1]).all()
             assert np.isnan(sar["absorbed_power_density"][1]).all()
-            assert_allclose(sar["source_spectrum"][0], 2e-12 * (1 + 1j), rtol=2e-7)
+            assert_allclose(sar["source_spectrum"][0], _impulse_phasor(), rtol=2e-7)
             assert np.isfinite(sar["sar"][0]).all()
             assert np.all(sar["sar"][0] > 0)

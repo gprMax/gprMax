@@ -71,14 +71,13 @@ def float64_config(monkeypatch):
     )
 
 
-def test_transmission_line_host_arrays_pack_state_and_activity(float64_config):
+def test_transmission_line_host_arrays_pack_state_and_drive(float64_config):
     line = _line()
     grid = SimpleNamespace(iterations=4, dt=0.1)
 
     arrays = transmission_line_host_arrays([line], grid)
 
-    # Every line is active for the whole run: the excitation window bounds
-    # only the precomputed drive arrays, not device activity.
+    # The two gated waveform tables drive a continuously connected line.
     assert arrays["info"].tolist() == [[2, 3, 4, 2, 0, 3, 1, 2]]
     np.testing.assert_array_equal(arrays["voltage"], line.voltage)
     np.testing.assert_array_equal(arrays["current"], line.current)
@@ -166,20 +165,23 @@ def compiled_transmission_line_electric(tmp_path_factory):
 
 @pytest.mark.parametrize("polarisation", ["x", "y", "z"])
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("future_start", [False, True])
+@pytest.mark.parametrize("window", ["full", "delayed", "stopped"])
+@pytest.mark.parametrize("span", [1, -2])
 def test_coincident_transmission_lines_match_cpu_order_and_state(
     float64_config,
     compiled_transmission_line_electric,
     polarisation,
     reverse,
-    future_start,
+    window,
+    span,
 ):
     grid = SimpleNamespace(iterations=4, dt=0.1, dx=0.01, dy=0.02, dz=0.03)
     lines = []
     for scale in (1, 2):
         line = TransmissionLine(80, grid.dt)
-        for name, value in vars(_line(polarisation)).items():
+        for name, value in vars(_line(polarisation, coord=(2, 2, 2))).items():
             setattr(line, name, value)
+        line.span = span
         line.voltage *= scale
         line.current *= scale + 1
         line.resistance *= scale
@@ -187,11 +189,14 @@ def test_coincident_transmission_lines_match_cpu_order_and_state(
         lines.append(line)
     if reverse:
         lines.reverse()
-    if future_start:
-        # The excitation starts after iterations 0 and 1, but the line must
-        # still be active and coupled before that start time.
+    # Only the generator is gated. The last line still owns the electric
+    # field and advances its state before start and after stop.
+    if window == "delayed":
         lines[-1].start, lines[-1].stop = 0.25, 0.35
-        initial_voltage = lines[-1].voltage.copy()
+        lines[-1].waveformvalues_wholedt[:3] = 0
+    elif window == "stopped":
+        lines[-1].stop = 0.15
+        lines[-1].waveformvalues_wholedt[2:] = 0
     arrays = transmission_line_host_arrays(lines, grid)
     expected = [np.full((5, 5, 5), value) for value in (1.0, 2.0, 3.0)]
     actual = [field.copy() for field in expected]
@@ -199,6 +204,7 @@ def test_coincident_transmission_lines_match_cpu_order_and_state(
     abc_coefficient = (config.c * grid.dt - lines[0].dl) / (config.c * grid.dt + lines[0].dl)
 
     for iteration in range(grid.iterations):
+        previous_voltage = lines[-1].voltage.copy()
         for line in lines:
             line.update_electric(iteration, None, None, *expected, grid)
         # Visiting non-owner work items first also catches a return to the
@@ -222,9 +228,8 @@ def test_coincident_transmission_lines_match_cpu_order_and_state(
                 arrays["abcv1"],
                 *actual,
             )
-        if future_start and iteration == 0:
-            np.testing.assert_array_equal(arrays["voltage"][-3:], lines[-1].voltage)
-            assert not np.array_equal(lines[-1].voltage, initial_voltage)
+        if (window == "delayed" and iteration == 0) or (window == "stopped" and iteration == 2):
+            assert not np.array_equal(lines[-1].voltage, previous_voltage)
         for observed, reference in zip(actual, expected):
             np.testing.assert_allclose(observed, reference, rtol=1e-14, atol=1e-14)
         np.testing.assert_allclose(

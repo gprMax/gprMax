@@ -75,11 +75,7 @@ def test_user_func_is_used_directly_as_userfunc(monkeypatch, tmp_path):
 
 
 def test_user_func_precompute_matches_direct_call(monkeypatch, tmp_path):
-    """End-to-end: the per-source waveform precompute loop (calculate_waveform_values,
-    called from HertzianDipole.build - runs even in geometry_only mode) must
-    actually invoke user_func at each iteration's real time, not just store it.
-    HertzianDipole specifically precomputes waveformvalues_halfdt (time offset
-    by +0.5*dt, used in its update_electric formula), not waveformvalues_wholedt."""
+    """The dipole evaluates user_func on active electric-current half steps."""
 
     def my_waveform(time):
         return np.cos(2 * np.pi * 5e8 * time) * np.exp(-time / 1e-9)
@@ -89,25 +85,18 @@ def test_user_func_precompute_matches_direct_call(monkeypatch, tmp_path):
     scene.add(gprMax.Discretisation(p1=(dl, dl, dl)))
     scene.add(gprMax.Domain(p1=(0.01, 0.01, 0.01)))
     scene.add(gprMax.PMLThickness(thickness=0))
-    # Long enough relative to dt (~1.9e-12s at this discretisation) that
-    # several genuine (non-start/stop-windowed-out) iterations exist to
-    # compare, not just iteration 0.
-    scene.add(gprMax.TimeWindow(time=2e-11))
+    # The requested stop falls between a whole step and the following half step.
+    stop = 2e-11
+    scene.add(gprMax.TimeWindow(time=stop))
     scene.add(gprMax.Waveform(wave_type="user", user_func=my_waveform, id="mywave"))
     scene.add(gprMax.HertzianDipole(polarisation="z", p1=(0.005, 0.005, 0.005), waveform_id="mywave"))
 
     grid = _run(monkeypatch, tmp_path, "user_func_precompute", scene)
     assert grid.iterations >= 5
     src = grid.hertziandipoles[0]
-    expected = np.array(
-        [my_waveform(grid.dt * i + 0.5 * grid.dt) for i in range(grid.iterations + 1)]
-    )
-    # Compare only the safely-interior iterations: the source's own
-    # start/stop-vs-TimeWindow floating-point boundary check (unrelated to
-    # user_func) can leave the very last one or two entries at their
-    # np.zeros() default rather than a precomputed value - not a bug, just
-    # not what this test is about.
-    assert np.allclose(src.waveformvalues_halfdt[:-2], expected[:-2])
+    times = (np.arange(grid.iterations + 1) + 0.5) * grid.dt
+    expected = np.where(times <= stop, my_waveform(times), 0)
+    np.testing.assert_allclose(src.waveformvalues_halfdt, expected, rtol=1e-6)
 
 
 def test_closure_factory_produces_independent_waveforms(monkeypatch, tmp_path):

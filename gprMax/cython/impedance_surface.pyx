@@ -146,6 +146,10 @@ cpdef void update_impedance_surfaces(
     np.int32_t[::1] pole_offsets=None,
     float_or_double[:, ::1] pole_coeffs=None,
     float_or_double[:, ::1] state_p=None,
+    np.int32_t[::1] edge_trace=None,
+    np.int32_t[::1] h_trace=None,
+    float_or_double[::1] extra_e=None,
+    float_or_double[::1] extra_h=None,
 ):
     """Advance every boundary E edge and its local scalar Foster states."""
 
@@ -164,9 +168,15 @@ cpdef void update_impedance_surfaces(
         h_count = edge_info[edge_index, 5]
         port_start = edge_info[edge_index, 6]
         port_count = edge_info[edge_index, 7]
-        e_old = _electric_get(component, i, j, k, Ex, Ey, Ez)
+        if edge_trace is not None and edge_trace[edge_index] >= 0:
+            e_old = extra_e[edge_trace[edge_index]]
+        else:
+            e_old = _electric_get(component, i, j, k, Ex, Ey, Ez)
         r_h = 0.0
         for h_index in range(h_start, h_start + h_count):
+            if h_trace is not None and h_trace[h_index] >= 0:
+                r_h = r_h + h_weight[h_index] * extra_h[h_trace[h_index]]
+                continue
             h_component = h_info[h_index, 0]
             hi = h_info[h_index, 1]
             hj = h_info[h_index, 2]
@@ -192,7 +202,10 @@ cpdef void update_impedance_surfaces(
                              - pole_coeffs[pole, 5] * state_p[pole, 1])
 
         e_new = rhs * edge_runtime[edge_index, 1]
-        _electric_set(component, i, j, k, e_new, Ex, Ey, Ez)
+        if edge_trace is not None and edge_trace[edge_index] >= 0:
+            extra_e[edge_trace[edge_index]] = e_new
+        else:
+            _electric_set(component, i, j, k, e_new, Ex, Ey, Ez)
 
         if pole_offsets is not None:
             delta_e = e_old - e_new
@@ -230,3 +243,55 @@ cpdef void update_impedance_surfaces(
                 model_q,
                 state_y,
             )
+
+
+cpdef void update_split_magnetic(
+    int nthreads,
+    np.int64_t[::1] targets,
+    float_or_double[::1] factors,
+    np.int64_t[:, ::1] sources,
+    float_or_double[:, ::1] weights,
+    float_or_double[::1] Ex,
+    float_or_double[::1] Ey,
+    float_or_double[::1] Ez,
+    float_or_double[::1] extra_e,
+    float_or_double[::1] Hx,
+    float_or_double[::1] Hy,
+    float_or_double[::1] Hz,
+    float_or_double[::1] extra_h,
+):
+    """Gather one Faraday correction per H sample, without atomic operations."""
+    cdef Py_ssize_t row, col, src, dst, n = Ex.shape[0]
+    cdef double value, electric
+    for row in prange(targets.shape[0], nogil=True, num_threads=nthreads):
+        dst = targets[row]
+        if dst < n:
+            value = Hx[dst]
+        elif dst < 2*n:
+            value = Hy[dst - n]
+        elif dst < 3*n:
+            value = Hz[dst - 2*n]
+        else:
+            value = extra_h[dst - 3*n]
+        value = value * factors[row]
+        for col in range(sources.shape[1]):
+            if weights[row, col] == 0:
+                continue
+            src = sources[row, col]
+            if src < n:
+                electric = Ex[src]
+            elif src < 2*n:
+                electric = Ey[src - n]
+            elif src < 3*n:
+                electric = Ez[src - 2*n]
+            else:
+                electric = extra_e[src - 3*n]
+            value = value + electric * weights[row, col]
+        if dst < n:
+            Hx[dst] = value
+        elif dst < 2*n:
+            Hy[dst - n] = value
+        elif dst < 3*n:
+            Hz[dst - 2*n] = value
+        else:
+            extra_h[dst - 3*n] = value

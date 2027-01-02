@@ -25,6 +25,10 @@ Values checked here were recorded from the pre-refactor kernel (which used
 old-style implicit degenerate-size checks, protected only by the separate
 tez() ID-forcing safety net) and confirmed bit-exact after the refactor -
 this file locks that in.
+
+The two pinned cases use sample counts so the source gate includes the
+same six and nine half-step currents as the original runs. Their old
+10 ps and 20 ps windows ended just before the last of those currents.
 """
 import numpy as np
 
@@ -50,7 +54,7 @@ def test_3d_dispersive_material_unaffected(monkeypatch, tmp_path):
     scene.add(gprMax.Discretisation(p1=(1e-3, 1e-3, 1e-3)))
     scene.add(gprMax.Domain(p1=(10e-3, 10e-3, 10e-3)))
     scene.add(gprMax.PMLThickness(thickness=0))
-    scene.add(gprMax.TimeWindow(time=1e-11))
+    scene.add(gprMax.TimeWindow(iterations=7))
     scene.add(gprMax.Material(er=3, se=0, mr=1, sm=0, id="diel"))
     scene.add(
         gprMax.AddDebyeDispersion(
@@ -92,7 +96,7 @@ def test_tez_dispersive_dead_component_and_interior_layer(monkeypatch, tmp_path)
     scene.add(gprMax.DomainMode(mode="TE"))
     scene.add(gprMax.Domain(p1=(20e-3, 20e-3, float("inf"))))
     scene.add(gprMax.PMLThickness(thickness=0))
-    scene.add(gprMax.TimeWindow(time=2e-11))
+    scene.add(gprMax.TimeWindow(iterations=10))
     scene.add(gprMax.Material(er=3, se=0, mr=1, sm=0, id="diel"))
     scene.add(
         gprMax.AddDebyeDispersion(poles=1, er_delta=[2.0], tau=[1e-10], material_ids=["diel"])

@@ -104,7 +104,7 @@ class MagneticEdge(GeometryUserObject):
             grid,
             [material_id],
             geometry=self.params_str(),
-            cell_volume=False,
+            has_faces=False,
         )[0]
 
         # Check for valid orientations

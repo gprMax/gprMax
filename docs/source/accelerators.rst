@@ -4,16 +4,25 @@
 OpenMP/CUDA/OpenCL/Apple Metal
 ******************************
 
-The most computationally intensive parts of gprMax, which are the FDTD solver loops, have been parallelized using different CPU and GPU accelerators to offer performance and flexibility.
+Choose the backend for the solver you use. A Yee grid supports all four
+backends below. Standalone DGTD and models with DGTD or HSG subgrids
+support CPU, CUDA and Metal. Check the requirements of individual sources
+and boundaries before selecting the device.
 
 1. `OpenMP <http://openmp.org>`_ which supports multi-platform shared memory multiprocessing.
 2. `NVIDIA CUDA <https://developer.nvidia.com/cuda-toolkit>`_ for NVIDIA GPUs.
 3. `OpenCL <https://www.khronos.org/api/opencl>`_ for a wider range of CPU and GPU hardware.
 4. `Apple Metal <https://developer.apple.com/metal/>`_ for Apple Silicon (M-series) based Mac GPUs.
 
-Each of these approaches to acceleration have different characteristics and hardware/software support. While all these approaches can offer increased performance, OpenMP + MPI can also increase the modelling capabilities of gprMax when running on a multi-node system (e.g. HPC environments). It does this by distributing models accoss multiple nodes, increasing the total amount of memory available and allowing larger models to be simulated.
+For a single large model, MPI domain decomposition distributes the
+work and memory across ranks. See :doc:`hpc` for Yee models and
+:ref:`dgtd-mpi` for standalone DGTD. For independent A-scans in a
+B-scan, an MPI task farm can distribute whole models instead.
 
-Additionally, the Message Passing Interface (MPI) can be utilised to implement a simple task farm that can be used to distribute a series of models as independent tasks. This can be useful in many GPR simulations where a B-scan (composed of multiple A-scans) is required. Each A-scan can be task-farmed as an independent model, and within each model, OpenMP, CUDA, OpenCL, or Metal can still be used for parallelism. This creates mixed mode OpenMP/MPI, CUDA/MPI, OpenCL/MPI, or Metal/MPI environments.
+For an eigenmode port, ``mode_solver`` selects the aperture solver
+independently of the device that advances the fields. It defaults to
+``"cpu"``. See :ref:`eigenmode-port-cuda` for Yee ports and
+:ref:`dgtd-cuda-modes` for DGTD ports.
 
 Some of these accelerators and frameworks require additional software to be installed. The guidance below explains how to do that and gives examples of usage.
 
@@ -76,10 +85,9 @@ installed.
 Solver precision
 ================
 
-The CPU, CUDA, and OpenCL solvers support single- and double-precision field
-storage. Single precision is the default for both CPU and accelerator solves
-because it reduces memory use and generally gives the best accelerator
-performance.
+For a main Yee grid, CPU, CUDA and OpenCL support single- and
+double-precision field storage. The default is single precision.
+DGTD fields and refining HSG regions have their own defaults below.
 
 For a text input file, select CPU precision with ``-cpu_precision`` and CUDA or
 OpenCL precision with ``-gpu_precision``:
@@ -96,13 +104,19 @@ option is ignored for a CPU solve.
 
 .. note::
 
-    * Apple Metal supports single precision only. Requesting double precision
-      with Metal is rejected before kernel compilation because the Metal
-      Shading Language has no native ``double`` type.
-    * Refining subgrids require double precision and override a requested
-      single precision. A ``ratio=1`` equal-resolution embedded region inherits
-      the main grid's selected CPU or CUDA precision. HSG subgrids support
-      CPU and CUDA, but not OpenCL, Metal, or distributed MPI execution.
+    * Apple Metal defaults to native single precision. With
+      ``metal=True, gpu_precision="double"``, hybrid Metal/OpenMP uses software
+      binary64 on the GPU and CPU double arithmetic on shared fields. Apple
+      GPUs have no native double type. This mode can be slower than OpenMP.
+    * Native DGTD fields use double precision on CPU and CUDA,
+      regardless of ``cpu_precision`` or ``gpu_precision`` on the Yee grid.
+      Metal defaults to single precision. Standalone domains also support
+      :ref:`mixed field storage <dgtd-mixed-precision>`.
+    * Refining HSG subgrids use double precision on CPU and CUDA. Apple
+      Metal supports native single precision or hybrid double precision
+      with OpenMP interface updates. A ``ratio=1`` equal-resolution embedded
+      region inherits the main grid's precision. HSG subgrids do not support
+      OpenCL or distributed MPI execution.
       See :ref:`input-api` for interpolation options and placement restrictions.
     * Output datasets and KSIR complex phasors use the type corresponding to
       the configured solver precision.
@@ -154,7 +168,7 @@ Run one of the 2D test models:
 
     $ mpirun -n 4 python -m gprMax examples/gpr/basic/cylinder_Ascan_2D.in --mpi 2 2 1
 
-The ``--mpi`` argument passed to gprMax takes three integers to define the number of MPI processes in the x, y, and z dimensions to form a cartesian grid. The product of these three numbers shoud equal the number of MPI ranks. In this case ``2 x 2 x 1 = 4``.
+The ``--mpi`` argument passed to gprMax takes three integers to define the number of MPI processes in the x, y, and z dimensions to form a cartesian grid. The product of these three numbers should equal the number of MPI ranks. In this case ``2 x 2 x 1 = 4``.
 
 Discrete plane waves can span MPI subdomains. Their small one-dimensional DPW
 state is replicated on every rank, and the TFSF surface corrections are
@@ -165,7 +179,7 @@ communication to the timestep loop.
 Eigenmode ports can also span MPI subdomains. Their component-resolved modal
 cross-sections are assembled once during construction, TF/SF source terms are
 partitioned by field ownership, and the modal spectra are reduced only at
-finalisation. A virtual waveguide replicates its compact auxiliary Yee grid on
+finalisation. A matched port replicates its compact auxiliary Yee grid on
 each rank and performs one aperture-sized magnetic-field collective per time
 step to preserve bidirectional coupling.
 
@@ -243,11 +257,14 @@ catch it on all ranks; the communicator remains usable. The exception's
 ``results`` are retained on the master; workers receive failure records with
 ``None`` placeholders for successful results.
 
-By default, the MPI task farm functionality is turned off. It can be used with the ``--taskfarm`` command line option, which specifies the total number of MPI tasks, i.e. master + workers, for the MPI task farm. This option is most usefully combined with ``-n`` to allow individual models to be farmed out using an MPI task farm, e.g. to create a B-scan with 60 traces and use MPI to farm out each trace:
+Use ``mpiexec -n`` to set the number of MPI ranks. One rank coordinates
+the workers. The ``--taskfarm`` flag enables task farming, and the
+``-n`` after the input file sets the number of model runs. For example,
+four workers can share the 60 traces of a B-scan.
 
 .. code-block:: console
 
-    $ python -m gprMax examples/gpr/basic/cylinder_Bscan_2D.in -n 60 --taskfarm
+    $ mpiexec -n 5 python -m gprMax examples/gpr/basic/cylinder_Bscan_2D.in -n 60 --taskfarm
 
 
 CUDA
@@ -273,7 +290,7 @@ On Windows, PyCUDA compiles kernels when a model starts. Finding ``nvcc`` is
 not sufficient: its MSVC host compiler also needs the C++ headers and libraries.
 Install Visual Studio Build Tools with **Desktop development with C++**, using
 a version supported by your CUDA Toolkit. From PowerShell in the repository
-root, activate your Python environment first, then initialize the compiler:
+root, activate your Python environment first, then initialise the compiler:
 
 .. code-block:: powershell
 
@@ -336,14 +353,22 @@ Run one of the test models:
 
 .. note::
 
-    * If you want to select a specific computer device on your system, you can specify an integer after the ``-opencl`` flag. The integer should be the device ID for a specific compute device. If it is not specified it defaults to device ID 0.
+    * If you want to select a specific compute device on your system, you can specify an integer after the ``-opencl`` flag. The integer should be the device ID for a specific compute device. If it is not specified it defaults to device ID 0.
     * You can use the ``get_host_spec.py`` module (in ``gprMax/toolboxes/Utilities``) to help you understand what hardware (CPU/GPU) you have and how gprMax can use it.
 
 
 Apple Metal
 ===========
 
-Apple Metal provides high-performance GPU acceleration for Apple Silicon (M-series) based Mac systems. The Metal backend in gprMax leverages the unified memory architecture and optimized compute shaders to deliver significant performance improvements over CPU-only execution.
+Apple Metal runs the Yee solver, standalone DGTD domains and Yee models
+with a DGTD or HSG subgrid on the GPU of an Apple Silicon Mac.
+
+For double fields, the ``Metal+OpenMP`` path evaluates ordinary Yee curls,
+modal injection, aperture projections and sparse impedance updates with
+binary64 values encoded as 64-bit integers on the GPU. PML, dispersive
+bulk updates, HSG coupling and other host operations use the same fields
+in CPU double precision. The two processors synchronise at each dependency.
+Use native single precision for fully device-resident time stepping.
 
 System requirements
 -------------------
@@ -352,7 +377,7 @@ The Apple Metal backend requires:
 
 1. **macOS 11 or later** - required by Apple Silicon Macs
 2. **Apple Silicon (M-series) based GPU**
-3. **pyobjc-framework-metal** - Python bindings for Apple Metal framework
+3. **pyobjc-framework-Metal** - Python bindings for Apple Metal framework
 
 Software required
 -----------------
@@ -382,6 +407,11 @@ Run one of the test models with Metal acceleration:
 
     $ python -m gprMax examples/gpr/basic/cylinder_Ascan_2D.in -metal
 
+For DGTD on Apple Silicon, run ``python -m pip install "gprMax[metal]"``
+or use ``python -m pip install -e ".[metal]"`` in a source checkout.
+Pass ``metal=True`` to ``gprMax.run``. See the :ref:`standalone
+<dgtd-domain-metal>` and :ref:`coupled <dgtd-subgrid-metal>` precision options.
+
 .. note::
 
     * The Metal backend automatically selects the best available GPU device on your Mac system
@@ -402,7 +432,7 @@ For example, to run a B-scan that contains 60 A-scans (traces) on a system with 
 
 .. code-block:: console
 
-    $ python -m gprMax examples/gpr/basic/cylinder_Bscan_2D.in -n 60 --taskfarm -gpu 0 1 2 3
+    $ mpiexec -n 5 python -m gprMax examples/gpr/basic/cylinder_Bscan_2D.in -n 60 --taskfarm -gpu 0 1 2 3
 
 .. note::
 

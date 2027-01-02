@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING, Generic
 
 import h5py
 import numpy as np
+
+from gprMax.grid.coordinates import world_position
 from tqdm import tqdm
 
 from gprMax import config
@@ -94,6 +96,8 @@ class GeometryObject(Generic[GridType]):
     def write_metadata(self, file_handler: h5py.File, title: str):
         file_handler.attrs["gprMax"] = __version__
         file_handler.attrs["Title"] = title
+        start = getattr(self.grid_view, "global_start", self.grid_view.start)
+        file_handler.attrs["origin_xyz"] = world_position(self.grid, start)
         file_handler.attrs["dx_dy_dz"] = (self.grid.dx, self.grid.dy, self.grid.dz)
 
     @staticmethod
@@ -109,6 +113,41 @@ class GeometryObject(Generic[GridType]):
                 slug = f"m_{slug}"
             keys.append(f"material_{index:03d}_{slug}")
         return keys
+
+    def _sheet_rows(self):
+        """Crop sheet faces and add their model keys to the export catalogue.
+
+        A sheet occupies a face, so neither adjacent solid need reference
+        its material. Keep those extra keys local to this geometry file.
+        """
+        sheets = getattr(self.grid, "impedance_sheets", {})
+        if not sheets:
+            return None
+        view = self.grid_view
+        materials = list(view.materials)
+        markers = {model: numid for numid, model in self.grid.impedance_marker_models.items()}
+        keys = {
+            material.surface_impedance_id: i
+            for i, material in enumerate(view.materials)
+            if hasattr(material, "surface_impedance_id")
+        }
+        rows = []
+        for (axis, *point), model in sorted(sheets.items()):
+            # The upper normal face is a valid node. The two transverse
+            # indices address cells and exclude the upper boundary.
+            if any(
+                coord < view.start[d] or coord >= view.stop[d] + (d == axis)
+                for d, coord in enumerate(point)
+            ):
+                continue
+            if model not in keys:
+                keys[model] = len(materials)
+                materials.append(self.grid.materials[markers[model]])
+            rows.append((axis, *(point - view.start), keys[model]))
+        if not rows:
+            return None
+        view.materials = np.asarray(materials, dtype=object)
+        return np.asarray(rows, dtype=np.int32)
 
     def _material_document(self, keys):
         database_id = self.filename_materials.stem
@@ -159,6 +198,7 @@ class GeometryObject(Generic[GridType]):
         """
 
         self.grid_view.initialise_materials(include_solid=True)
+        sheet_rows = self._sheet_rows()
         material_keys = self._material_keys(self.grid_view.materials)
 
         ID = self.grid_view.get_ID()
@@ -186,6 +226,10 @@ class GeometryObject(Generic[GridType]):
 
             fdata["/ID"] = ID
             pbar.update(self.IDsize)
+
+            if sheet_rows is not None:
+                fdata["/impedance_sheets"] = sheet_rows
+                fdata.attrs["ImpedanceSheetsSchemaVersion"] = 1
 
             if tag_data is not None:
                 fdata["/tag_data"] = tag_data
@@ -223,7 +267,8 @@ class MPIGeometryObject(GeometryObject["MPIGrid"]):
         redundant rigid markers in the upper rank's negative halo, while the
         corresponding cell is written to HDF5 by the lower rank. Component
         IDs already have node ownership rules; cell-based rigid arrays need
-        this one-plane maximum reduction before their non-overlapping write.
+        a one-plane bitwise union of volume and explicit edge claims before
+        their non-overlapping write.
         """
         from gprMax.mpi_support import require_mpi
 
@@ -247,7 +292,7 @@ class MPIGeometryObject(GeometryObject["MPIGrid"]):
             if received is not None:
                 target = [slice(None)] * output.ndim
                 target[output.ndim - 3 + dimension] = slice(-1, None)
-                np.maximum(output[tuple(target)], received, out=output[tuple(target)])
+                np.bitwise_or(output[tuple(target)], received, out=output[tuple(target)])
 
         return output
 

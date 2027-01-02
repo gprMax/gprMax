@@ -29,10 +29,9 @@ background conductance are removed from the reported terminal quantities.
 Users do not need to reconstruct S11 from voltage and current histories.
 
 The Gaussian waveform has a nominal frequency of 1 GHz. The 60 ns time window
-provides a native FFT-bin spacing of approximately 16.7 MHz. The default
-voltage-source port spectrum is limited by the model's lambda/10 mesh criterion and
-also carries per-frequency validity masks based on source bandwidth and the
-terminal reconstruction. These masks should be applied when plotting.
+provides a native FFT-bin spacing of approximately 16.7 MHz. The
+voltage-source port keeps the full FFT. Use ``valid_S11`` when plotting
+reflection and inspect ``mesh_valid`` to check the ten-cell guideline.
 
 Results
 -------
@@ -116,13 +115,13 @@ The ``NTFFSurface`` encloses the complete dipole and feed. The rectangular-
 window ``NTFFFrequencyTransform`` accumulates conventional equivalent-current
 surface phasors at 950 MHz. ``NTFFAntennaPorts`` associates the transform with
 the physical ``feed`` port; this association supplies accepted and incident
-power for gain, realized gain, and efficiency. Every physical port in a
+power for gain, realised gain, and efficiency. Every physical port in a
 multiport antenna must be listed, including ports whose source amplitude is
 zero.
 
 ``NTFFFarFieldArray`` stores a full-sphere grid with a five-degree angular
 step. Directivity is normalised by total radiated power, gain additionally
-includes radiation efficiency, and realized gain additionally includes port
+includes radiation efficiency, and realised gain additionally includes port
 mismatch. The definitions and HDF5 datasets are given in
 :ref:`output-ntff`.
 
@@ -134,21 +133,21 @@ Run and plot the example using:
     python examples/antennas/wire_dipole/plot_wire_dipole_pattern.py
 
 Omit ``-gpu 0`` for a CPU simulation. The plot combines a principal-plane
-cut with a 3-D realized-gain surface. Its radial coordinate is clipped to a
-30 dB dynamic range while colour retains the absolute realized gain in dBi.
+cut with a 3-D realised-gain surface. Its radial coordinate is clipped to a
+30 dB dynamic range while colour retains the absolute realised gain in dBi.
 
 .. _antenna-wire-dipole-pattern:
 
 .. figure:: ../../images_shared/antenna_wire_dipole_pattern.png
     :width: 760px
 
-    Directivity, gain, and realized gain of the PEC wire dipole at 950 MHz,
-    with the corresponding three-dimensional realized-gain pattern.
+    Directivity, gain, and realised gain of the PEC wire dipole at 950 MHz,
+    with the corresponding three-dimensional realised-gain pattern.
 
 The calculated peak directivity is 2.14 dBi, close to the theoretical 2.15
 dBi of a thin half-wave dipole. Because the antenna materials are lossless,
 the radiation efficiency is approximately 100%. The 50 Ohm feed has a 96.6%
-mismatch efficiency at 950 MHz, giving a peak realized gain of 1.99 dBi and a
+mismatch efficiency at 950 MHz, giving a peak realised gain of 1.99 dBi and a
 total efficiency of 96.6%. These values are frequency-specific and should be
 checked for mesh, domain, surface-position, and time-window convergence.
 
@@ -185,7 +184,8 @@ The antenna model is loaded from a Python module and the objects from the antenn
 Results
 -------
 
-When the simulation is run two geometry files for the antenna are produced along with an output file which contains a single receiver (the antenna output). You can view the results (see :ref:`output` section and README.rst for the ``gprMax/toolboxes/Plotting`` package) using the command:
+The model records ``Ey`` at a single receiver, ``rxbowtie``, for 6 ns.
+Use ``plot_Ascan`` to display the trace from the HDF5 :ref:`output` file.
 
 .. code-block:: none
 
@@ -217,11 +217,13 @@ This example demonstrates how to create a B-scan with an antenna model. The scen
 
     FDTD geometry mesh showing a metal cylinder buried in a half-space and an antenna model similar to a GSSI 1.5GHz antenna.
 
-The antenna must be moved to a new position for every single A-scan (trace) in the B-scan. This is done using a for loop and creating a new scene (with a new antenna position) for each A-scan. In this example the B-scan distance will be 270mm with a trace every 5mm, so 54 model runs will be required.
+The loop builds a separate scene for each antenna position. The first
+trace is at x = 110 mm and the last is at x = 375 mm. The 54 traces
+span 53 intervals of 5 mm, giving a B-scan length of 265 mm.
 
 .. code-block:: none
 
-    gprMax.run(scenes=scenes, n=54, geometry_only=False, outputfile=fn, gpu=None)
+    gprMax.run(scenes=scenes, n=len(scenes), geometry_only=False, outputfile=fn, gpu=None)
 
 .. note::
 
@@ -230,10 +232,11 @@ The antenna must be moved to a new position for every single A-scan (trace) in t
 Results
 -------
 
-After merging the A-scans into a single file you can now view an image of the B-scan using the command (see :ref:`output` section and README.rst for the ``gprMax/toolboxes/Plotting`` package):
+Merge the 54 A-scans and plot the ``Ey`` B-scan from the repository root.
 
 .. code-block:: none
 
+    python -m gprMax.toolboxes.Utilities.outputfiles_merge examples/gpr/antennas/gssi_1500/cylinder_Bscan_GSSI_1500
     python -m gprMax.toolboxes.Plotting.plot_Bscan examples/gpr/antennas/gssi_1500/cylinder_Bscan_GSSI_1500_merged.h5 Ey
 
 :numref:`cylinder_Bscan_GSSI_1500_results` shows the B-scan (of the Ey field component). The initial part of the signal (~1-2 ns) represents the direct wave from transmitter to receiver. Then comes a hyperbolic response from the metal cylinder.

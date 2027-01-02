@@ -9,11 +9,23 @@ This section highlights some of the key features of gprMax that are useful for G
 Python API
 ==========
 
-There is now a **Python API**, which includes all the functionality of the input file (hash) commands as well as several more advanced features. It allows users to access gprMax functions directly from Python by importing the gprMax module. This method is recommended for those who prefer to use Python or need access to specific API-only advanced features, and is described in the :ref:`Python API <input-api>` section. There are several advantages to using the Python API:
+The :ref:`Python API <input-api>` includes the input file (hash) commands
+and additional features. Choose ``Domain`` for FDTD on a Yee grid or
+``DGTDDomain`` for :doc:`standalone DGTD <DGTD>` on triangles or
+tetrahedra. Add ``SubGridDGTD`` to an FDTD scene to fit a mesh around
+one or more local features. For a shared model,
+:ref:`dgtd-migration` shows how to change the domain, preview settings and
+compare the results. The Python API also supports the following workflows.
 
-1. Users can take advantage of the Python language - for instance, the structural elements of Python can be utilised more easily.
-2. gprMax objects can be used directly within functions, classes, modules and packages. In this way, collections of components can be defined, reused, and modified. For example, complex targets can be imported from a separate module and combined with an antenna from another module.
-3. The API can interface with other Python libraries. For example, the API could be used to create a parametric antenna and the external library Scipy could then be used to optimise its parameters.
+* Import a supported CST frequency-domain project with the :doc:`CST
+  toolbox <inc_CST>`. Run standalone 3D DGTD and view the exported
+  S-parameters, fields and radiation patterns in CST.
+* Reuse geometry and materials across models, for example by importing
+  a target and an antenna from separate Python modules.
+* Schedule repeat measurements with :doc:`studies` or use SciPy to
+  optimise the dimensions of a parametric antenna.
+* Check settings with ``scene.validate()`` before building a mesh. See
+  :ref:`dgtd-api-reference` for command placement and defaults.
 
 Two-dimensional TM and TE modes
 ===============================
@@ -46,23 +58,34 @@ Hertzian electric and magnetic dipoles, hard or resistive voltage sources, and
 one-dimensional transmission-line feeds, coaxial magnetic-frill feeds and
 rational lumped-network terminals. The dipoles provide idealised local
 radiators, while voltage and transmission-line sources can feed explicit
-antenna geometries.
+antenna geometries. In 3D, voltage sources, transmission lines and
+network terminals support a named volume feed on a
+:ref:`voxelised Yee grid <fdtd-volume-terminal>` or a
+:ref:`conformal DGTD mesh <dgtd-terminal-geometry>`. The 3D DGTD
+solvers also support :ref:`finite-radius lines and rectangular sheet
+feeds <dgtd-terminal-geometry>`.
 
-Guided structures can be excited with an eigenmode source. gprMax extracts the
-transverse material cross-section, solves its finite-difference
-frequency-domain modes, and launches the selected mode through a
-total-field/scattered-field plane. The source also acts as a modal port, and
-additional eigenmode receivers enable multimode S-parameters. The formulation
-supports 2D TM, 2D TE, and full 3D models, with fixed-profile or broadband
-modal excitation. An experimental virtual waveguide can replace the
-main-grid continuation behind an internal modal plane. Its bidirectionally
-coupled auxiliary Yee grid absorbs reflected guided modes and places the
-impressed source outside a closed antenna NTFF surface. CPU virtual guides
-also support 2D TE/TM and passive surface-impedance walls, including exact
-voxel-face PMC through infinite surface resistance. See :ref:`eigenmode`
-for the recommended workflow, limitations, antenna coupling, and mathematical
-formulation in :doc:`eigenmode_port_theory`. Degenerate mode groups can be
-tracked together, with physical electric-polarization labels for a 3D pair.
+An ``EigenmodePort`` launches or measures guided modes in 2D TM, 2D TE
+and 3D models. On a Yee grid, gprMax solves the finite-difference
+frequency-domain modes of the transverse cross-section. In a
+:ref:`broadband run <eigenmode-first-model>`, automatic anchors choose
+where to solve the modes. :doc:`Mode tracking <eigenmode_tracking>`
+follows each channel across the band and adds intermediate solves
+where needed. The S-parameters stay on the requested frequency grid.
+Degenerate modes can be tracked together, with physical polarisation
+labels for a 3D pair.
+
+DGTD uses a finite-element aperture solve at every measurement
+frequency. For the differences in mode tracking and verification,
+see :ref:`dgtd-eigenmode-port`.
+
+Set ``matched=True`` to attach a uniform guide and its absorber
+automatically. For a driven antenna the auxiliary grid can keep the
+launch plane outside a closed near-to-far-field surface. Passive
+:doc:`surface-impedance walls <impedance_surfaces>` can end exactly at
+an internal matched plane on CPU, CUDA and Apple Metal. See
+:ref:`virtual-waveguide` for supported placements and
+:doc:`eigenmode_port_theory` for the coupling equations.
 
 Plane-wave excitation is available through a total-field/scattered-field
 (TFSF) surface. gprMax uses the finite-difference time-domain discrete plane
@@ -166,7 +189,7 @@ The planar-layered transforms are exceptions to the homogeneous background
 restriction: their surfaces may cross the declared interfaces. The direct
 time-domain transform additionally requires lossless, nondispersive layers.
 Ramahi/KSIR requires a closed six-face surface, independently of source type.
-A virtual waveguide lets an eigenmode-fed antenna retain a matched guide port
+An auxiliary guide lets an eigenmode-fed antenna retain a matched guide port
 while placing all six surface faces in the homogeneous main-domain exterior.
 
 The unit normal :math:`\hat{\mathbf n}` points out of the enclosed volume,
@@ -242,7 +265,7 @@ by gprMax is
       \widetilde{\psi}(\mathbf r',\omega)
     \right] \mathrm{d}S',
 
-where :math:`k=\omega/c_b`. Its far-zone limit supplies the range-normalized
+where :math:`k=\omega/c_b`. Its far-zone limit supplies the range-normalised
 radiation and scattering fields.
 
 The implementation also uses a Yee-aware interpolation approach. The common
@@ -478,7 +501,7 @@ The interface reflection and voltage-transmission coefficients are
     \qquad
     T_{n,n+1}=\frac{2\eta_{n+1}}{\eta_{n+1}+\eta_n},
 
-evaluated independently for TE and TM polarization. Because these
+evaluated independently for TE and TM polarisation. Because these
 coefficients are frequency independent and propagation is a pure delay, each
 of the four scalar voltage/current-source Green responses is a sparse train
 
@@ -522,26 +545,42 @@ kernel; CUDA, OpenCL, and Metal use device-resident collection and deposition.
 Subgridding
 ===========
 
-Including finely detailed objects or regions of high dielectric strength in FDTD modeling can dramatically increase the computational burden of the method. This is because the conditionally stable nature of the algorithm requires a minimum time step for a given spatial discretization. Thus, when the spatial discretization is lowered, either to reduce numerical dispersion or include small-sized features, the time step must be reduced. Also, the number of spatial cells is increased. One approach to reducing the overall computational cost is to introduce local finely discretized regions into a coarser finite-difference grid. This approach is known as subgridding. The computing time is reduced since there are fewer cells to solve. Also, there are fewer iterations since the coarse time step is maintained in the coarse region. Early gprMax subgridding research used an ADI-FDTD formulation developed by Diamanti and Giannopoulos [DIA2009]_. The current code uses a Huygens subgridding (HSG) algorithm with an artificial-loss mechanism called switched Huygens subgridding (SHSG), developed by Hartley *et al.* [HAR2021]_.
+Including finely detailed objects or regions of high dielectric strength in FDTD modelling can dramatically increase the computational burden of the method. This is because the conditionally stable nature of the algorithm requires a minimum time step for a given spatial discretisation. Thus, when the spatial discretisation is lowered, either to reduce numerical dispersion or include small-sized features, the time step must be reduced. Also, the number of spatial cells is increased. One approach to reducing the overall computational cost is to introduce local finely discretised regions into a coarser finite-difference grid. This approach is known as subgridding. The computing time is reduced since there are fewer cells to solve. Also, there are fewer iterations since the coarse time step is maintained in the coarse region. Early gprMax subgridding research used an ADI-FDTD formulation developed by Diamanti and Giannopoulos [DIA2009]_. The current code uses a Huygens subgridding (HSG) algorithm with an artificial-loss mechanism called switched Huygens subgridding (SHSG), developed by Hartley *et al.* [HAR2021]_.
 
-HSG supports CPU and CUDA execution. Refining regions (``ratio`` greater than
-one) use double precision. The default linear interpolation and stabilising
-filter are retained; the Python API also exposes experimental spline degrees
-2–5 with matching CPU/CUDA interpolation. OpenCL, Metal, and distributed MPI
-HSG execution are not supported.
+Refining HSG regions (``ratio`` greater than one) use double precision
+on CPU and CUDA. Apple Metal supports native single precision and a
+hybrid double-precision mode with OpenMP interface updates. The default
+interpolation is linear with a stabilising filter. The Python API also
+exposes experimental spline degrees 2–5 on all three backends.
+HSG does not support OpenCL or distributed MPI execution.
 
 Setting ``ratio=1`` creates an equal-resolution embedded region: the HSG
 ownership and coupling machinery is retained, but field transfer is direct
 and no subgrid-boundary PML, filter, spatial interpolation, or temporal
-interpolation/subcycling is used. This mode inherits the selected CPU or CUDA
-precision of the main grid. Explicit internal PML slabs remain active.
+interpolation/subcycling is used. This mode inherits the main grid's
+precision. Explicit internal PML slabs remain active.
 Examples are in :ref:`Advanced features <examples-subgrid>`; configuration
 details and restrictions are in :doc:`input_api`.
+
+A main Yee grid can also host one or more :doc:`DGTD subgrids <DGTD_subgrid>`.
+Gmsh fits triangles in 2D or tetrahedra in 3D to the material interfaces.
+Each subgrid takes local steps and exchanges fields with the Yee grid at
+its boundary. The surrounding grid keeps its coarser time step.
+The :ref:`two-target example <dgtd-targets-comparison>` compares echo
+error and CPU time against standalone DGTD and FDTD. Native DGTD fields
+use double precision on Cython/OpenMP and NVIDIA CUDA, independently of
+the Yee precision flags. :ref:`Apple Metal <dgtd-subgrid-metal>` defaults
+to single precision.
+On all three backends, standalone DGTD supports P1–P6 and a DGTD subgrid
+supports P1–P4. Standalone models also support :ref:`mixed field precision
+<dgtd-mixed-precision>`, using hybrid Metal/OpenMP on Apple Silicon.
+See :doc:`DGTD_subgrid` for setup and :ref:`dgtd-subgrid-theory` for the
+surface updates.
 
 Dispersive materials
 ====================
 
-gprMax has always included the ability to represent dispersive materials using a single-pole Debye model. Many materials can be adequately represented using this approach for the typical frequency ranges associated with GPR. However, multi-pole Debye, Drude and Lorentz functions are often used to simulate the electric susceptibility of materials such as: water [PIE2009]_, human tissue [IRE2013]_, cold plasma [LI2013]_, gold [VIA2005]_, and soils [BER1998]_, [GIAK2012]_, [TEI1998]_. Electric susceptibility relates the polarization density to the electric field, and includes both the real and imaginary parts of the complex electric permittivity variation. In the new version of gprMax a recursive convolution based method is used to express dispersive properties as apparent current density sources [GIA2014]_. A major advantage of this implementation is that it creates an inclusive susceptibility function that holds, as special cases, Debye, Drude and Lorentz materials. For further details see the :ref:`material commands section <materials>`.
+gprMax has always included the ability to represent dispersive materials using a single-pole Debye model. Many materials can be adequately represented using this approach for the typical frequency ranges associated with GPR. However, multi-pole Debye, Drude and Lorentz functions are often used to simulate the electric susceptibility of materials such as: water [PIE2009]_, human tissue [IRE2013]_, cold plasma [LI2013]_, gold [VIA2005]_, and soils [BER1998]_, [GIAK2012]_, [TEI1998]_. Electric susceptibility relates the polarisation density to the electric field, and includes both the real and imaginary parts of the complex electric permittivity variation. In the new version of gprMax a recursive convolution based method is used to express dispersive properties as apparent current density sources [GIA2014]_. A major advantage of this implementation is that it creates an inclusive susceptibility function that holds, as special cases, Debye, Drude and Lorentz materials. For further details see the :ref:`material commands section <materials>`.
 
 Realistic soils, heterogeneous objects and rough surfaces
 =========================================================

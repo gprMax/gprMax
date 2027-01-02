@@ -139,7 +139,9 @@ def test_default_port_writes_corrected_s11_impedance_and_frequency_axis(tmp_path
         assert s11.dtype == np.complex64
         assert port.attrs["SpectrumLimitMode"] == "minimum_wavelength_cells"
         assert port.attrs["MinimumWavelengthCells"] == 10
-        assert frequency[-1] <= port.attrs["MeshFrequencyLimit"]
+        assert frequency.size == (int(output.attrs["Iterations"]) - 1) // 2 + 1
+        assert frequency[-1] > port.attrs["MeshFrequencyLimit"]
+        assert not port["mesh_valid"][-1]
         np.testing.assert_allclose(port.attrs["FrequencyRange"], (frequency[0], frequency[-1]))
         assert port.attrs["BackgroundMaterial"] == "free_space"
         assert port.attrs["BackgroundConductivity"] == 0

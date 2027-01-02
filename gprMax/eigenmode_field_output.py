@@ -5,6 +5,8 @@ from pathlib import Path
 import h5py
 import numpy as np
 
+from gprMax.grid.coordinates import grid_origin
+
 from gprMax._version import __version__
 from gprMax.toolboxes.Utilities.output_paths import atomic_output_path
 
@@ -15,6 +17,7 @@ def write_eigenmode_fields(path, grid, ports=()):
     Arrays retain native transverse Yee staggering and the positive-normal
     basis. Direction describes the requested launch, not a sign applied here.
     """
+    origin = grid_origin(grid)
     monitors = [m for m in grid.eigenmodeports if not ports or m.port_index in ports]
     missing = set(ports) - {m.port_index for m in monitors}
     if missing or not monitors:
@@ -45,12 +48,13 @@ def write_eigenmode_fields(path, grid, ports=()):
                 normal_axis=owner.normal_axis,
                 transverse_axes=axes,
                 direction=owner.direction,
-                plane_m=owner.plane_index * grid.dl[owner.normal_axis],
+                plane_m=origin[owner.normal_axis] + owner.plane_index * grid.dl[owner.normal_axis],
                 port_id=monitor.output_id,
                 requested_anchor_policy=owner.requested_anchor_policy,
                 resolved_anchor_policy=owner.resolved_anchor_policy,
                 tracking=owner.tracking,
                 verification=owner.verification,
+                mode_solver=getattr(owner, "aperture_solver", "cpu"),
             )
             group["frequencies"] = monitor.anchor_frequencies
             group["mode_indices"] = monitor.mode_indices
@@ -75,5 +79,5 @@ def write_eigenmode_fields(path, grid, ports=()):
                         if n not in (counts[dim], counts[dim] + 1):
                             raise ValueError("Unexpected transverse modal staggering")
                         offset = 0.5 if n == counts[dim] else 0.0
-                        field[label] = (starts[dim] + np.arange(n) + offset) * spacing[dim]
+                        field[label] = origin[axes[dim]] + (starts[dim] + np.arange(n) + offset) * spacing[dim]
     return path

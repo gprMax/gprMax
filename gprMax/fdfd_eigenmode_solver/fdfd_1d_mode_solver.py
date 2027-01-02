@@ -60,6 +60,9 @@ class FDFD_1D_mode_solver:
     by c. ``operator_neff`` controls field reconstruction; public
     ``complex_neff`` is phase beta / k0.
 
+    ``mode_solver="cuda"`` or ``"metal"`` selects a GPU shift-invert solve.
+    The default is ``"cpu"``. Near-full spectra still use dense SciPy.
+
     After :meth:`solve`, ``raw_powers`` contains the complex Poynting power
     before normalization. ``forward_power_metrics`` is its real part divided
     by a positive, E/H-balanced transverse field norm; ``power_valid`` applies
@@ -106,7 +109,11 @@ class FDFD_1D_mode_solver:
         fdtd_dt=None,
         propagation_spacing=None,
         surface_boundary=None,
+        mode_solver="cpu",
     ):
+        if mode_solver not in ("cpu", "cuda", "metal"):
+            raise ValueError("FDFD mode_solver must be 'cpu', 'cuda' or 'metal'")
+        self.mode_solver = mode_solver
         self.epsilon0 = config.sim_config.em_consts["e0"]
         self.mu0 = config.sim_config.em_consts["m0"]
         self.c = config.sim_config.em_consts["c"]
@@ -310,11 +317,28 @@ class FDFD_1D_mode_solver:
                 f"Not enough unconstrained scalar DOFs ({size}) to solve {self.num_modes} modes."
             )
 
+        shift = self.guess
+        if size > self.num_modes + 1 and self.num_modes > 1:
+            # A uniform TEM field can put the material shift exactly on
+            # an eigenvalue. Even a successful LU then loses accuracy in
+            # the other candidates. Test the constant field on the actual
+            # free rows, including the half-cell wall stencils.
+            eps = np.finfo(float).eps
+            scale = max(1.0, abs(shift))
+            if np.max(np.abs(reduced @ np.ones(size) - shift)) <= np.sqrt(eps) * scale:
+                # Separate the pole by about 1e-4 of the index-squared
+                # scale. Only the inverse iteration uses this shift.
+                shift -= eps**0.25 * scale
+
         if size <= self.num_modes + 1:
             values, vectors = eig(reduced.toarray())
             order = np.argsort(np.abs(values - self.guess))[: self.num_modes]
             values = values[order]
             vectors = vectors[:, order]
+        elif self.mode_solver in ("cuda", "metal"):
+            from .gpu_modes import solve_gpu_modes
+
+            values, vectors = solve_gpu_modes(self.mode_solver, reduced, shift, self.num_modes)
         else:
             # ARPACK otherwise creates an implicit random starting vector.
             # That makes an identical port solve depend on unrelated prior
@@ -327,15 +351,12 @@ class FDFD_1D_mode_solver:
                 values, vectors = eigs(
                     reduced,
                     k=self.num_modes,
-                    sigma=self.guess,
+                    sigma=shift,
                     v0=v0,
                 )
             except RuntimeError:
-                # A homogeneous fundamental mode can lie exactly at the
-                # material-derived default shift (for example sigma=-1).
-                # Move the shift by roundoff rather than failing LU
-                # factorisation of A - sigma I.
-                shifted_guess = self.guess * (1.0 + 1e-9) - 1e-12
+                # Retain the singular-factorisation retry for other shifts.
+                shifted_guess = shift * (1.0 + 1e-9) - 1e-12
                 values, vectors = eigs(
                     reduced,
                     k=self.num_modes,
@@ -369,7 +390,10 @@ class FDFD_1D_mode_solver:
 
     def trial_field_residuals(self, fields, operator_neff):
         """Check a trial scalar field and its reconstruction without solving."""
-        operator, free, longitudinal_inverse = self._assemble_mode_operators()
+        return self._field_residuals(fields, operator_neff, self._assemble_mode_operators())
+
+    def _field_residuals(self, fields, operator_neff, operators):
+        operator, free, longitudinal_inverse = operators
         primary, transverse, longitudinal = fields
         if self.polarization == "TM":
             transverse = self.eta0 * transverse
@@ -391,9 +415,25 @@ class FDFD_1D_mode_solver:
 
     def solve(self):
         operator, free_scalar, longitudinal_inverse = self._assemble_mode_operators()
+        values, vectors = self._solve_reduced(operator, free_scalar)
+        self._reconstruct(operator, free_scalar, longitudinal_inverse, values, vectors)
+
+    def _reconstruct(self, operator, free_scalar, longitudinal_inverse, values, vectors):
+        """Recover the same staggered fields for native and projected solves."""
         self.operator = operator
         self.free_scalar_mask = free_scalar.copy()
-        self.eigenvalues, self.eigenvectors = self._solve_reduced(operator, free_scalar)
+        self.num_modes = len(values)
+        self.eigenvalues, self.eigenvectors = values, vectors
+        # Cancellation of the two difference stencils limits the precision
+        # of a zero root. Confirm it on the original free rows before taking
+        # a square root, as for the vector solver.
+        roundoff = 128 * np.finfo(float).eps * max(1., abs(self.guess), self.normalized_dt**-2)
+        candidates = np.flatnonzero(abs(values) <= roundoff)
+        if candidates.size:
+            trial = vectors[:, candidates]
+            defect = np.linalg.norm((operator @ trial)[free_scalar], axis=0)
+            valid = defect <= 8 * roundoff * np.linalg.norm(trial[free_scalar], axis=0)
+            self.eigenvalues[candidates[valid]] = 0.
         self.operator_neff = self._passive_positive_neff(-self.eigenvalues)
         if getattr(self, "calculate_diagnostics", False):
             reduced_vectors = self.eigenvectors[free_scalar, :]

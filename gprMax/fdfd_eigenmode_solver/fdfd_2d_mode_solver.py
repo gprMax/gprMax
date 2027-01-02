@@ -123,6 +123,9 @@ class FDFD_2D_mode_solver:
     is phase beta / k0. Material arrays use the solver's ``operator_omega``
     normalization, including the supplied surface-boundary coefficients.
 
+    ``mode_solver="cuda"`` or ``"metal"`` selects a GPU shift-invert solve.
+    The default is ``"cpu"``. Near-full spectra still use dense SciPy.
+
     After :meth:`solve`, ``raw_powers`` contains the complex Poynting power
     before normalization. ``forward_power_metrics`` is its real part divided
     by a positive, E/H-balanced transverse field norm; ``power_valid`` applies
@@ -156,7 +159,11 @@ class FDFD_2D_mode_solver:
         fdtd_dt=None,
         propagation_spacing=None,
         pmc_edges=(),
+        mode_solver="cpu",
     ):
+        if mode_solver not in ("cpu", "cuda", "metal"):
+            raise ValueError("FDFD mode_solver must be 'cpu', 'cuda' or 'metal'")
+        self.mode_solver = mode_solver
         self.epsilon0 = config.sim_config.em_consts["e0"]
         self.mu0 = config.sim_config.em_consts["m0"]
         self.c = config.sim_config.em_consts["c"]
@@ -682,6 +689,10 @@ class FDFD_2D_mode_solver:
             selection = np.argsort(np.abs(eigenvalues - self.guess))[: self.num_modes]
             eigenvalues = eigenvalues[selection]
             eigenvectors = eigenvectors[:, selection]
+        elif self.mode_solver in ("cuda", "metal"):
+            from .gpu_modes import solve_gpu_modes
+
+            eigenvalues, eigenvectors = solve_gpu_modes(self.mode_solver, operator, self.guess, self.num_modes)
         else:
             # Keep the ARPACK solve independent of process-global random
             # state.  This is important when a geometry-fixed eigenmode
@@ -791,11 +802,16 @@ class FDFD_2D_mode_solver:
 
     def solve(self):
         field_operators, omega_matrix = self._assemble_mode_operators()
-        P_reduced, Q_reduced, eps_ww_inv, mu_ww_inv = field_operators
         if getattr(self, "retain_tracking_operator", False):
             self.mode_tracking_operator = omega_matrix
             self.mode_tracking_field_operators = field_operators
         eigenvalues, reduced_eigenvectors = self._solve_reduced(omega_matrix)
+        self._reconstruct(field_operators, omega_matrix, eigenvalues, reduced_eigenvectors)
+
+    def _reconstruct(self, field_operators, omega_matrix, eigenvalues, reduced_eigenvectors):
+        """Recover the same staggered fields for native and projected solves."""
+        P_reduced, Q_reduced, eps_ww_inv, mu_ww_inv = field_operators
+        self.num_modes = len(eigenvalues)
         eigenvectors = np.zeros((self.n_e_transverse, self.num_modes), dtype=np.complex128)
         eigenvectors[self.free_euv_mask, :] = reduced_eigenvectors
 
@@ -847,7 +863,7 @@ class FDFD_2D_mode_solver:
         """Resolve the zero-root span into electric and magnetic cutoff fields."""
         self._cutoff_magnetic_basis = None
         stencil_scale = (self.operator_k0 * min(self.du, self.dv)) ** -2
-        roundoff = 32 * np.finfo(float).eps * max(1., abs(self.guess), stencil_scale)
+        roundoff = 128 * np.finfo(float).eps * max(1., abs(self.guess), stencil_scale)
         candidates = np.flatnonzero(abs(self.eigenvalues) <= roundoff)
         if not candidates.size:
             return None

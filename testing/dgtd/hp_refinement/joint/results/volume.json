@@ -1,0 +1,96 @@
+{
+  "backend": "CUDA",
+  "storage": "compact",
+  "dt": 8.422459893048129e-13,
+  "integration_dt": 1.0528074866310161e-13,
+  "samples": 749,
+  "tetrahedra": [
+    8782,
+    7087
+  ],
+  "order_counts": {
+    "P2": 7070,
+    "P3": 17
+  },
+  "loop_s": [
+    1.3093440383672714,
+    1.0330952405929565
+  ],
+  "relative_l2": {
+    "rx1": 0.004013075672976944,
+    "rx2": 0.00427732902819563,
+    "rx3": 0.0008039099504640199
+  },
+  "rx1_vector_l2": 0.00038954224466422436,
+  "planner": {
+    "hp_accepted": true,
+    "hp_calibration": "measured",
+    "hp_calibration_mode": "refresh",
+    "hp_calibration_seconds": 1.692355651408434,
+    "hp_candidate_elements": 7087,
+    "hp_candidate_mesh_sha256": "22d553f41b99c81f6d5f8ae7483981e4a5a01483e8012c1dbce8f631750fa00b",
+    "hp_embedded_vertices": 177,
+    "hp_geometry_limited": 365,
+    "hp_illuminated": 565,
+    "hp_nominal_order": 2,
+    "hp_order_ceiling": 3,
+    "hp_p3_break_even_ratio": 0.8011132668415432,
+    "hp_p3_element_seconds": 1.936845121754704e-07,
+    "hp_p3_elements": 7087,
+    "hp_p3_eligible": 2203,
+    "hp_p3_footprint_limited": 222,
+    "hp_p3_max_degree_jump": 1,
+    "hp_p3_mixed_faces": 50,
+    "hp_p3_promoted_cells": 17,
+    "hp_p3_reason": "feasible",
+    "hp_p3_replacement_ratio": 1.2391703118385777,
+    "hp_p3_retained_patch_cells": 426,
+    "hp_p3_step_seconds": 0.0013726421377875588,
+    "hp_p3_time_ratio": 0.6464916558991137,
+    "hp_p3_work_ratio": 0.781525549613785,
+    "hp_p4_break_even_ratio": 0.9602247332156083,
+    "hp_p4_element_seconds": 2.3215276382193842e-07,
+    "hp_p4_elements": 7087,
+    "hp_p4_eligible": 242,
+    "hp_p4_footprint_limited": 273,
+    "hp_p4_max_degree_jump": 1,
+    "hp_p4_mixed_faces": 50,
+    "hp_p4_promoted_cells": 17,
+    "hp_p4_reason": "feasible",
+    "hp_p4_replacement_ratio": 1.2391703118385777,
+    "hp_p4_retained_patch_cells": 426,
+    "hp_p4_step_seconds": 0.0016452666372060777,
+    "hp_p4_time_ratio": 0.7748932685378064,
+    "hp_p4_work_ratio": 0.781525549613785,
+    "hp_patch_cells": 429,
+    "hp_reason": "accepted",
+    "hp_reference_element_seconds": 2.4176919817978796e-07,
+    "hp_reference_elements": 8782,
+    "hp_reference_fine_dt": 1.0528074866310161e-13,
+    "hp_reference_mesh_sha256": "d12b44d107a88955c2450a5ead06ac2cfce0c6d2e144bbf12ee5208fc4c5a48c",
+    "hp_reference_step_seconds": 0.002123217098414898,
+    "hp_reference_sync_dt": 8.422459893048129e-13,
+    "hp_site_cells": 4,
+    "hp_time_ratio": 0.6464916558991137,
+    "hp_work_ratio": 0.781525549613785
+  },
+  "trial_counts": {
+    "hp_p3_order_counts": [
+      0,
+      7070,
+      17
+    ],
+    "hp_p4_order_counts": [
+      0,
+      7070,
+      17,
+      0
+    ]
+  },
+  "resolution": 14,
+  "side_mm": 65,
+  "total_s": [
+    11.204133983701468,
+    13.379062067717314
+  ]
+}

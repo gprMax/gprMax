@@ -2,41 +2,48 @@
 Advanced features
 *****************
 
-This section provides example models of some of the more advanced features of gprMax. Each example comes with an input file which you can download and run.
+Start with a runnable model and use the linked guides to interpret its
+output. For a fitted mesh, try the :ref:`buried pipe <dgtd-ascan>`
+or the :ref:`two-target DGTD subgrid <dgtd-targets>`. The
+:ref:`sphere comparison <solver-sphere-comparison>` measures the scattering
+error of all three solvers against Mie theory.
 
 Eigenmode ports
 ===============
 
-The nine numbered examples under ``examples/features/eigenmode_ports`` progress
+The eight numbered examples under ``examples/features/eigenmode_ports`` progress
 from straight and curved guides to a closed-surface horn, a complete modal
-matrix study, a phase-steered array, a guide crossing cutoff, and physically
-aligned degenerate circular TE11 modes. Examples 8 and 9 demonstrate the
-experimental automatic tracker on an automatically detected TE11 pair and
-a true crossing of two polarized branches in an anisotropic waveguide.
-Automatic tracking requires further testing and should be used at the user's
-discretion; legacy tracking remains the default.
+matrix study, a phase-steered array and a guide crossing cutoff. Examples 7
+and 8 show how the default tracker detects a circular TE11 pair and follows
+two polarised branches through a crossing in an anisotropic guide.
 :doc:`eigenmode_port` provides a step-by-step tutorial for users who primarily
 want S-parameters and far fields.
 
-Always inspect the solved mode before committing to a long FDTD run:
+In the :ref:`first example <eigenmode-port-straight>`, a 4–6 GHz pulse
+travels through a dielectric slab. Set ``matched=True`` on each port.
+gprMax builds and couples the auxiliary grids, terminates each with a
+PML and sets up the launch inside the guide at port 1. Both ports use
+``anchors="auto"`` and the default tracking and refinement settings.
+
+.. figure:: ../../images_shared/straight_waveguide_geometry.png
+    :width: 700 px
+    :alt: A dielectric slab in air. Matched ports sit at the discontinuities at x = 30 and 270 mm.
+
+    Air separates the slab from all four main-grid PMLs. The pulse
+    travels from port 1 to port 2.
+    See the :ref:`first two-port model <eigenmode-first-model>` for
+    the auxiliary guides attached to these planes.
+
+Inspect the solved modes before committing to a long FDTD run.
 
 .. code-block:: console
 
     python examples/features/eigenmode_ports/example_1_straight_waveguide/straight_waveguide.py --geometry-only
 
-Geometry-only mode builds the material grid and solves the mode without time
-stepping. It automatically writes the modal-field plot. Check its requested
-polarisation, symmetry, mode order, confinement, and field behaviour at
-material, PEC, or PMC boundaries.
-
-.. figure:: ../../images_shared/eigenmode_dielectric_slab_2d_tm_fields.png
-    :width: 700 px
-
-    Yee-staggered active field components of the fundamental 2D TM dielectric-slab mode.
-
-The complete regression and directionality matrix is kept separately under
-``testing/regression/eigenmode_sources``; it is not intended as introductory
-user material.
+Geometry-only mode builds the material grid, solves the modes and plots
+the fields and pulse without time stepping. Compare the symmetry and
+confinement of modes 1 and 2 in the air around the slab. See
+:ref:`eigenmode-open-guide` for details.
 
 Surface-impedance walls
 =======================
@@ -112,7 +119,7 @@ From the repository root, run with:
     python examples/rcs/pec_sphere/plot_pec_sphere_rcs.py
 
 Omit ``-gpu 0`` to run on the CPU. A GPU is recommended for this
-:math:`320^3`-cell model. The model also writes a fine VTK HDF geometry view
+:math:`320^3`-cell model. The model also writes a VTK HDF geometry view
 for inspection in ParaView.
 
 .. _pec-sphere-backscatter-rcs:
@@ -131,6 +138,66 @@ a null produces a relatively large dB difference. The principal limitation is
 the staircased representation of the curved PEC surface; a formal convergence
 study should repeat the model at several spatial resolutions and compare the
 complex far fields as well as RCS.
+
+.. _sar-phantom:
+
+Cubical SAR in a tissue phantom
+===============================
+
+The :download:`phantom example <../../testing/dgtd/sar_phantom/run.py>`
+compares the specific absorption rate (SAR) at 500 MHz in a 24 mm cube
+of tissue weighing 13.824 g. A z-directed Hertzian dipole excites the
+phantom from 12 mm outside its nearest face. Each solver records 12 ns
+of the response and normalises the spectrum to a peak current moment
+of 1 µA·m.
+
+Run the three cases from the repository root. The reference runs used
+double precision on CUDA. Omit ``--gpu 0`` to run on the CPU.
+
+.. code-block:: console
+
+    python -m testing.dgtd.sar_phantom.run yee --output runs/sar_phantom --gpu 0
+    python -m testing.dgtd.sar_phantom.run dg --output runs/sar_phantom --gpu 0
+    python -m testing.dgtd.sar_phantom.run coupled --output runs/sar_phantom --gpu 0
+
+The FDTD grid has 0.6 mm cells. Standalone DGTD uses a 4 mm maximum
+target edge length and RK4. The DGTD subgrid uses a 1 mm Yee host,
+automatic interior sizing and Verlet time stepping. Both DGTD meshes
+use P2 fields on straight-sided tetrahedra.
+
+.. csv-table:: Absorbed power in nW and SAR in µW/kg at 12 ns
+    :header: "Solver", "Power", "1 g peak", "1 g centre", "10 g peak", "10 g centre"
+
+    FDTD, 23.14156, 7.54489, 0.69030, 2.28382, 1.39595
+    Standalone DGTD, 23.16409, 7.66570, 0.69643, 2.28479, 1.39875
+    DGTD subgrid, 23.25878, 7.76237, 0.69018, 2.29551, 1.40202
+
+**Why can the peaks differ?** Each solver divides the absorbed power
+inside a cube by the tissue mass it encloses. Standalone DGTD and the
+DGTD subgrid integrate over the portions of the tetrahedra inside the
+cube, so the average uses the original material boundaries. The peak is the largest
+average among the :ref:`cube positions searched <sar-cube-output>`.
+The centre columns use identical cubes centred at (45, 45, 45) mm, with
+sides of 10 mm and 21.54435 mm for 1 g and 10 g respectively.
+
+Both DGTD solvers found the 1 g peak at the upper edge of the tissue.
+The cube extends downwards from a face centred at (33, 45, 57) mm.
+Half of the cube lies in air, so it takes a side of 12.59921 mm to
+enclose 1 g. The FDTD search skips this exact position. Integrating the
+Yee losses over the same cube gives **7.68843 µW/kg**. This reduces
+the difference between the subgrid and FDTD from 2.88% for their
+separate peaks to 0.96% for the same cube. At 10 g all three peak
+cubes enclose the same tissue, spanning x = 33 to 50.36111 mm across
+the full width and height of the phantom.
+
+**Convergence.** Each of the four SAR columns changed by less than 2%
+when refining the mesh at 12 ns and when extending the recording from
+10 to 11 ns and from 11 to 12 ns on the final mesh. The largest changes
+were 1.863% on refinement and 1.042% on the final extension, both for
+the standalone 1 g centre value. This criterion measures the sensitivity
+of each solver to those changes. The
+:download:`convergence data <../../testing/dgtd/sar_phantom/convergence.csv>`
+give the mesh sizes, durations and measurements for each comparison.
 
 Building a heterogeneous soil
 =============================
@@ -169,7 +236,7 @@ More information, including adding surface water and vegetation, can be found in
 Using subgrid(s)
 ================
 
-Including finely detailed objects or regions of high dielectric strength in FDTD modeling can dramatically increase the computational burden of the method. This is because the conditionally stable nature of the algorithm requires a minimum time step for a given spatial discretization. Thus, when the spatial discretization is lowered, either to reduce numerical dispersion or include small-sized features, the time step must be reduced. Also, the number of spatial cells is increased. One approach to reducing the overall computational cost is to introduce local finely discretized regions into a coarser finite-difference grid. This approach is known as subgridding. The computing time is reduced since there are fewer cells to solve. Also, there are fewer iterations since the coarse time step is maintained in the coarse region. gprMax uses a new Huygens subgridding (HSG) algorithm with a novel artificial loss mechanism called the switched Huygens subgridding (SHSG). For a detailed description of subgridding and the SHSG method please read [HAR2021]_.
+Including finely detailed objects or regions of high dielectric strength in FDTD modelling can dramatically increase the computational burden of the method. This is because the conditionally stable nature of the algorithm requires a minimum time step for a given spatial discretisation. Thus, when the spatial discretisation is lowered, either to reduce numerical dispersion or include small-sized features, the time step must be reduced. Also, the number of spatial cells is increased. One approach to reducing the overall computational cost is to introduce local finely discretised regions into a coarser finite-difference grid. This approach is known as subgridding. The computing time is reduced since there are fewer cells to solve. Also, there are fewer iterations since the coarse time step is maintained in the coarse region. gprMax uses a new Huygens subgridding (HSG) algorithm with a novel artificial loss mechanism called the switched Huygens subgridding (SHSG). For a detailed description of subgridding and the SHSG method please read [HAR2021]_.
 
 Subgridding functionality requires using our :ref:`Python API <input-api>`.
 
@@ -180,7 +247,11 @@ High dielectric example
 
 :download:`cylinder_fs.py <../../examples/features/subgrids/cylinder_fs.py>`
 
-This example is a basic demonstration of how to use subgrids. The geometry is 3D (required for any use of subgrids) and is of a water-filled (high dielectric constant) cylindrical object in freespace. The subgrid encloses the cylindrical object using a fine spatial discretisation (1mm), and a courser spatial discretisation (5mm) is used in the rest of the model (main grid). A simple Hertzian dipole source is used with a waveform shaped as the first derivative of a gaussian.
+This example uses a 3D Huygens subgrid (``SubGridHSG``) to resolve a
+water cylinder in free space. The 20 mm diameter spans 20 cells on the
+1 mm subgrid and just four cells on the 5 mm main grid. A Hertzian
+dipole excites the model with the first derivative of a Gaussian pulse.
+For examples of DGTD subgrids in 2D and 3D, see :doc:`DGTD_subgrid`.
 
 .. figure:: ../../images_shared/cylinder_subgrid.png
     :width: 600px
@@ -191,17 +262,18 @@ This example is a basic demonstration of how to use subgrids. The geometry is 3D
     :language: python
     :linenos:
 
-Much of the functionality demonstrated in this example is standard use of our :ref:`Python API <input-api>`, so mainly the parts that relate to the subgrid will be described here. Lines 20-25 specify the spatial discretisation of the course main grid (5mm) and fine subgrid (1mm). Lines 56-60 specify the centres and radius of the cylinder and coordinates of a bounding box which will be used to set the domain of the subgrid.
+The cylinder endpoints and radius determine the opposite corners
+``sg1`` and ``sg2`` of the subgrid. Pass these corners and the odd
+refinement ratio ``ratio=5`` to ``SubGridHSG`` and add it to the main
+scene. Use ``subgrid.add()`` for the water material, its single-pole
+Debye dispersion and the cylinder itself. ``calculate_water_properties()``
+supplies the material parameters.
 
-The subgrid object is created on line 63 (providing its extent, the ratio of the spatial resolution, and a string identifier) and then added to the main scene on line 64. Any objects that are to be placed within the subgrid can be added to the subgrid scene (through the variable ``subgrid``) in the same way as the main grid/scene.
-
-In lines 67-71 the material used to represent water is created and added to the subgrid. The function ``calculate_water_properties()`` is used to help define the properties of water which is represented as a dispersive material using a single pole Debye model.
-
-Lines 74-75 define a cylinder object with the material ``water`` that we just created, and then add it to the subgrid.
-
-On lines 78-81 a view of the subgrid geometry is added to the subgrid object.
-
-Finally, on line 95 when the model is run the keyword arguments ``subgrid`` and ``autotranslate`` are given and set to ``True``. The ``subgrid`` argument tells gprMax that subgrids are being used, and the ``autotranslate`` argument allows the user to specify subgrid objects using main grid coordinates which will then be internally translated to local subgrid coordinates. Without using this option the user would have to specify subgrid objects in local subgrid coordinates.
+The call to ``gprMax.run()`` enables subgridding with ``subgrid=True``.
+Setting ``autotranslate=True`` lets you specify the cylinder and the
+subgrid geometry view in main grid coordinates. The model writes a
+geometry view for each grid and five main grid snapshots at 1 ns
+intervals, starting at 0.5 ns.
 
 
 Antenna modelling example
@@ -263,12 +335,31 @@ Through our :ref:`Python API <input-api>` there is the ability to :ref:`customis
 
 This example demonstrates how different formulations of PML and PML parameters can be adjusted and used.
 
-The model is of an elongated-thin PEC plate (25 x 100 mm). The y-directed electric field  (Ey) is monitored one cell away from the plate, and a z-directed Hertzian dipole source is placed diagonally opposite the field monitoring point and at 1 mm above one of the PEC sheet corner. Only three cells of free space separate the plate target from the inner surface of the PMLs.
-
-The performance of each PML can be compared with a reference solution using the same model with a substantially larger domain.
+A z-directed Hertzian dipole sits 1 mm above one corner of a
+25 × 100 mm PEC plate. A receiver measures :math:`E_y` one cell beyond
+the opposite corner. Only three cells of free space separate the
+plate from the inner surface of the PML. The
+:download:`reference model <../../testing/models_pmls/pml_3D_pec_plate/pml_3D_pec_plate_ref.py>`
+moves each boundary 75 mm farther away, keeping the plate, source
+and receiver in the same relative positions.
 
 .. literalinclude:: ../../testing/models_pmls/pml_3D_pec_plate/pml_3D_pec_plate.py
     :language: python
     :linenos:
 
-In lines 43-122 a dictionary with different PML formulations and parameters is created.
+The ``pmls`` dictionary defines five cases. Each uses a ten-cell PML
+and 2,100 time steps. The
+:download:`comparison script <../../testing/models_pmls/pml_3D_pec_plate/plot_pml_comparison.py>`
+takes the largest absolute difference in :math:`E_y` at the
+``plate_corner`` receiver from sample 210 onwards and normalises it by
+the peak absolute reference field (851.29 V/m). More negative values
+mean smaller errors for this model.
+
+.. csv-table:: Maximum relative field error in double precision
+    :header: "PML", "Error (dB)"
+
+    CFS-PML, −71.9
+    HORIPML-1, −54.8
+    HORIPML-2, −76.7
+    MRIPML-1, −71.9
+    MRIPML-2, −90.2

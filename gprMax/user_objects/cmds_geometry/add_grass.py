@@ -20,13 +20,11 @@ import logging
 import numpy as np
 
 import gprMax.config as config
-from gprMax.fractals.fractal_surface import FractalSurface
 from gprMax.fractals.grass import Grass
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.materials import DispersiveMaterial, create_grass
 from gprMax.user_objects.cmds_geometry.cmds_geometry import fractal_seed
 from gprMax.user_objects.user_objects import GeometryUserObject
-from gprMax.utilities.utilities import round_value
 
 logger = logging.getLogger(__name__)
 
@@ -157,14 +155,14 @@ class AddGrass(GeometryUserObject):
             raise ValueError(
                 f"{self.__str__()} requires a positive value for the fractal dimension"
             )
-        if limits[0] < 0 or limits[1] < 0:
-            raise ValueError(
-                f"{self.__str__()} requires a positive value for the minimum and maximum heights for grass blades"
-            )
 
         # Check for valid orientations
         if np.count_nonzero(discretised_p1 == discretised_p2) != 1:
             raise ValueError(f"{self.__str__()} dimensions are not specified correctly")
+
+        normal = int(np.flatnonzero(discretised_p1 == discretised_p2)[0])
+        if min(limits) < uip.origin[normal]:
+            raise ValueError(f"{self} blade tips cannot lie below the domain minimum")
 
         if xs == xf:
             # xminus surface
@@ -330,7 +328,6 @@ class AddGrass(GeometryUserObject):
         # FractalBox.build(), so a rank-local height could alias with the
         # absent-blade zero or come out different on each rank.
         lower_extent = getattr(grid, "lower_extent", None)
-        normal = "xyz".index(requestedsurface[0])
         height_offset = int(lower_extent[normal]) if lower_extent is not None else 0
         heights = np.zeros((density.shape[0], density.shape[1]))
         for i in range(len(bladesindex[0])):

@@ -25,7 +25,7 @@ import gprMax
 from gprMax.ports import correct_s11_for_parallel_gap, correct_smatrix_for_parallel_gaps
 
 
-def _two_port_scene(active_port=None, resistances=(50, 50)):
+def _two_port_scene(active_port=None, resistances=(50, 50), spectrum_limits=(10, 10)):
     scene = gprMax.Scene()
     scene.add(gprMax.Discretisation(p1=(0.002, 0.002, 0.002)))
     scene.add(gprMax.Domain(p1=(0.024, 0.024, 0.024)))
@@ -44,6 +44,7 @@ def _two_port_scene(active_port=None, resistances=(50, 50)):
             resistance=resistance,
             waveform_id=waveform_id,
             id=f"p{index}",
+            spectrum_limit=spectrum_limits[index - 1],
         )
         sources.append(source)
         scene.add(source)
@@ -57,6 +58,24 @@ def _two_port_study(sources):
             gprMax.StudyCase("drive_p2", [gprMax.ObjectState(sources[1], scale=1)]),
         ]
     )
+
+
+@pytest.mark.integration
+def test_port_study_keeps_full_matrix_with_different_mesh_guidelines(tmp_path):
+    scene, sources = _two_port_scene(spectrum_limits=(50, 10))
+    study = _two_port_study(sources)
+    with pytest.warns(RuntimeWarning, match="coarse mesh.*50 cells"):
+        gprMax.run(
+            scenes=[scene], study=study, outputfile=tmp_path / "ports",
+            hide_progress_bars=True, log_level=30,
+        )
+    i = np.argmin(abs(study.result.frequency - 5e9))
+    with h5py.File(tmp_path / "ports1.h5") as h:
+        assert not h["ports/p1/mesh_valid"][i]
+        assert h["ports/p2/mesh_valid"][i]
+        assert h["ports/p1/valid_S11"][i]
+    assert study.result.valid_s[i].all()
+    assert np.isfinite(study.result.s[i]).all()
 
 
 @pytest.mark.integration
@@ -460,3 +479,21 @@ def test_port_study_restart_uses_dotted_aggregate_name(tmp_path):
         assert complete.attrs["Complete"]
         assert complete.attrs["CasesCompleted"] == 2
         np.testing.assert_array_equal(complete["S_source"][...], original)
+
+
+@pytest.mark.integration
+def test_port_study_restart_rejects_changed_dielectric(tmp_path):
+    output = tmp_path / "array"
+    for er in (2.0, 3.0):
+        scene, sources = _two_port_scene()
+        scene.add(gprMax.Material(er=er, se=0, mr=1, sm=0, id="load"))
+        scene.add(gprMax.Box(p1=(0.006,) * 3, p2=(0.008,) * 3, material_id="load"))
+        args = dict(
+            scenes=[scene], outputfile=output, study=_two_port_study(sources),
+            hide_progress_bars=True, log_level=40,
+        )
+        if er == 2.0:
+            gprMax.run(**args)
+        else:
+            with pytest.raises(ValueError, match="not compatible"):
+                gprMax.run(**args, i=2)

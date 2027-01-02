@@ -78,7 +78,7 @@ class GeometryObjectsRead(GeometryUserObject):
     Args:
         p1 (tuple of three floats): Lower left (x, y, z) coordinates, in metres, in
             the domain where the lower left corner of the geometry array is placed.
-            Required.
+            Omit to use the ``origin_xyz`` attribute saved in the HDF5 file.
         geofile (str): Path to and filename of the HDF5 file that contains an
             integer array which defines the geometry. Required.
         material_database (str): Database name, without ``.json``, for a keyed
@@ -145,7 +145,7 @@ class GeometryObjectsRead(GeometryUserObject):
         except FileNotFoundError:
             return False
         with h5py.File(geofile, "r") as geometry:
-            return bool(geometry.attrs.get("ContainsSurfaceImpedance", 0))
+            return bool(geometry.attrs.get("ContainsSurfaceImpedance", 0)) or "impedance_sheets" in geometry
 
     def declared_geometry_tags(self) -> tuple[str, ...]:
         """Read the compact tag catalogue before destination map allocation."""
@@ -158,12 +158,8 @@ class GeometryObjectsRead(GeometryUserObject):
 
     def build(self, grid: FDTDGrid):
         """Creates the object and adds it to the grid."""
-        try:
-            p1 = self.kwargs["p1"]
-            geofile = self.kwargs["geofile"]
-        except KeyError:
-            logger.error(f"{self.__str__()} requires exactly five parameters")
-            raise
+        geofile = self._resolve_geofile()
+        p1 = self.kwargs.get("p1")
         material_database = self.kwargs.get("material_database")
         averaging = self._resolve_averaging()
         if material_database is None:
@@ -171,7 +167,14 @@ class GeometryObjectsRead(GeometryUserObject):
                 f"{self.params_str()} requires material_database (a JSON database name)"
             )
 
-        geofile = self._resolve_geofile()
+        if p1 is None:
+            with h5py.File(geofile, "r") as source:
+                origin = source.attrs.get("origin_xyz")
+            if origin is None or np.shape(origin) != (3,) or not np.all(np.isfinite(origin)):
+                raise ValueError(
+                    f"Geometry file '{geofile}' needs a finite origin_xyz attribute or an explicit p1"
+                )
+            p1 = tuple(origin)
 
         material_id_map, material_description = self._build_database_material_map(
             grid, geofile, material_database
@@ -280,6 +283,7 @@ class GeometryObjectsRead(GeometryUserObject):
                     f"{p2[1]:g}m, {p2[2]:g}m, with {material_description}."
                     f" Interface averaging is {'enabled' if averaging else 'disabled'}."
                 )
+            f.read_impedance_sheets()
 
     def _build_database_material_map(self, grid, geofile, database):
         # Geometry databases are a paired artefact and therefore resolve

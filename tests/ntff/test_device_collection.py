@@ -48,7 +48,7 @@ class _HostEmulatedDeviceCollector(_DeviceKSIRCollector):
 
     def _allocate(self, record):
         for name in ("inside_real", "inside_imag", "outside_real", "outside_imag"):
-            record.device[name] = np.zeros(record.total, dtype=record.monitor.real_dtype)
+            record.device[name] = np.zeros(record.buffer_size(name), dtype=record.monitor.real_dtype)
 
     def _accumulate(self, record, field, multiplier):
         values = np.asarray(field).ravel()
@@ -57,6 +57,9 @@ class _HostEmulatedDeviceCollector(_DeviceKSIRCollector):
         shape = record.shape
         record.device["inside_real"] += (multiplier.real[:, np.newaxis] * inside[np.newaxis, :]).reshape(shape).ravel()
         record.device["inside_imag"] += (multiplier.imag[:, np.newaxis] * inside[np.newaxis, :]).reshape(shape).ravel()
+        if record.incident_sample >= 0:
+            record.device["outside_real"][record.incident_sample] = inside[0]
+            return
         record.device["outside_real"] += (
             (multiplier.real[:, np.newaxis] * outside[np.newaxis, :]).reshape(shape).ravel()
         )
@@ -102,7 +105,7 @@ def _material():
     )
 
 
-def _monitor(name, surfaces, real_dtype, complex_dtype, iterations, dt, window="rectangular"):
+def _monitor(name, surfaces, real_dtype, complex_dtype, iterations, dt, window="rectangular", floor=None):
     return KSIRFrequencyDomainMonitor(
         name,
         surfaces,
@@ -114,6 +117,7 @@ def _monitor(name, surfaces, real_dtype, complex_dtype, iterations, dt, window="
         real_dtype=real_dtype,
         complex_dtype=complex_dtype,
         window=window,
+        rcs_incident_floor_db=floor,
     )
 
 
@@ -188,13 +192,14 @@ def test_device_contract_matches_cpu_flat_index_collection(real_dtype, complex_d
     [(np.dtype("f4"), np.dtype("c8"), 2e-6), (np.dtype("f8"), np.dtype("c16"), 2e-13)],
 )
 @pytest.mark.parametrize("window", ("rectangular", "hann", "hann_end"))
-def test_device_incident_plane_wave_dft_matches_cpu(real_dtype, complex_dtype, rtol, window):
+@pytest.mark.parametrize("floor", [None, -5.0])
+def test_device_incident_plane_wave_dft_matches_cpu(real_dtype, complex_dtype, rtol, window, floor):
     shape = (8, 8, 8)
     surface = build_component_surface("Ex", (2, 2, 2), (5, 5, 5), (0.01,) * 3, shape)
     iterations = 16
     dt = 1e-11
-    cpu = _monitor("cpu", {"Ex": surface}, real_dtype, complex_dtype, iterations, dt, window)
-    device = _monitor("device", {"Ex": surface}, real_dtype, complex_dtype, iterations, dt, window)
+    cpu = _monitor("cpu", {"Ex": surface}, real_dtype, complex_dtype, iterations, dt, window, floor)
+    device = _monitor("device", {"Ex": surface}, real_dtype, complex_dtype, iterations, dt, window, floor)
 
     def plane_wave():
         fields = np.zeros((3, 1), dtype=real_dtype)
@@ -251,6 +256,12 @@ def test_device_incident_plane_wave_dft_matches_cpu(real_dtype, complex_dtype, r
     collector.finalise()
 
     assert device._incident_next_iteration == iterations
+    if floor is None:
+        assert device.rcs_valid is cpu.rcs_valid is None
+    else:
+        np.testing.assert_array_equal(device.rcs_valid, cpu.rcs_valid)
+        assert_allclose(device.incident_relative_power_db, cpu.incident_relative_power_db, rtol=rtol)
+        assert device.incident_peak_spectral_power == pytest.approx(cpu.incident_peak_spectral_power, abs=0)
     assert_allclose(
         device.result.incident_electric,
         cpu.result.incident_electric,
@@ -272,6 +283,7 @@ def test_backend_kernel_sources_use_configured_real_type(backend, c_real, marker
     assert marker in source
     assert f"const {c_real}*" in source
     assert "inside_real[i] +=" in source
+    assert "outside_real[incident_sample] = inside_value" in source
     assert "complex" not in source.lower()
 
 
@@ -362,7 +374,7 @@ def _dispatch_record():
             "outside_imag",
         )
     }
-    return SimpleNamespace(total=6, npatches=3, device=arrays)
+    return SimpleNamespace(total=6, npatches=3, device=arrays, incident_sample=-1)
 
 
 def test_cuda_dispatch_uses_split_configured_real_buffers():
@@ -385,6 +397,7 @@ def test_cuda_dispatch_uses_split_configured_real_buffers():
         "ptr:outside_imag",
     )
     assert kwargs["block"] == (128, 1, 1)
+    assert args[11] == -1
     assert record.device["multiplier_real"].set_value.dtype == np.dtype("f4")
     assert_allclose(record.device["multiplier_imag"].set_value, [2, 4])
 
@@ -407,6 +420,7 @@ def test_opencl_dispatch_uses_split_configured_real_buffers():
     assert args[5] == "buffer:inside_index"
     assert args[9] == 2
     assert args[10] == "buffer:field"
+    assert args[15] == -1
     assert args[11:15] == (
         "buffer:inside_real",
         "buffer:inside_imag",
@@ -478,7 +492,8 @@ def test_metal_dispatch_preserves_kernel_buffer_order(field_offset):
     collector._accumulate(record, field_argument, np.asarray([1 + 2j, 3 + 4j], dtype="c8"))
 
     buffers = command.encoder.buffers
-    assert set(buffers) == set(range(11))
+    assert set(buffers) == set(range(12))
+    assert buffers[11][1][0] == -1
     assert buffers[2] is record.device["inside_index"]
     assert buffers[3] is record.device["outside_index"]
     assert buffers[6] is field

@@ -138,9 +138,10 @@ def test_every_shared_template_gates_only_hard_assignment(backend, real):
     assert "int active = hard_sample >= first_active && hard_sample <= last_active;" in body
     assert body.count("else if (active)") == 3
     assert body.count("if (resistance != 0)") == 3
+    assert "if (resistance == 0 && !active) continue;" in body
     assert "return;" not in body  # An inactive source must not skip later sources.
     for component, spacing in zip(("Ex", "Ey", "Ez"), ("dx", "dy", "dz")):
         assert (
-            f"{component}[IDX3D_FIELDS(x,y,z)] = -1 * srcwaveforms[IDX2D_SRCWAVES(source,hard_sample)] / {spacing};"
+            f"{component}[IDX3D_FIELDS(x,y,z)] = -direction * srcwaveforms[IDX2D_SRCWAVES(source,hard_sample)] / {spacing};"
             in body
         )

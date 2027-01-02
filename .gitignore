@@ -40,14 +40,15 @@ examples/**/*.vtkhdf
 examples/features/eigenmode_ports/**/*.csv
 !examples/features/eigenmode_ports/**/modal_cases.csv
 examples/features/eigenmode_ports/**/*.png
+!examples/features/eigenmode_ports/example_7_auto_degenerate_te11/auto_degenerate_te11_mode*_results.png
+!examples/features/eigenmode_ports/example_8_C2v_square_anisotropic_crossing/square_crossing_mode*_results.png
 examples/features/eigenmode_tracking/**/results/
 examples/features/eigenmode_tracking/results/
-!examples/features/eigenmode_ports/example_7_legacy_degenerate_te11/te11_mode1.png
-!examples/features/eigenmode_ports/example_7_legacy_degenerate_te11/te11_mode2.png
 examples/features/impedance_surface/**/*.csv
 examples/features/impedance_surface/**/*.png
+!examples/features/impedance_surface/*/figures/*.png
 examples/**/*_eigenmode_*.png
-gprMax/toolboxes/STEPtoVoxel/examples/**/output/
+examples/cad/**/output/
 
 # Raw logo simulation outputs (the snapshot is approximately 1.7 GB)
 gprMax/toolboxes/gprMaxLogo/model/*.out
@@ -58,6 +59,25 @@ eigensource_test_run/
 
 # CST comparisons that are not ready for review
 testing/other_codes/cst/under_test/
+
+# Local outputs from the DGTD validation scripts
+/runs/coaxial_monopole/
+/runs/horn/
+/runs/loop_antenna/
+/runs/siw_slot_antenna/
+/runs/microstrip_patch/
+/runs/mesh_refinement/
+/runs/pec_sphere/
+/runs/sar_phantom/
+/runs/sphere_sweep/
+/runs/subgrid_pec_sphere/
+/runs/subgrid_stability/
+/runs/wire_dipole/
+/figures/coaxial_monopole/
+/figures/horn/
+/figures/microstrip_patch/
+/figures/mesh_refinement/
+/figures/pec_sphere/
 
 # Test coverage files
 .pytest_cache/
@@ -71,9 +91,7 @@ cov.xml
 # Agents
 AGENTS.md
 .codex_tmp
+/.worktrees/
 
 # marimo runtime cache
 __marimo__/
-
-!examples/features/eigenmode_ports/example_9_C2v_square_anisotropic_crossing/square_crossing_mode*_results.png
-!examples/features/eigenmode_ports/example_8_auto_degenerate_te11/auto_degenerate_te11_mode*_results.png

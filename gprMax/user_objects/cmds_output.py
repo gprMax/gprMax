@@ -26,6 +26,7 @@ import gprMax.config as config
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.mode2d import mode2d_geometry
 from gprMax.model import Model
+from gprMax.ntff.conventions import validate_rcs_incident_floor_db
 from gprMax.ntff.evaluator import spherical_observation_points
 from gprMax.ntff.frequency_domain import validate_nyquist_frequencies
 from gprMax.ntff.interface import (
@@ -62,6 +63,52 @@ from gprMax.user_objects.user_objects import OutputUserObject
 from gprMax.utilities.utilities import round_int
 
 logger = logging.getLogger(__name__)
+
+
+class DGTDVolumeDFT(OutputUserObject):
+    """Sample E and H spectra on a Cartesian grid in a 3D DGTD region.
+
+    Args:
+        p1, p2 (tuple): Lower and upper corners in metres, inclusive.
+        shape (tuple): Number of points along x, y and z. Use one point
+            on an axis with equal bounds.
+        frequencies (sequence): Distinct frequencies in Hz.
+        save_tetrahedra (bool): Also export element-local nodal spectra
+            and the physical geometry of the selected tetrahedra.
+    """
+
+    @property
+    def order(self):
+        return 17
+
+    @property
+    def hash(self):
+        return "#dgtd_volume_dft"
+
+    def __init__(self, p1, p2, shape, frequencies, save_tetrahedra=False):
+        bounds = np.asarray((p1, p2), dtype=float)
+        if bounds.shape != (2, 3) or not np.isfinite(bounds).all() or np.any(bounds[1] < bounds[0]):
+            raise ValueError("DGTDVolumeDFT requires finite, ordered 3D corners in metres")
+        shape = tuple(shape)
+        if len(shape) != 3 or any(isinstance(n, bool) or not isinstance(n, Integral) or n < 1 for n in shape):
+            raise ValueError("DGTDVolumeDFT shape requires three positive integers")
+        if np.any((bounds[0] == bounds[1]) != (np.asarray(shape) == 1)):
+            raise ValueError("DGTDVolumeDFT requires one point exactly on axes with equal bounds")
+        bins = np.atleast_1d(np.asarray(frequencies, dtype=float))
+        if (bins.ndim != 1 or not bins.size or not np.isfinite(bins).all()
+                or np.any(bins < 0) or np.unique(bins).size != bins.size):
+            raise ValueError("DGTDVolumeDFT requires distinct, finite, nonnegative frequencies in Hz")
+        if not isinstance(save_tetrahedra, bool):
+            raise ValueError("DGTDVolumeDFT save_tetrahedra must be boolean")
+        self.p1, self.p2 = map(tuple, bounds)
+        self.shape, self.frequencies = shape, tuple(bins)
+        self.save_tetrahedra = save_tetrahedra
+        super().__init__(
+            p1=self.p1, p2=self.p2, shape=shape, frequencies=self.frequencies, save_tetrahedra=save_tetrahedra
+        )
+
+    def build(self, model, grid):
+        raise ValueError("DGTDVolumeDFT requires a 3D DGTDDomain or SubGridDGTD")
 
 
 class EigenmodeFieldOutput(OutputUserObject):
@@ -113,10 +160,10 @@ class NetworkPort(OutputUserObject):
             port ID in the HDF5 output. Each terminal can have one ``NetworkPort``.
         reference_impedance (float): Positive power-wave reference impedance in
             ohms. Default 50.
-        spectrum_limit (float or str): Minimum number of cells per shortest
-            material wavelength (at least 3; values below 10 give a warning),
-            or ``'nyquist'`` to keep the full native spectrum with validity
-            masks for research use. Default 10.
+        spectrum_limit (float or str): Warning threshold per shortest material
+            wavelength in Yee cells or DGTD polynomial intervals. The default
+            is 10 and the minimum is 3. Use ``'nyquist'`` to silence the
+            warning. All settings retain the full FFT.
     """
 
     @property
@@ -210,7 +257,7 @@ class SAR(OutputUserObject):
     own spectral support and validity.
 
     Only electric absorption contributes to SAR. Magnetic properties still
-    affect the FDTD fields, but magnetic absorption is not included. Selected
+    affect the fields, but magnetic absorption is not included. Selected
     magnetic materials outside PML, excluding ideal PMC constraints, trigger
     a warning. With nonzero magnetic loss, the result is not total SAR.
     Lossless permeability alone adds no magnetic heating.
@@ -229,10 +276,11 @@ class SAR(OutputUserObject):
             built.
         id (str): Unique HDF5 output identifier. Default ``'sar1'``.
         target_amplitude (float): Peak phasor amplitude represented by the
-            normalised source spectrum. Default 1.
-        spectrum_limit (float or str): Minimum cells per shortest material
-            wavelength (at least 3; default 10), or ``'nyquist'`` for explicit
-            research output.
+            normalised source spectrum. Use the input waveform units for
+            ``'waveform'`` and A m for ``'current_moment'``. Default 1.
+        spectrum_limit (float or str): Minimum Yee cells or DGTD polynomial
+            intervals per shortest material wavelength (minimum 3, default 10).
+            Use ``'nyquist'`` to retain unresolved bins marked as invalid.
         source_floor_db (float): Frequencies below this relative
             source-spectrum level, in dB (negative), are stored as
             invalid/NaN. Default -40.
@@ -387,7 +435,7 @@ class Radiometry(OutputUserObject):
     amplitude for a portless local source.
 
     Only electric absorption contributes to these outputs. Magnetic
-    properties still affect the FDTD fields, but magnetic absorption is not
+    properties still affect the fields, but magnetic absorption is not
     included. Selected magnetic materials outside PML, excluding ideal PMC
     constraints, trigger a warning; radiometric weights omit any magnetic
     loss. Lossless permeability alone adds no magnetic heating.
@@ -403,11 +451,12 @@ class Radiometry(OutputUserObject):
             current-moment, and incident-flux normalisation; unused for
             port-power normalisation. Default None.
         id (str): Unique HDF5 output identifier. Default ``'radiometry1'``.
-        target_amplitude (float): Positive native source amplitude for
-            waveform and current-moment normalisation. Default 1.
-        spectrum_limit (float or str): Minimum cells per shortest material
-            wavelength (at least 3; default 10), or ``'nyquist'`` for
-            explicit research output.
+        target_amplitude (float): Positive peak amplitude in the input
+            waveform units for ``'waveform'`` or A m for ``'current_moment'``.
+            Default 1.
+        spectrum_limit (float or str): Minimum Yee cells or DGTD polynomial
+            intervals per shortest material wavelength (minimum 3, default 10).
+            Use ``'nyquist'`` to retain unresolved bins marked as invalid.
         source_floor_db (float): Source-support validity threshold in dB
             (negative). Default -40.
         window (str): One of 'rectangular', 'hann_end', or 'hann'. Default
@@ -540,8 +589,9 @@ class Snapshot(OutputUserObject):
         p2 (tuple of three floats): Upper right (x, y, z) coordinates of the
             volume of the snapshot in metres.
         dl (tuple of three floats): Spatial discretisation (dx, dy, dz) of the
-            snapshot in metres; each must be at least the model's spatial
-            discretisation.
+            snapshot in metres. On a Yee grid each spacing on an active
+            axis must be at least one cell. DGTD samples a Cartesian grid
+            independently of the element size.
         filename (str): Name of the file to store the snapshot.
         fileext (str or None): Type of snapshot file. One of '.vtkhdf' or
             '.h5'. Default None: ``'.vtkhdf'``.
@@ -552,8 +602,9 @@ class Snapshot(OutputUserObject):
             Default None.
         time (float or None): Time in seconds at which the snapshot is taken,
             used when ``iterations`` is not given. A time is mapped to the
-            nearest full time step. Magnetic fields retain their native
-            half-step staggering. Default None.
+            nearest full output step. Yee magnetic fields retain their
+            half-step staggering. DGTD samples both fields together and
+            uses the host output interval on a subgrid. Default None.
         outputs (sequence of str or None): Field components to store, any
             selection from ``'Ex'``, ``'Ey'``, ``'Ez'``, ``'Hx'``, ``'Hy'`` and
             ``'Hz'``. Default None: all six.
@@ -566,6 +617,11 @@ class Snapshot(OutputUserObject):
     @property
     def hash(self):
         return "#snapshot"
+
+    @property
+    def requested_iterations(self) -> Optional[int]:
+        """Explicit iteration on the declaration, before resolving a time on a grid."""
+        return self._requested_iterations
 
     @property
     def iterations(self) -> Optional[int]:
@@ -619,6 +675,39 @@ class Snapshot(OutputUserObject):
         self.time = time
         self.outputs = outputs
 
+    def resolve_iteration(self, dt, steps):
+        """Resolve an observation on the zero-based electric field clock."""
+        if self._requested_iterations is not None and self._requested_time is not None:
+            logger.warning(f"{self.params_str()} Time and iterations were both specified, using 'iterations'")
+
+        if self._requested_iterations is not None:
+            if isinstance(self._requested_iterations, bool) or not isinstance(
+                self._requested_iterations, Integral
+            ):
+                raise ValueError(f"{self.params_str()} iterations must be an integer.")
+            iterations = int(self._requested_iterations)
+
+        elif self._requested_time is not None:
+            if (
+                isinstance(self._requested_time, bool)
+                or not isinstance(self._requested_time, Real)
+                or not np.isfinite(self._requested_time)
+                or self._requested_time < 0
+            ):
+                raise ValueError(f"{self.params_str()} time must be finite and non-negative.")
+            iterations = round_int(float(self._requested_time) / dt)
+
+        else:
+            raise ValueError(f"{self} specify a time or number of iterations")
+
+        if iterations < 0 or iterations >= steps:
+            raise ValueError(
+                f"{self.params_str()} snapshot iteration {iterations} is outside the "
+                f"valid range 0 to {steps - 1}."
+            )
+
+        return iterations
+
     def _calculate_upper_bound(
         self, start: npt.NDArray[np.int32], step: npt.NDArray[np.int32], size: npt.NDArray[np.int32]
     ) -> npt.NDArray[np.int32]:
@@ -647,7 +736,7 @@ class Snapshot(OutputUserObject):
             discretised_upper_bound[axis] = live + 1
         if not all(np.isfinite(v) for v in self.dl):
             raise ValueError(f"{self.params_str()} the step size must be a finite value.")
-        discretised_dl = uip.discretise_static_point(self.dl)
+        discretised_dl = uip.discretise_vector(self.dl)
 
         # Reduced models export one physical plane regardless of the requested
         # invariant-axis spacing. Live-axis ROI/counts stay as requested; the
@@ -660,37 +749,7 @@ class Snapshot(OutputUserObject):
         if any(discretised_dl < 1):
             raise ValueError(f"{self.params_str()} the step size should not be less than the spatial discretisation.")
 
-        if self._requested_iterations is not None and self._requested_time is not None:
-            logger.warning(f"{self.params_str()} Time and iterations were both specified, using 'iterations'")
-
-        # Snapshot iteration n is the solver's zero-based electric-field time
-        # level: E is at n*dt and H is at (n-1/2)*dt. The solver visits the
-        # range 0 <= n < grid.iterations.
-        if self._requested_iterations is not None:
-            if isinstance(self._requested_iterations, bool) or not isinstance(
-                self._requested_iterations, Integral
-            ):
-                raise ValueError(f"{self.params_str()} iterations must be an integer.")
-            iterations = int(self._requested_iterations)
-
-        elif self._requested_time is not None:
-            if (
-                isinstance(self._requested_time, bool)
-                or not isinstance(self._requested_time, Real)
-                or not np.isfinite(self._requested_time)
-                or self._requested_time < 0
-            ):
-                raise ValueError(f"{self.params_str()} time must be finite and non-negative.")
-            iterations = round_int(float(self._requested_time) / grid.dt)
-
-        else:
-            raise ValueError(f"{self} specify a time or number of iterations")
-
-        if iterations < 0 or iterations >= grid.iterations:
-            raise ValueError(
-                f"{self.params_str()} snapshot iteration {iterations} is outside the "
-                f"valid range 0 to {grid.iterations - 1}."
-            )
+        iterations = self.resolve_iteration(grid.dt, grid.iterations)
 
         # Store the resolved value apart from the request so a time-based
         # snapshot re-resolves on every rebuild instead of warning each time.
@@ -733,7 +792,7 @@ class Snapshot(OutputUserObject):
         if snapshot is not None:
             p1 = discretised_lower_bound * grid.dl
             p2 = discretised_upper_bound * grid.dl
-            dl = uip.round_to_grid_static_point(self.dl)
+            dl = discretised_dl * grid.dl
 
             logger.info(
                 f"{self.grid_name(grid)}Snapshot from"
@@ -854,13 +913,18 @@ def _ksir_array_points(p1, p2, dl, real_dtype):
 
 
 class NTFFSurface(OutputUserObject):
-    """Define a reusable Yee-aligned field-transformation surface.
+    """Define an axis-aligned field-transformation surface or a 2D contour.
 
-    The cuboidal surface is defined on the main grid; a subgrid must be
-    either strictly enclosed by it or disjoint from it. Its field samples
-    must not enter the PML. It must strictly enclose the complete TFSF box
-    of any discrete plane wave (and the scatterer), and every other
-    impressed source except one admitted through an omitted face.
+    On the main Yee grid, each subgrid must lie strictly inside or wholly
+    outside the surface. In standalone DGTD or inside a DGTD subgrid the
+    surface follows paired interior element faces (edges in 2D). Keep
+    both adjacent elements clear of the coupling boundary and PML.
+    See :ref:`dgtd-ntff-surface` for DGTD mesh and placement requirements.
+
+    Keep the field samples out of PML. The surface must strictly enclose
+    the complete TFSF box of any discrete plane wave, the scatterer and
+    every other impressed source except one admitted through an omitted
+    face.
 
     The homogeneous-background transforms (``KSIRFrequencyTransform``,
     ``NTFFFrequencyTransform``, the KSIR time-domain receivers and the
@@ -1083,6 +1147,10 @@ class KSIRFrequencyTransform(OutputUserObject):
             the transform (for RCS). Default None: the single plane wave whose
             TFSF box the surface encloses is used; several such plane waves
             raise an error. Python API only.
+        rcs_incident_floor_db (float or None): Minimum incident spectral power in dB
+            relative to the full-band peak. Weaker bins produce NaN RCS. Omit for
+            the Yee nonzero-power test or the DGTD solver threshold (default -40 dB).
+            Python API only.
     """
 
     @property
@@ -1106,6 +1174,7 @@ class KSIRFrequencyTransform(OutputUserObject):
         window: str = "rectangular",
         save_surface_dft: bool = True,
         plane_wave_index: Optional[int] = None,
+        rcs_incident_floor_db: Optional[float] = None,
     ):
         # Only values representable by the positional hash command belong in
         # kwargs (UserObject.__str__ uses them for command translation).
@@ -1121,6 +1190,7 @@ class KSIRFrequencyTransform(OutputUserObject):
         self.window = window
         self.save_surface_dft = save_surface_dft
         self.plane_wave_index = plane_wave_index
+        self.rcs_incident_floor_db = validate_rcs_incident_floor_db(rcs_incident_floor_db)
         self._compiled_outputs = None
 
     @property
@@ -1195,6 +1265,7 @@ class KSIRFrequencyTransform(OutputUserObject):
             window,
             save_surface_dft,
             plane_wave_index,
+            rcs_incident_floor_db=self.rcs_incident_floor_db,
         )
 
 
@@ -1225,6 +1296,10 @@ class NTFFFrequencyTransform(KSIRFrequencyTransform):
             the transform (for RCS). Default None: the single plane wave whose
             TFSF box the surface encloses is used; several such plane waves
             raise an error. Python API only.
+        rcs_incident_floor_db (float or None): Minimum incident spectral power in dB
+            relative to the full-band peak. Weaker bins produce NaN RCS or 2D DGTD
+            scattering width. Omit for the Yee nonzero-power test or the DGTD
+            solver threshold (default -40 dB). Python API only.
     """
 
     @property
@@ -2349,7 +2424,7 @@ class KSIRAntennaPorts(OutputUserObject):
             Active eigenmode sources cannot use this conventional terminal
             gain-normalisation path; use :class:`NTFFAntennaPorts` instead.
             This restriction does not prohibit raw KSIR field reconstruction
-            on a compatible closed surface around a virtual-guide-fed antenna.
+            on a compatible closed surface around a matched-port-fed antenna.
 
     The complete set is required for an unambiguous coherent accepted-power
     balance. A source with zero waveform amplitude is still a terminated port
@@ -2491,7 +2566,7 @@ class GeometryView(OutputUserObject):
         )
         if not all(np.isfinite(v) for v in self.dl):
             raise ValueError(f"{self.params_str()} the step size must be a finite value.")
-        discretised_dl = uip.discretise_static_point(self.dl)
+        discretised_dl = uip.discretise_vector(self.dl)
 
         if any(discretised_dl < 0):
             raise ValueError(f"{self.params_str()} the step size should not be less than zero.")

@@ -16,6 +16,7 @@
 # along with gprMax. If not, see <https://www.gnu.org/licenses/>.
 
 import argparse
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -25,6 +26,7 @@ from gprMax import config, gprMax
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.materials import create_built_in_materials
 from gprMax.pml import CFS
+from gprMax.sources import HertzianDipole, MagneticDipole
 from gprMax.updates.cpu_updates import CPUUpdates
 
 
@@ -191,14 +193,52 @@ def test_update_electric_b_non_dispersive(config_mock):
     assert np.equal(grid.Hz, expected_value).all()
 
 
-@pytest.mark.skip("test not implemented")
-def test_update_electric_a_dispersive(config_mock):
-    assert False
+def _dispersive_updates(grid, poles):
+    """Use exactly representable coefficients to check individual Yee stages."""
+    grid.maxpoles = len(poles)
+    grid.dispersivedtype = np.complex64 if np.iscomplexobj(poles) else np.float32
+    grid.initialise_dispersive_arrays()
+    grid.initialise_dispersive_update_coeff_array()
+    grid.updatecoeffsE[1] = (0.5, 1, 2, 3, 0.25)
+    grid.updatecoeffsdispersive[1] = np.ravel(poles)
+    updates = CPUUpdates(grid)
+    updates.set_dispersive_updates()
+    return updates
 
 
-@pytest.mark.skip("test not implemented")
-def test_update_electric_b_dispersive(config_mock):
-    assert False
+def test_update_electric_a_dispersive(config_mock, make_kernel_grid):
+    grid = make_kernel_grid()
+    updates = _dispersive_updates(grid, [(3, 0.5, 0.5)])
+    grid.Ex.fill(4)
+    grid.Tx.fill(2)
+    grid.Hz[:] = np.arange(grid.ny + 1)[None, :, None]
+    grid.Hy[:] = 2 * np.arange(grid.nz + 1)
+    updates.update_electric_a()
+
+    # The weighted curl is 2 - 6. The old pole contributes a current of 6.
+    expected_e = np.full_like(grid.Ex, 4)
+    expected_t = np.full_like(grid.Tx, 2)
+    expected_e[:-1, 1:-1, 1:-1] = 0.5 * 4 - 4 - 0.25 * 6
+    expected_t[:, :-1, 1:-1, 1:-1] = 0.5 * 2 + 0.5 * 4
+    np.testing.assert_array_equal(grid.Ex, expected_e)
+    np.testing.assert_array_equal(grid.Tx, expected_t)
+    assert not grid.Ey.any() and not grid.Ez.any()
+
+
+def test_update_electric_b_dispersive(config_mock, make_kernel_grid):
+    grid = make_kernel_grid()
+    updates = _dispersive_updates(grid, [(3, 0.5, 0.5)])
+    grid.Ey[1, 2, 3] = 4
+    grid.Ty[0, 1, 2, 3] = 2
+    updates.update_electric_a()
+    # A source between stages replaces the electric field seen by stage B.
+    grid.Ey[1, 2, 3] = -6
+    updates.update_electric_b()
+
+    expected = np.zeros_like(grid.Ty)
+    expected[0, 1, 2, 3] = 0.5 * 2 + 0.5 * (4 - (-6))
+    np.testing.assert_array_equal(grid.Ty, expected)
+    assert grid.Ey[1, 2, 3] == -6
 
 
 def test_update_magnetic_pml(config_mock):
@@ -245,21 +285,77 @@ def test_update_electric_pml(config_mock):
         assert np.equal(pml.EPhi2, 0).all()
 
 
-@pytest.mark.skip("test not implemented")
-def test_update_magnetic_sources(config_mock):
-    assert False
+def test_update_magnetic_sources(config_mock, make_kernel_grid):
+    grid = make_kernel_grid(dl=0.25)
+    grid.updatecoeffsH[1, 4] = 0.125
+    grid.Hy.fill(1)
+    dipole = MagneticDipole()
+    dipole.coord[:] = (1, 2, 3)
+    dipole.polarisation = "y"
+    dipole.start = dipole.stop = grid.dt
+    dipole.waveformvalues_wholedt = np.array([7, 2, 9], dtype=grid.Hy.dtype)
+    grid.magneticdipoles.append(dipole)
+    updates = CPUUpdates(grid)
+    for iteration in range(3):
+        updates.update_magnetic_sources(iteration)
+
+    expected = np.ones_like(grid.Hy)
+    expected[1, 2, 3] -= 0.125 * 2 / 0.25**3
+    np.testing.assert_array_equal(grid.Hy, expected)
+    assert not grid.Hx.any() and not grid.Hz.any()
 
 
-@pytest.mark.skip("test not implemented")
-def test_update_electric_sources(config_mock):
-    assert False
+def test_update_electric_sources(config_mock, make_kernel_grid):
+    grid = make_kernel_grid(dl=0.25)
+    grid.updatecoeffsE[1, 4] = 0.5
+    grid.Ez.fill(1)
+    dipole = HertzianDipole()
+    dipole.coord[:] = (1, 2, 3)
+    dipole.polarisation = "z"
+    dipole.dl = grid.dz
+    # The dipole caches the gated current at half steps before the
+    # update kernel reads it. Include only the middle half step.
+    grid.iterations = 3
+    grid.waveforms.append(SimpleNamespace(ID="current", calculate_value=lambda t, dt: -2))
+    dipole.waveformID = "current"
+    dipole.start, dipole.stop = grid.dt, 2 * grid.dt
+    dipole.calculate_waveform_values(grid)
+    np.testing.assert_array_equal(dipole.waveformvalues_halfdt, [0, -2, 0, 0])
+    grid.hertziandipoles.append(dipole)
+    updates = CPUUpdates(grid)
+    for iteration in range(3):
+        updates.update_electric_sources(iteration)
+
+    # One-cell current element gives the prescribed current per transverse area.
+    expected = np.ones_like(grid.Ez)
+    expected[1, 2, 3] -= 0.5 * (-2) / 0.25**2
+    np.testing.assert_array_equal(grid.Ez, expected)
+    assert not grid.Ex.any() and not grid.Ey.any()
 
 
-@pytest.mark.skip("test not implemented")
-def test_dispersive_update_a(config_mock):
-    assert False
+def test_dispersive_update_a(config_mock, make_kernel_grid):
+    grid = make_kernel_grid()
+    updates = _dispersive_updates(grid, [(1 + 2j, 0.5j, 0.25), (-1 + 1j, 0.25, -0.5j)])
+    grid.Ez[1, 2, 3] = 4
+    grid.Tz[:, 1, 2, 3] = (1 + 2j, -2 + 1j)
+    updates.update_electric_a()
+
+    # Re((1+2i)^2) + Re((-1+i)(-2+i)) = -3 + 1. Both cross terms matter.
+    expected_e = np.zeros_like(grid.Ez)
+    expected_e[1, 2, 3] = 0.5 * 4 - 0.25 * (-2)
+    np.testing.assert_array_equal(grid.Ez, expected_e)
+    np.testing.assert_array_equal(grid.Tz[:, 1, 2, 3], [0.5j, -0.5 - 1.75j])
 
 
-@pytest.mark.skip("test not implemented")
-def test_dispersive_update_b(config_mock):
-    assert False
+def test_dispersive_update_b(config_mock, make_kernel_grid):
+    grid = make_kernel_grid()
+    updates = _dispersive_updates(grid, [(1, 0.5, 0.25j), (2, 0.25, -0.5 + 1j)])
+    grid.Tz.fill(1 + 1j)
+    grid.Ez[2, 3, 0] = 2  # The lower z plane carries live Ez edges.
+    grid.Ez[0, 3, 1] = 8  # The transverse boundary is excluded.
+    updates.update_electric_b()
+
+    expected = np.full_like(grid.Tz, 1 + 1j)
+    expected[:, 2, 3, 0] = (1 + 0.5j, 2 - 1j)
+    np.testing.assert_array_equal(grid.Tz, expected)
+    assert not grid.Tx.any() and not grid.Ty.any()

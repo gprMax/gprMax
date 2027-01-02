@@ -43,9 +43,14 @@ from typing import Any, Iterable, Mapping, Optional, Sequence, Union
 
 import h5py
 import numpy as np
+
+from gprMax.grid.coordinates import world_position
 import numpy.typing as npt
 
+from gprMax import study_identity
+from gprMax.eigenmode_config import modal_index, mode_indices
 from gprMax.utilities.input_io import read_input_text
+from gprMax.waveforms import sample_drive
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +146,8 @@ class Study:
         self.source_path = Path(source_path).resolve() if source_path is not None else None
         self.source_text = source_text
         self._scene_bound = False
+        self._identity = None
+        self._planned_points = {}
         self._runtime_baselines: dict[str, dict[str, Any]] = {}
         self._current_resolved_case: Optional[dict[str, Any]] = None
 
@@ -149,7 +156,9 @@ class Study:
 
         self.validate_parameters()
         self._scene_bound = False
+        self._identity = None
         self._runtime_baselines.clear()
+        self._planned_points.clear()
         self._current_resolved_case = None
 
     def validate_parameters(self) -> None:
@@ -159,8 +168,34 @@ class Study:
                 state.parameters = _validated_state_parameters(state.parameters)
 
     @classmethod
-    def from_csv(cls, type: str, path: Union[str, Path]) -> "Study":
-        """Read a sparse, wide study table from CSV."""
+    def from_csv(
+        cls, type: Optional[Union[str, Path]] = None, path: Optional[Union[str, Path]] = None
+    ) -> "Study":
+        """Read a sparse, wide study table with its original source metadata.
+
+        Use ``Study.from_csv("gpr", path)`` or ``GPRStudy.from_csv(path)``.
+        Subclasses also accept the explicit type when it matches the class.
+        """
+
+        if cls is Study:
+            if type is None or path is None:
+                raise TypeError("Study.from_csv requires both a study type and a CSV path")
+            kinds = {
+                kind: study
+                for study in (GPRStudy, SourceStudy, PortStudy, EigenmodeStudy, PlaneWaveStudy)
+                for kind in study.supported_types
+            }
+            study_class = kinds.get(str(type).strip().lower())
+            if study_class is None:
+                raise ValueError(f"Study type '{type}' is not supported. Choose from {', '.join(kinds)}.")
+        else:
+            if path is None:
+                path, type = type, None
+            if path is None:
+                raise TypeError(f"{cls.__name__}.from_csv requires a CSV path")
+            if type is not None and str(type).strip().lower() not in cls.supported_types:
+                raise ValueError(f"{cls.__name__}.from_csv cannot load a '{type}' study")
+            study_class = cls
 
         path = Path(path).expanduser().resolve()
         text = read_input_text(path)
@@ -242,15 +277,7 @@ class Study:
             case_rows.setdefault(case_id, []).append(ObjectState(object_id, **parameters))
 
         cases = [StudyCase(case_id, states) for case_id, states in case_rows.items()]
-        if str(type).strip().lower() == "port":
-            return PortStudy(cases, source_path=path, source_text=text)
-        if str(type).strip().lower() == "eigenmode":
-            return EigenmodeStudy(cases, source_path=path, source_text=text)
-        if str(type).strip().lower() == "plane_wave":
-            return PlaneWaveStudy(cases, source_path=path, source_text=text)
-        if str(type).strip().lower() == "source":
-            return SourceStudy(cases, source_path=path, source_text=text)
-        return cls(type, cases, source_path=path, source_text=text)
+        return study_class(cases, source_path=path, source_text=text)
 
     def bind_scene(self, scene) -> None:
         """Assign stable IDs and resolve API object references before build."""
@@ -361,10 +388,8 @@ class Study:
                 if isinstance(registry[study_id], Rx):
                     allowed = _RECEIVER_PARAMETERS
                 elif isinstance(registry[study_id], VoltageSource):
-                    # A finite-resistance source changes the electric-edge
-                    # update coefficients during geometry construction. Its
-                    # position and resistance are therefore immutable in a
-                    # reused model; only the generator drive may vary.
+                    # Edge coefficients and volume current weights belong
+                    # to the fixed terminal. Only the generator may vary.
                     allowed = _SOURCE_PARAMETERS - {"position"}
                 else:
                     allowed = _SOURCE_PARAMETERS
@@ -417,7 +442,7 @@ class Study:
                 self._resample_source(model.G, item, scale=0.0)
                 resolved["objects"][study_id] = {
                     "active": False,
-                    "position": [float(item.coord[i] * model.G.dl[i]) for i in range(3)],
+                    "position": _study_position(item, model.G),
                     "waveform_id": item.waveformID,
                     "start": float(item.start),
                     "stop": float(item.stop),
@@ -426,7 +451,7 @@ class Study:
             elif not _is_source(item) and study_id not in resolved["objects"]:
                 item.study_record = True
                 resolved["objects"][study_id] = {
-                    "position": [float(item.coord[i] * model.G.dl[i]) for i in range(3)],
+                    "position": _study_position(item, model.G),
                     "record": True,
                 }
 
@@ -504,29 +529,39 @@ class Study:
                 for values in item.outputs.values():
                     values.fill(0)
 
-    def _apply_state(self, grid, study_id: str, item, parameters: Mapping[str, Any]) -> dict[str, Any]:
+    def resolve_position(self, grid, item, study_id: str, position):
+        """Resolve a study position in metres to a Yee index without moving the object."""
         from gprMax.user_inputs import MainGridUserInput
 
+        point = tuple(float(value) for value in position)
+        if len(point) != 3 or any(math.isnan(value) for value in point):
+            raise ValueError(
+                f"Study object '{study_id}' position must contain three finite values."
+            )
+        uip = MainGridUserInput(grid)
+        point = uip.resolve_inf_point(point)
+        _, coord = uip.check_src_rx_point(point, "#study")
+        import gprMax.config as config
+
+        mode = config.get_model_config().mode
+        if mode.startswith("2D"):
+            axis = "xyz".index(mode[-1])
+            baseline_coord = self._runtime_baselines[study_id]["coord"]
+            if coord[axis] != baseline_coord[axis]:
+                raise ValueError(
+                    f"Study object '{study_id}' cannot move off the active {mode} invariant layer."
+                )
+        grid.validate_point_source_position(item, coord)
+        return coord
+
+    def _apply_state(
+        self, grid, study_id: str, item, parameters: Mapping[str, Any]
+    ) -> dict[str, Any]:
         parameters = _validated_state_parameters(parameters)
         applied: dict[str, Any] = {}
         if "position" in parameters:
-            point = tuple(float(value) for value in parameters["position"])
-            if len(point) != 3 or not all(math.isfinite(value) for value in point):
-                raise ValueError(f"Study object '{study_id}' position must contain three finite values.")
-            uip = MainGridUserInput(grid)
-            point = uip.resolve_inf_point(point)
-            _, coord = uip.check_src_rx_point(point, "#study")
-            import gprMax.config as config
-
-            mode = config.get_model_config().mode
-            if mode.startswith("2D"):
-                axis = "xyz".index(mode[-1])
-                baseline_coord = self._runtime_baselines[study_id]["coord"]
-                if coord[axis] != baseline_coord[axis]:
-                    raise ValueError(f"Study object '{study_id}' cannot move off the active {mode} invariant layer.")
-            grid.validate_point_source_position(item, coord)
-            item.coord = coord
-        applied["position"] = [float(item.coord[i] * grid.dl[i]) for i in range(3)]
+            item.coord = self.resolve_position(grid, item, study_id, parameters["position"])
+        applied["position"] = _study_position(item, grid)
 
         if not _is_source(item):
             record = bool(parameters.get("record", True))
@@ -568,26 +603,11 @@ class Study:
 
     def _resample_source(self, grid, source, scale: float) -> None:
         waveform = next(w for w in grid.waveforms if w.ID == source.waveformID)
-        if source.waveformvalues_halfdt is not None:
-            half_values = np.zeros(grid.iterations + 1, dtype=grid.Ex.dtype)
-            for iteration in range(grid.iterations + 1):
-                time = grid.dt * iteration
-                if source.start <= time <= source.stop:
-                    half_values[iteration] = scale * waveform.calculate_value(
-                        time - source.start + 0.5 * grid.dt,
-                        grid.dt,
-                    )
-            source.waveformvalues_halfdt = half_values
-        if source.waveformvalues_wholedt is not None:
-            whole_values = np.zeros(grid.iterations + 1, dtype=grid.Ex.dtype)
-            for iteration in range(grid.iterations + 1):
-                time = grid.dt * iteration
-                if source.start <= time <= source.stop:
-                    whole_values[iteration] = scale * waveform.calculate_value(
-                        time - source.start,
-                        grid.dt,
-                    )
-            source.waveformvalues_wholedt = whole_values
+        for name, half in (("waveformvalues_halfdt", True), ("waveformvalues_wholedt", False)):
+            if getattr(source, name) is not None:
+                values = np.empty(grid.iterations + 1, dtype=grid.Ex.dtype)
+                sample_drive(waveform, values, grid.dt, source.start, source.stop, half=half, scale=scale)
+                setattr(source, name, values)
         source.study_scale = scale
 
     def collect_case(self, model) -> None:
@@ -602,8 +622,14 @@ class Study:
 class GPRStudy(Study):
     """Convenience API for a ``gpr`` study."""
 
-    def __init__(self, cases: Sequence[StudyCase]):
-        super().__init__("gpr", cases)
+    def __init__(
+        self,
+        cases: Sequence[StudyCase],
+        *,
+        source_path: Optional[Union[str, Path]] = None,
+        source_text: Optional[str] = None,
+    ):
+        super().__init__("gpr", cases, source_path=source_path, source_text=source_text)
 
 
 class SourceStudy(Study):
@@ -814,9 +840,7 @@ class SourceStudy(Study):
                 "scale": scale,
             }
             if hasattr(item, "coord"):
-                resolved["objects"][study_id]["position"] = [
-                    float(item.coord[index] * model.G.dl[index]) for index in range(3)
-                ]
+                resolved["objects"][study_id]["position"] = _study_position(item, model.G)
             if hasattr(item, "ID"):
                 resolved["objects"][study_id]["terminal_id"] = str(item.ID)
 
@@ -833,13 +857,13 @@ class SourceStudy(Study):
 
 
 class PlaneWaveStudy(Study):
-    """Reusable-geometry study with one rebuilt discrete plane wave per case.
+    """Reuse one geometry and vary the incident plane wave between cases.
 
-    The main Yee geometry is retained, but the auxiliary one-dimensional DPW
-    grid is deliberately reconstructed because its integer direction mapping,
-    length, projections, material profile, and PML state depend on the case.
-    Declarative NTFF monitors are reconstructed with it so their accumulated
-    DFT and incident-wave normalisation state cannot leak between cases.
+    Standalone DGTD evaluates each incident field on the same injection
+    faces or edges. FDTD rebuilds its auxiliary one-dimensional grid to
+    account for the direction, field projections and material profile.
+    Each case starts with fresh field spectra and an independent incident
+    spectrum for radar cross-section normalisation.
     """
 
     supported_types = ("plane_wave",)
@@ -1095,8 +1119,8 @@ class PortStudyResult:
         s_source: uncorrected source-plane S matrix with shape ``(F, P, P)``.
         s: gap-corrected S matrix with shape ``(F, P, P)``; its axes are
             ``(frequency, output_port, input_port)``.
-        valid_s_source: validity mask for ``s_source``.
-        valid_s: validity mask for ``s``.
+        valid_s_source (numpy.ndarray): Boolean validity mask for ``s_source``.
+        valid_s (numpy.ndarray): Boolean validity mask for ``s``.
         output_file: aggregate study HDF5 path.
     """
 
@@ -1111,6 +1135,41 @@ class PortStudyResult:
     valid_s_source: npt.NDArray[np.bool_]
     valid_s: npt.NDArray[np.bool_]
     output_file: Path
+
+    @classmethod
+    def from_hdf5(cls, filename: Union[str, Path]) -> "PortStudyResult":
+        """Load a voltage-port aggregate, preserving masks and any missing case columns."""
+
+        path = Path(filename).expanduser().resolve()
+        with h5py.File(path, "r") as source:
+            if source.attrs.get("StudyType", "") != "port":
+                raise ValueError(f"{path!s} is not an aggregate PortStudy output")
+
+            def dataset(name, shape=None):
+                data = source.get(name)
+                if not isinstance(data, h5py.Dataset):
+                    raise ValueError(f"PortStudy output '{path}' is missing dataset '{name}'")
+                if (shape is None and data.ndim != 1) or (shape is not None and data.shape != shape):
+                    raise ValueError(f"PortStudy output '{path}' has invalid shape {data.shape} for '{name}'")
+                return data
+
+            frequency = dataset("frequency")[...]
+            port_ids = tuple(dataset("port_ids").asstr()[...])
+            nports = len(port_ids)
+            matrix_shape = (len(frequency), nports, nports)
+            return cls(
+                frequency=frequency,
+                port_ids=port_ids,
+                source_ids=tuple(dataset("source_ids", (nports,)).asstr()[...]),
+                case_ids=tuple(dataset("case_ids", (nports,)).asstr()[...]),
+                reference_impedance=dataset("reference_impedance", (nports,))[...],
+                gap_correction=dataset("gap_correction_c", (len(frequency), nports))[...],
+                s_source=dataset("S_source", matrix_shape)[...],
+                s=dataset("S", matrix_shape)[...],
+                valid_s_source=dataset("valid_S_source", matrix_shape)[...].astype(bool),
+                valid_s=dataset("valid_S", matrix_shape)[...].astype(bool),
+                output_file=path,
+            )
 
 
 class PortStudy(Study):
@@ -1202,6 +1261,9 @@ class PortStudy(Study):
             missing = ", ".join(study_id for study_id in voltage_ids if study_id not in drive_ids)
             raise ValueError(f"PortStudy has no driven case for: {missing}.")
         self._case_drive_ids = drive_ids
+        self._declarations = study_identity.declarations(
+            self.cases, [*scene.grid_objects, *scene.output_objects]
+        )
 
     def apply_case(self, model) -> None:
         for monitor in getattr(model.G, "port_monitors", ()):
@@ -1258,9 +1320,31 @@ class PortStudy(Study):
         import gprMax.config as config
 
         self._bind_runtime_ports(model)
+        study_identity.bind_fdtd(self, model)
+        ordered = [self._port_monitors[study_id] for study_id in self._port_source_ids]
+        self._collect_column(
+            ordered,
+            np.dtype(config.sim_config.dtypes["float_or_double"]),
+            np.dtype(config.sim_config.dtypes["complex"]),
+        )
+
+    def collect_dgtd(self, sources, case_index):
+        """Collect directly measured volume-gap spectra on the native DGTD clock."""
+        ordered = [source._monitor for source in sources]
+        self._port_source_ids = tuple(source._study_id for source in sources)
+        self._port_ids = tuple(monitor.output_id for monitor in ordered)
+        self._current_drive_id = self._case_drive_ids[case_index]
+        for source in sources:
+            self.registry[source._study_id]._monitor = source._monitor
+        # Native voltage spectra are evaluated in double precision, independently
+        # of the precision requested for the Yee solver.
+        self._collect_column(ordered, np.dtype(float), np.dtype(complex))
+
+    def _collect_column(self, ordered, real_dtype, complex_dtype):
+        import gprMax.config as config
+
         drive_id = self._current_drive_id
         drive_index = self._port_source_ids.index(drive_id)
-        ordered = [self._port_monitors[study_id] for study_id in self._port_source_ids]
         results = [monitor.result for monitor in ordered]
         if any(result is None for result in results):
             raise RuntimeError("PortStudy results were collected before every voltage-source port finalised.")
@@ -1269,12 +1353,10 @@ class PortStudy(Study):
         for port_id, result in zip(self._port_ids[1:], results[1:]):
             if not np.array_equal(result.frequency, frequency):
                 raise ValueError(
-                    f"PortStudy port '{port_id}' has a different frequency axis; use the "
-                    "same spectrum_limit for every voltage-source port."
+                    f"PortStudy port '{port_id}' has a different frequency axis. "
+                    "Check the sampling interval and record length."
                 )
 
-        complex_dtype = np.dtype(config.sim_config.dtypes["complex"])
-        real_dtype = np.dtype(config.sim_config.dtypes["float_or_double"])
         impedances = np.asarray([monitor.reference_impedance for monitor in ordered], dtype=real_dtype)
         drive_incident = np.asarray(results[drive_index].incident_spectrum, dtype=complex_dtype)
         drive_valid = np.asarray(results[drive_index].source_valid, dtype=bool)
@@ -1288,7 +1370,7 @@ class PortStudy(Study):
             )
             ratio *= np.sqrt(impedances[drive_index] / impedances[output_index])
             column[:, output_index] = ratio
-            valid_column[:, output_index] = defined & drive_valid & np.asarray(result.mesh_valid, dtype=bool)
+            valid_column[:, output_index] = defined & drive_valid
 
         gap_correction = np.stack(
             [np.asarray(result.gap_correction, dtype=complex_dtype) for result in results], axis=1
@@ -1366,6 +1448,7 @@ class PortStudy(Study):
         case_ids = [""] * nports
         if len(self._columns) < nports and self._aggregate_output_path.exists():
             with h5py.File(self._aggregate_output_path, "r") as previous:
+                study_identity.require_match(previous, self._identity)
                 previous_ports = tuple(item.decode() for item in previous["port_ids"][...])
                 previous_sources = tuple(item.decode() for item in previous["source_ids"][...])
                 compatible = (
@@ -1398,28 +1481,35 @@ class PortStudy(Study):
                 continue
             if not np.array_equal(data["frequency"], frequency):
                 raise RuntimeError("PortStudy collected inconsistent frequency axes.")
+            if not np.array_equal(data["reference_impedance"], first["reference_impedance"]):
+                raise RuntimeError("PortStudy reference impedance changed between reused runs.")
             if not np.allclose(data["gap_correction"], first["gap_correction"], equal_nan=True):
                 raise RuntimeError("PortStudy gap correction changed between reused runs.")
             s_source[:, :, input_index] = data["column"]
             valid_source[:, :, input_index] = data["valid_column"]
             case_ids[input_index] = data["case_id"]
 
+        correct_gaps = np.any(first["gap_correction"])
         if not all(case_ids):
             missing_ports = ", ".join(self._port_ids[index] for index, case_id in enumerate(case_ids) if not case_id)
             logger.warning(
                 "PortStudy output is incomplete; no compatible prior aggregate supplied "
-                f"columns for: {missing_ports}. Corrected matrix values remain invalid."
+                f"columns for: {missing_ports}."
             )
 
-        from gprMax.ports import correct_smatrix_for_parallel_gaps
+        if correct_gaps:
+            from gprMax.ports import correct_smatrix_for_parallel_gaps
 
-        s_corrected, matrix_valid = correct_smatrix_for_parallel_gaps(
-            s_source,
-            first["gap_correction"],
-            complex_dtype,
-        )
-        matrix_valid &= first["gap_valid"] & np.all(valid_source, axis=(1, 2))
-        valid_corrected = np.broadcast_to(matrix_valid[:, np.newaxis, np.newaxis], s_source.shape).copy()
+            s_corrected, matrix_valid = correct_smatrix_for_parallel_gaps(
+                s_source, first["gap_correction"], complex_dtype
+            )
+            matrix_valid &= first["gap_valid"] & np.all(valid_source, axis=(1, 2))
+            valid_corrected = np.broadcast_to(matrix_valid[:, np.newaxis, np.newaxis], s_source.shape).copy()
+        else:
+            # Resolved feeds already measure the physical reference plane.
+            # No matrix inversion or other drive columns are needed.
+            s_corrected = s_source.copy()
+            valid_corrected = valid_source.copy()
         s_corrected[~valid_corrected] = np.nan + 1j * np.nan
 
         self.result = PortStudyResult(
@@ -1446,12 +1536,14 @@ class PortStudy(Study):
         from gprMax.ntff.conventions import FORWARD_TRANSFORM_KERNEL, PHASOR_TIME_DEPENDENCE
 
         result = self.result
-        with h5py.File(result.output_file, "w") as output:
+        with study_identity.aggregate(result.output_file, self._identity) as output:
             output.attrs["gprMax"] = __version__
             output.attrs["StudyType"] = self.type
             output.attrs["MatrixConvention"] = "S[frequency, output_port, input_port]"
             output.attrs["WaveNormalisation"] = "power_wave_real_reference_impedance"
-            output.attrs["GapCorrection"] = "multiport_diagonal_shunt_admittance"
+            output.attrs["GapCorrection"] = (
+                "multiport_diagonal_shunt_admittance" if np.any(result.gap_correction) else "none"
+            )
             output.attrs["phasor_time_sign"] = PHASOR_TIME_DEPENDENCE
             output.attrs["forward_transform_sign"] = FORWARD_TRANSFORM_KERNEL
             output.attrs["CasesCompleted"] = sum(bool(case_id) for case_id in result.case_ids)
@@ -1578,8 +1670,8 @@ class EigenmodeStudyResult:
         case_ids: identifiers of the independent excitation cases.
         s: generalized modal S matrix with shape ``(F, C, C)`` and axes
             ``(frequency, output_channel, input_channel)``.
-        power_wave_valid_s: physical propagating-power validity mask for ``s``.
-        coefficient_valid_s: generalized-coefficient validity mask for ``s``.
+        power_wave_valid_s (numpy.ndarray): Boolean mask for valid propagating power waves in ``s``.
+        coefficient_valid_s (numpy.ndarray): Boolean mask for valid generalized coefficients in ``s``.
         output_file: aggregate study HDF5 path.
         embedded_far_fields: mapping from ``transform_id/output_id`` to
             de-embedded :class:`EmbeddedFarFieldBank` objects.
@@ -1587,13 +1679,13 @@ class EigenmodeStudyResult:
             retained.
         outgoing_matrix: measured outgoing modal matrix for all cases, when
             retained.
-        power_wave_valid_matrix: physical power-wave validity for the measured
-            modal matrices.
-        coefficient_valid_wave_matrix: generalized-coefficient validity for
-            the measured modal matrices.
+        power_wave_valid_matrix (numpy.ndarray, optional): Boolean mask for
+            valid power waves in the measured modal matrices.
+        coefficient_valid_wave_matrix (numpy.ndarray, optional): Boolean mask for
+            valid generalized coefficients in the measured modal matrices.
         deembedding_condition_number: condition number of the incident-wave
             solve at each frequency.
-        deembedding_valid: validity of that solve at each frequency.
+        deembedding_valid (numpy.ndarray, optional): Boolean mask for valid de-embedding solves.
     """
 
     frequency: npt.NDArray[np.floating]
@@ -1728,6 +1820,10 @@ class ModalWeight:
     phase_deg: float = 0.0
     delay_s: float = 0.0
 
+    def __post_init__(self):
+        object.__setattr__(self, "port", modal_index(self.port, "port"))
+        object.__setattr__(self, "mode", modal_index(self.mode, "mode"))
+
 
 @dataclass(frozen=True)
 class EmbeddedFarFieldSpec:
@@ -1769,7 +1865,7 @@ class ArrayState:
             raise ValueError(f"Array state {state_id!r} requires at least one modal drive")
         if not all(isinstance(item, ModalWeight) for item in values):
             raise TypeError("Array-state drives must all be ModalWeight instances")
-        channels = [(int(item.port), int(item.mode)) for item in values]
+        channels = [(item.port, item.mode) for item in values]
         if len(channels) != len(set(channels)):
             raise ValueError(f"Array state {state_id!r} contains a duplicate port/mode drive")
         object.__setattr__(self, "id", state_id)
@@ -1855,20 +1951,39 @@ class ArrayCodebook:
         )
 
     def to_json(self, *, indent: Optional[int] = 2) -> str:
-        """Serialize the complete canonical codebook as JSON."""
+        """Return JSON text suitable for :meth:`from_json_text`."""
 
         return json.dumps(self.to_definition(), indent=indent, sort_keys=True)
 
-    @classmethod
-    def from_json(cls, filename: Union[str, Path]) -> "ArrayCodebook":
-        """Load and strictly validate a versioned JSON array codebook."""
+    def write_json(self, filename: Union[str, Path], *, indent: Optional[int] = 2) -> Path:
+        """Write the canonical UTF-8 codebook for :meth:`from_json` and return its path."""
 
         path = Path(filename).expanduser().resolve()
-        text = read_input_text(path)
+        path.write_text(self.to_json(indent=indent), encoding="utf-8")
+        return path
+
+    @classmethod
+    def from_json(cls, filename: Union[str, Path]) -> "ArrayCodebook":
+        """Read a versioned JSON array codebook from a file."""
+
+        path = Path(filename).expanduser().resolve()
+        return cls._parse_json(read_input_text(path), path)
+
+    @classmethod
+    def from_json_text(cls, text: str) -> "ArrayCodebook":
+        """Read a versioned JSON array codebook from a string."""
+
+        if not isinstance(text, str):
+            raise TypeError("ArrayCodebook.from_json_text requires a JSON string")
+        return cls._parse_json(text, None)
+
+    @classmethod
+    def _parse_json(cls, text: str, path: Optional[Path]) -> "ArrayCodebook":
         try:
             definition = json.loads(text)
         except json.JSONDecodeError as exc:
-            raise ValueError(f"Array codebook {path!s} is not valid JSON: {exc}") from exc
+            location = "" if path is None else f" {path!s}"
+            raise ValueError(f"Array codebook{location} is not valid JSON: {exc}") from exc
         if not isinstance(definition, dict):
             raise ValueError("Array codebook root must be a JSON object")
         allowed = {"schema", "description", "embedded_far_fields", "states"}
@@ -1956,7 +2071,7 @@ class EmbeddedFarFieldBank:
         sphere_weights: full-sphere solid-angle quadrature weights.
         sphere_etheta: embedded full-sphere :math:`E_\\theta` fields.
         sphere_ephi: embedded full-sphere :math:`E_\\phi` fields.
-        valid: physical modal-channel validity mask with shape ``(F, C)``.
+        valid (numpy.ndarray): Boolean mask of valid physical modal channels with shape ``(F, C)``.
         impedance: lossless exterior wave impedance in ohms.
         theta_order: full-sphere polar quadrature order.
         phi_order: full-sphere azimuthal quadrature order.
@@ -2014,7 +2129,7 @@ class ArrayFarFieldResult:
         maximum_directivity_dbi: maximum directivity in dBi.
         maximum_theta: polar angle of maximum directivity in degrees.
         maximum_phi: azimuthal angle of maximum directivity in degrees.
-        valid: frequency-bin validity mask.
+        valid (numpy.ndarray): Boolean mask of valid frequency bins.
     """
 
     transform_id: str
@@ -2055,7 +2170,7 @@ class ArrayStateResult:
         reflected_power: total reflected power in W.
         accepted_power: net accepted power in W.
         tarc: total active reflection coefficient.
-        valid: frequency-bin network validity mask.
+        valid (numpy.ndarray): Boolean mask of frequency bins with valid network results.
         far_fields: mapping from ``transform_id/output_id`` to synthesized
             :class:`ArrayFarFieldResult` objects.
     """
@@ -2087,13 +2202,16 @@ def modal_array_weights(
     """
 
     frequency = np.asarray(frequency)
-    channel_ports = np.asarray(channel_ports, dtype=np.int64)
-    channel_modes = np.asarray(channel_modes, dtype=np.int64)
+    channel_ports = np.asarray(channel_ports, dtype=object)
+    channel_modes = np.asarray(channel_modes, dtype=object)
     if frequency.ndim != 1:
         raise ValueError("Modal array frequencies must be one-dimensional.")
     if channel_ports.shape != channel_modes.shape or channel_ports.ndim != 1:
         raise ValueError("Modal channel port/mode arrays must be matching vectors.")
-    channels = {(int(port), int(mode)): index for index, (port, mode) in enumerate(zip(channel_ports, channel_modes))}
+    channels = {
+        (modal_index(port, "port"), modal_index(mode, "mode")): index
+        for index, (port, mode) in enumerate(zip(channel_ports, channel_modes))
+    }
     if len(channels) != channel_ports.size:
         raise ValueError("Modal channel port/mode pairs must be unique.")
     result = np.zeros((frequency.size, channel_ports.size), dtype=np.complex128)
@@ -2101,7 +2219,7 @@ def modal_array_weights(
     for excitation in excitations:
         if not isinstance(excitation, ModalWeight):
             raise TypeError("Modal excitations must be ModalWeight instances.")
-        channel = (int(excitation.port), int(excitation.mode))
+        channel = (excitation.port, excitation.mode)
         if channel not in channels:
             raise ValueError(f"Modal weight references unavailable port {channel[0]}, mode {channel[1]}.")
         if channel in seen:
@@ -2300,7 +2418,7 @@ class EigenmodeStudy(Study):
 
     All transverse modal anchor problems are solved during the first geometry
     build.  Later cases only synthesize an injection from those cached bases,
-    clear modal/virtual-guide state, and select a new active ``(port, mode)``.
+    clear modal and auxiliary guide state, and select a new active ``(port, mode)``.
     """
 
     supported_types = ("eigenmode",)
@@ -2323,6 +2441,7 @@ class EigenmodeStudy(Study):
             raise TypeError("EigenmodeStudy codebook must be an ArrayCodebook instance")
         self.codebook = codebook
         self._excitation = None
+        self._dgtd_banks = {}
         self._case_channels: list[tuple[int, int]] = []
         self._channels: tuple[tuple[int, int], ...] = ()
         self._runtime_grid = None
@@ -2345,6 +2464,7 @@ class EigenmodeStudy(Study):
         self._runtime_ports.clear()
         self._runtime_monitors.clear()
         self._runtime_guides.clear()
+        self._dgtd_banks.clear()
         self._waveform = None
         self._columns.clear()
         self._current_column = None
@@ -2363,7 +2483,10 @@ class EigenmodeStudy(Study):
             return
         from gprMax.user_objects.cmds_multiuse import EigenmodeExcitation, EigenmodePort
 
-        containers = [("main grid", list(scene.grid_objects) + list(scene.output_objects))]
+        root_objects = list(scene.grid_objects) + list(scene.output_objects)
+        if getattr(scene, "dgtd_domain", None) is not None:
+            root_objects.extend(scene.dgtd_domain.children)
+        containers = [("main grid", root_objects)]
         containers.extend(
             (
                 f"subgrid {subgrid.kwargs.get('id', '')!r}",
@@ -2371,6 +2494,9 @@ class EigenmodeStudy(Study):
             )
             for subgrid in scene.subgrid_objects
         )
+        if getattr(scene, "dgtd_region", None) is not None:
+            for region in scene.resolve_dgtd_regions():
+                containers.append((f"DGTD subgrid {region.id!r}", region.runtime_children))
         excitations = [
             (label, objects, item)
             for label, objects in containers
@@ -2411,11 +2537,9 @@ class EigenmodeStudy(Study):
 
         available: set[tuple[int, int]] = set()
         for port in ports:
-            port_number = int(port.kwargs["port"])
-            modes = port.kwargs.get("modes", (1,))
-            if np.isscalar(modes):
-                modes = tuple(range(1, int(modes) + 1))
-            available.update((port_number, int(mode)) for mode in modes)
+            port_number = modal_index(port.kwargs["port"], "port")
+            modes = mode_indices(port.kwargs.get("modes", (1,)))
+            available.update((port_number, mode) for mode in modes)
 
         scheduled: list[tuple[int, int]] = []
         for case in self.cases:
@@ -2442,7 +2566,7 @@ class EigenmodeStudy(Study):
                 )
             if "port" not in state.parameters or "mode" not in state.parameters:
                 raise ValueError(f"EigenmodeStudy case '{case.id}' requires both port and mode.")
-            channel = (int(state.parameters["port"]), int(state.parameters["mode"]))
+            channel = (modal_index(state.parameters["port"], "port"), modal_index(state.parameters["mode"], "mode"))
             if channel not in available:
                 raise ValueError(
                     f"EigenmodeStudy case '{case.id}' requests unavailable channel "
@@ -2458,6 +2582,9 @@ class EigenmodeStudy(Study):
             raise ValueError(
                 "EigenmodeStudy requires one case for every declared modal channel; " f"missing {missing}."
             )
+        self._declarations = study_identity.declarations(
+            self.cases, (item for _, objects in containers for item in objects)
+        )
         self._case_channels = scheduled
         self._channels = tuple(sorted(available))
         if self.codebook is not None:
@@ -2495,7 +2622,7 @@ class EigenmodeStudy(Study):
         self._runtime_guides = guides
         self._waveform = waveforms[0]
 
-    def _bind_embedded_ntff(self, grid) -> None:
+    def _bind_embedded_ntff(self, grid, native_transforms=()) -> None:
         self._embedded_bindings.clear()
         if self.codebook is not None:
             for selection in self.codebook.embedded_far_fields:
@@ -2504,6 +2631,10 @@ class EigenmodeStudy(Study):
                     for request_key, request in writer.far_requests.items():
                         if request.transform_id == selection.transform_id and request.output_id == selection.output_id:
                             matches.append((writer, request_key))
+                if selection.transform_id in native_transforms:
+                    if matches:
+                        raise ValueError(f"Ambiguous native and Yee embedded field {selection.key!r}")
+                    continue
                 if len(matches) != 1:
                     raise ValueError(
                         f"Array codebook embedded far field {selection.key!r} matched "
@@ -2516,6 +2647,46 @@ class EigenmodeStudy(Study):
 
         import gprMax.config as config
 
+        host = model.G
+        modal_owner = None
+        if getattr(host, "dgtd_region", None) is not None:
+            from gprMax.dgtd.patches import owners
+            from gprMax.dgtd.radiation_sources import active_drives
+
+            waveforms = {w.ID: w for w in host.waveforms}
+            for owner in owners(host):
+                children = owner.dgtd_region.runtime_children
+                if self._excitation in children:
+                    modal_owner = owner
+                elif any(active_drives(children, waveforms, include_planes=True)):
+                    raise ValueError("An eigenmode study requires its scheduled modal drive to be the sole excitation")
+        if modal_owner is not None:
+            from gprMax.user_objects.cmds_output import NTFFFrequencyTransform
+
+            yee_drives = (
+                "voltagesources",
+                "hertziandipoles",
+                "magneticdipoles",
+                "magneticfrillsources",
+                "transmissionlines",
+                "discreteplanewaves",
+                "networkexcitation_specs",
+                "eigenmodesources",
+            )
+            if any(getattr(grid, name, ()) for grid in (model.G, *model.subgrids) for name in yee_drives):
+                raise ValueError("A native DG port study requires its scheduled modal drive to be the sole excitation")
+            children = self.dgtd_children(
+                config.sim_config.get_scene(),
+                modal_owner.dgtd_region.runtime_children,
+                config.get_model_config(),
+                config.sim_config.current_model,
+            )
+            modal_owner.dgtd_case_children = children
+            self._runtime_grid = modal_owner
+            ids = {o.ID for o in children if isinstance(o, NTFFFrequencyTransform)}
+            _recompile_declarative_ntff(model, model.G, "EigenmodeStudy")
+            self._bind_embedded_ntff(model.G, ids)
+            return
         self._bind_runtime(model)
         grid = self._runtime_grid
         case_index = config.sim_config.current_model
@@ -2562,6 +2733,9 @@ class EigenmodeStudy(Study):
         _recompile_declarative_ntff(model, model.G, "EigenmodeStudy")
         self._bind_embedded_ntff(model.G)
 
+        self._record_activation(config.get_model_config(), case_index, port_number, mode_index)
+
+    def _record_activation(self, model_config, case_index, port_number, mode_index):
         case = self.cases[case_index]
         self._current_resolved_case = {
             "case_id": case.id,
@@ -2573,7 +2747,6 @@ class EigenmodeStudy(Study):
             },
         }
         if self._aggregate_output_path is None:
-            model_config = config.get_model_config()
             base = Path(model_config.output_file_path)
             suffix = model_config.appendmodelnumber
             if suffix and base.name.endswith(suffix):
@@ -2582,13 +2755,85 @@ class EigenmodeStudy(Study):
             # an extension and drop the suffix after the last dot.
             self._aggregate_output_path = base.with_name(base.name + "_study.h5")
 
+    def dgtd_children(self, scene, children, model_config, case_index):
+        """Select this solve's drive without changing the user's excitation."""
+        from gprMax.dgtd.plane_wave import PLANE_WAVES
+        from gprMax.user_objects.cmds_multiuse import (
+            EigenmodeExcitation,
+            HertzianDipole,
+            MagneticDipole,
+            MagneticFrillSource,
+            NetworkExcitation,
+            TransmissionLine,
+            VoltageSource,
+        )
+
+        self.bind_scene(scene)
+        other_drives = (
+            HertzianDipole,
+            MagneticDipole,
+            MagneticFrillSource,
+            NetworkExcitation,
+            TransmissionLine,
+            VoltageSource,
+            *PLANE_WAVES,
+        )
+        if any(isinstance(obj, other_drives) for obj in children):
+            raise ValueError("An eigenmode study requires its scheduled modal drive to be the sole excitation")
+        port, mode = self._case_channels[case_index]
+        self._record_activation(model_config, case_index, port, mode)
+        excitation = EigenmodeExcitation(**dict(self._excitation.kwargs, port=port, mode=mode))
+        excitation._reusable_study = True
+        excitation._dgtd_banks = self._dgtd_banks
+        return [excitation if isinstance(obj, EigenmodeExcitation) else obj for obj in children]
+
+    def collect_dgtd(self, root, case_index, embedded):
+        """Collect the same wave matrices as a Yee study from native DG port outputs."""
+        columns = {}
+        frequency = None
+        keys = {
+            "column": "S",
+            "valid": "power_wave_valid_S",
+            "coefficient_valid": "coefficient_valid_S",
+            "incident": "incident",
+            "outgoing": "outgoing",
+            "wave_valid": "power_wave_valid",
+            "coefficient_wave_valid": "coefficient_valid",
+        }
+        for port, mode in self._channels:
+            group = root[f"eigenmode_ports/port{port}"]
+            measured = group["frequency"][:]
+            if frequency is not None and not np.array_equal(measured, frequency):
+                raise ValueError("DGTD study ports must sample identical frequencies")
+            frequency = measured
+            index = list(group.attrs["ModeIndices"]).index(mode)
+            for name, dataset in keys.items():
+                columns.setdefault(name, []).append(group[dataset][index])
+        data = {name: np.stack(rows, axis=1) for name, rows in columns.items()}
+        for key, pattern in embedded.items():
+            if not np.array_equal(pattern.get("frequency", frequency), frequency):
+                raise ValueError(f"Embedded far field {key!r} and DG study ports must sample identical frequencies")
+        channel = self._case_channels[case_index]
+        data.update(frequency=frequency, case_id=self.cases[case_index].id, input_channel=channel, embedded=embedded)
+        self._columns[channel] = self._current_column = data
+
     def collect_case(self, model) -> None:
         """Collect one excitation run's complete incident/outgoing modal waves."""
 
         import gprMax.config as config
 
+        study_identity.bind_fdtd(self, model)
         grid = self._runtime_grid
         input_channel = self._case_channels[config.sim_config.current_model]
+        if getattr(grid, "dgtd_case_children", None) is not None:
+            geometry = grid.dgtd_geometry
+            geometry.native_output.seek(0)
+            with h5py.File(geometry.native_output, "r") as output:
+                frequency = output[f"eigenmode_ports/port{input_channel[0]}/frequency"][:]
+                embedded = dict(geometry.native_embedded)
+                embedded.update(self._yee_embedded_fields(frequency))
+                self.collect_dgtd(output, config.sim_config.current_model, embedded)
+            return
         first = self._runtime_monitors[self._channels[0][0]]
         frequency = np.asarray(first.result.frequency)
         complex_dtype = np.dtype(config.sim_config.dtypes["complex"])
@@ -2617,7 +2862,27 @@ class EigenmodeStudy(Study):
             monitor_coefficient_valid = monitor.result.coefficient_valid
             coefficient_wave_valid[:, output_index] = monitor_coefficient_valid[mode_position]
 
-        embedded: dict[str, dict[str, Any]] = {}
+        embedded = self._yee_embedded_fields(frequency)
+        data = {
+            "case_id": self.cases[config.sim_config.current_model].id,
+            "input_channel": input_channel,
+            "frequency": frequency.copy(),
+            "column": column,
+            "valid": valid,
+            "coefficient_valid": coefficient_valid,
+            "incident": incident,
+            "outgoing": outgoing,
+            "wave_valid": wave_valid,
+            "coefficient_wave_valid": coefficient_wave_valid,
+            "embedded": embedded,
+        }
+        self._columns[input_channel] = self._current_column = data
+
+    def _yee_embedded_fields(self, frequency):
+        import gprMax.config as config
+
+        complex_dtype = np.dtype(config.sim_config.dtypes["complex"])
+        embedded = {}
         for selection_key, (writer, request_key) in self._embedded_bindings.items():
             basis = writer.linear_far_field_basis(request_key)
             if not np.array_equal(basis.frequencies, frequency):
@@ -2654,21 +2919,7 @@ class EigenmodeStudy(Study):
                 "enclosure_radius": basis.enclosure_radius,
             }
 
-        data = {
-            "case_id": self.cases[config.sim_config.current_model].id,
-            "input_channel": input_channel,
-            "frequency": frequency.copy(),
-            "column": column,
-            "valid": valid,
-            "coefficient_valid": coefficient_valid,
-            "incident": incident,
-            "outgoing": outgoing,
-            "wave_valid": wave_valid,
-            "coefficient_wave_valid": coefficient_wave_valid,
-            "embedded": embedded,
-        }
-        self._columns[input_channel] = data
-        self._current_column = data
+        return embedded
 
     def write_hdf5(self, h5file) -> None:
         super().write_hdf5(h5file)
@@ -2701,6 +2952,8 @@ class EigenmodeStudy(Study):
     def finalise(self) -> Optional[EigenmodeStudyResult]:
         """Assemble and store the de-embedded complete modal S matrix."""
 
+        self._dgtd_banks.clear()
+
         if not self._columns or self._aggregate_output_path is None:
             return None
         first = next(iter(self._columns.values()))
@@ -2719,6 +2972,7 @@ class EigenmodeStudy(Study):
 
         if len(self._columns) < channel_count and self._aggregate_output_path.exists():
             with h5py.File(self._aggregate_output_path, "r") as previous:
+                study_identity.require_match(previous, self._identity)
                 previous_channels = tuple(
                     zip(
                         previous["channel_ports"][...].astype(int),
@@ -3006,7 +3260,7 @@ class EigenmodeStudy(Study):
         from gprMax.ntff.conventions import FORWARD_TRANSFORM_KERNEL, PHASOR_TIME_DEPENDENCE
 
         result = self.result
-        with h5py.File(result.output_file, "w") as output:
+        with study_identity.aggregate(result.output_file, self._identity) as output:
             output.attrs["gprMax"] = __version__
             output.attrs["StudyType"] = self.type
             output.attrs["MatrixConvention"] = "S[frequency, output_channel, input_channel]"
@@ -3192,7 +3446,16 @@ def preflight_study_args(args) -> Optional[Study]:
     if getattr(args, "taskfarm", False):
         raise ValueError("Studies do not yet support MPI task farming.")
     if getattr(args, "mpi", None) is not None:
-        raise ValueError("Studies do not yet support MPI domain decomposition.")
+        dg_scenes = getattr(args, "scenes", None)
+        if not (
+            dg_scenes and len(dg_scenes) == 1
+            and getattr(dg_scenes[0], "dgtd_domain", None) is not None
+            and study.type in ("gpr", "plane_wave")
+        ):
+            raise ValueError(
+                "Studies do not yet support MPI domain decomposition "
+                "outside standalone DGTD GPR and plane-wave studies."
+            )
     if isinstance(study, (PortStudy, EigenmodeStudy, PlaneWaveStudy, SourceStudy)) and getattr(
         args, "geometry_only", False
     ):
@@ -3275,6 +3538,14 @@ def _validated_state_parameters(parameters):
                 raise ValueError(f"Study parameter '{name}' must be finite.")
             parameters[name] = value
     return parameters
+
+
+def _study_position(item, grid):
+    """Report a volume feed at the centroid of its occupied voxels."""
+    volume = getattr(item, "volume", None)
+    if volume is not None:
+        return volume.centre.tolist()
+    return world_position(grid, item.coord).tolist()
 
 
 def _is_source(item: Any) -> bool:

@@ -22,7 +22,7 @@ The driving-point admittance of a network is represented by
     Y(s) = G + s C + sum(residue / (s - pole)).
 
 Each placed terminal owns only its pole states and time histories. The field
-coupling is a local correction to one electric edge; it does not allocate
+coupling is a local correction to the terminal's electric edges; it does not allocate
 dispersive state over the complete FDTD mesh.
 
 The shared model describes the network; each terminal holds independent dynamic
@@ -41,6 +41,9 @@ import numpy as np
 import numpy.typing as npt
 
 import gprMax.config as config
+from gprMax.cuda_opencl.terminal import pack_volume_edges
+from gprMax.terminal_geometry import device_axis, edge_view
+from gprMax.waveforms import sample_drive
 
 
 def _phi1(value: complex) -> complex:
@@ -200,7 +203,7 @@ class RationalNetworkModel:
 
 
 class RationalNetworkTerminal:
-    """One rational network connected to one electric Yee edge.
+    """One rational network connected to a Yee edge, path or weighted volume.
 
     ``coord`` is an integer ``(i, j, k)`` in the owning grid's field arrays;
     ``polarisation`` selects Ex, Ey or Ez. Terminal voltage uses ``-dl * E``,
@@ -223,6 +226,7 @@ class RationalNetworkTerminal:
         self.model = model
         self.coord = np.asarray(coord, dtype=np.int32)
         self.coordorigin = self.coord.copy()
+        self.span = 1
         self.polarisation = polarisation
         self.waveformID: Optional[str] = None
         self.start = 0.0
@@ -334,6 +338,7 @@ class RationalNetworkTerminal:
         self.background_relative_permittivity = float(material.er)
         self.background_conductivity = float(material.se)
         self.dl, self.area = self._edge_geometry(grid)
+        self.dl *= abs(self.span)
         self.source_coefficient = float(grid.updatecoeffsE[material_id, 4])
         if not np.isfinite(self.source_coefficient) or self.source_coefficient <= 0:
             raise ValueError(
@@ -372,7 +377,11 @@ class RationalNetworkTerminal:
                 f"network terminal {self.ID!r} has a non-real local update coefficient"
             )
         self.alpha = float(np.real(alpha_complex))
-        denominator = 1 + self.source_coefficient * self.alpha * self.dl / self.area
+        response_length = self.dl
+        if getattr(self, "volume_edges", None) is not None:
+            # Each edge both contributes to V and receives a fraction of I.
+            response_length = self.dl / self.span * np.dot(self.volume_weights, self.volume_weights)
+        denominator = 1 + self.source_coefficient * self.alpha * response_length / self.area
         if not np.isfinite(denominator) or denominator <= tolerance:
             raise ValueError(
                 f"network terminal {self.ID!r} has a singular or non-passive local update denominator"
@@ -420,17 +429,8 @@ class RationalNetworkTerminal:
         stop = min(float(self.stop), float(grid.timewindow))
         if self.start < 0 or stop <= self.start:
             raise ValueError(f"network terminal {self.ID!r} has an invalid excitation interval")
-        for iteration in range(grid.iterations + 1):
-            time = iteration * grid.dt
-            if self.start <= time <= stop:
-                self.waveform_whole[iteration] = waveform.calculate_value(
-                    time - self.start, grid.dt
-                )
-            half_time = time + 0.5 * grid.dt
-            if iteration < grid.iterations and self.start <= half_time <= stop:
-                self.waveform_half[iteration] = waveform.calculate_value(
-                    half_time - self.start, grid.dt
-                )
+        sample_drive(waveform, self.waveform_whole, grid.dt, self.start, stop)
+        sample_drive(waveform, self.waveform_half, grid.dt, self.start, stop, half=True)
         self.waveform_whole *= self.study_scale
         self.waveform_half *= self.study_scale
 
@@ -483,8 +483,19 @@ class RationalNetworkTerminal:
             self.coeff_full_old,
             self.states,
             field,
+            "xyz".index(self.polarisation),
+            self.span,
+            getattr(self, "volume_edges", None),
+            getattr(self, "volume_weights", None),
         )
-        self.voltage[iteration + 1] = -self.dl * field[self.xcoord, self.ycoord, self.zcoord]
+        if getattr(self, "volume_edges", None) is not None:
+            self.voltage[iteration + 1] = -self.dl / self.span * np.dot(
+                self.volume_weights, field[tuple(self.volume_edges.T)]
+            )
+        elif self.span == 1:
+            self.voltage[iteration + 1] = -self.dl * field[self.xcoord, self.ycoord, self.zcoord]
+        else:
+            self.voltage[iteration + 1] = -self.dl * edge_view(field, self).sum() / self.span
         self.network_current[iteration] = current
         self.generator_voltage[iteration] = self.waveform_half[iteration]
 
@@ -544,14 +555,13 @@ def rational_network_host_arrays(terminals, grid) -> dict[str, np.ndarray]:
     state_imag = np.zeros(pole_storage, dtype=real_dtype)
 
     offset = 0
-    polarisation_index = {"x": 0, "y": 1, "z": 2}
     for index, terminal in enumerate(terminals):
         pole_count = len(terminal.model.poles)
         info[index] = (
             terminal.xcoord,
             terminal.ycoord,
             terminal.zcoord,
-            polarisation_index[terminal.polarisation],
+            device_axis(terminal),
             offset,
             pole_count,
         )
@@ -578,6 +588,7 @@ def rational_network_host_arrays(terminals, grid) -> dict[str, np.ndarray]:
             state_imag[section] = np.imag(terminal.states)
         offset += pole_count
 
+    info, params = pack_volume_edges(terminals, info, params, stride=6)
     return {
         "info": info,
         "params": params,

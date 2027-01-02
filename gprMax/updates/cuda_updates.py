@@ -75,6 +75,11 @@ CUDA_THREAD_INDEX = "size_t i = (size_t)blockIdx.x * (size_t)blockDim.x + " "(si
 class CUDAUpdates(Updates[CUDAGrid]):
     """Defines update functions for GPU-based (CUDA) solver."""
 
+    impedance = None
+    _update_split_magnetic = None
+    _split_outputs = None
+    modal_corrections = None
+
     def __init__(self, G: CUDAGrid, shared=None):
         """
         Args:
@@ -140,6 +145,9 @@ class CUDAUpdates(Updates[CUDAGrid]):
         # Initialise arrays on GPU, prepare kernels, and get kernel functions
         self._set_macros()
         self._set_field_knls()
+        surfaces = getattr(self.grid, "impedance_surfaces", None)
+        if surfaces is not None and (surfaces.edge_count or self.grid.split_outputs is not None):
+            self._set_impedance_knls()
         if "pmc" in self.grid.symmetry_boundaries.values():
             self._set_symmetry_boundary_knl()
         if self.grid.pmls["slabs"]:
@@ -213,8 +221,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
         self.knl_common = self.env.get_template("knl_common_cuda.tmpl").render(
             REAL=config.sim_config.dtypes["C_float_or_double"],
             DRUDELORENTZ=self.grid.drudelorentz,
-            N_updatecoeffsE=self.grid.updatecoeffsE.size,
-            N_updatecoeffsH=self.grid.updatecoeffsH.size,
+            N_updatecoeffsE=self.bulk_coefficients.updatecoeffsE.size,
+            N_updatecoeffsH=self.bulk_coefficients.updatecoeffsH.size,
             NY_MATCOEFFS=self.grid.updatecoeffsE.shape[1],
             NY_MATDISPCOEFFS=NY_MATDISPCOEFFS,
             NX_FIELDS=self.grid.nx + 1,
@@ -293,6 +301,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
         # Set blocks per grid and initialise field arrays on GPU
         self.grid.set_blocks_per_grid()
         self.grid.htod_geometry_arrays()
+        if self.bulk_coefficients is not self.grid:
+            self.bulk_coefficients.ID_dev = self.grid.gpuarray.to_gpu(self.bulk_coefficients.ID)
         self.grid.htod_field_arrays()
         if self.grid.maxpoles > 0:
             self.grid.htod_dispersive_arrays()
@@ -501,6 +511,30 @@ class CUDAUpdates(Updates[CUDAGrid]):
             "update_transmission_line_electric"
         )
 
+    def _set_impedance_knls(self):
+        """Pack the boundary once, sharing driven edges across modal sources."""
+        from .cuda_impedance import CUDAImpedance
+        from .cuda_modal import ModalCorrections
+        from .modal_geometry import modal_projections
+
+        projections, driven = modal_projections(self.grid)
+        self.impedance = CUDAImpedance(self, driven=driven)
+        self._update_split_magnetic = self.impedance.magnetic
+        plan = self.grid.split_outputs
+        if plan is not None:
+            from .cuda_impedance import CUDASplitOutputs
+
+            needed = self.grid.split_output_device_bytes
+            free = self.drv.mem_get_info()[0]
+            if needed > free:
+                logger.warning(
+                    "Split field outputs require %s on CUDA, with %s free.",
+                    humanize.naturalsize(needed), humanize.naturalsize(free),
+                )
+            self._split_outputs = CUDASplitOutputs(self, plan)
+        if projections:
+            self.modal_corrections = ModalCorrections(self, projections)
+
     def _set_eigenmode_source_knls(self):
         """Upload modal bases and compile device TF/SF source kernels."""
 
@@ -510,6 +544,16 @@ class CUDAUpdates(Updates[CUDAGrid]):
         self.grid.htod_mat_coeff_arrays()
         for source in self.grid.eigenmodesources:
             prepare_device_eigenmode_source(source, "cuda")
+        # Adaptive anchor counts are known only after the grid memory estimate.
+        blocks = [
+            s.device_envelopes.device.nbytes
+            for s in self.grid.eigenmodesources if s.device_envelopes is not None
+        ]
+        if blocks:
+            logger.info(
+                "[%s] Broadband modal envelopes use %s on CUDA and up to %s for host staging.",
+                self.grid.name, humanize.naturalsize(sum(blocks)), humanize.naturalsize(max(blocks)),
+            )
         self.eigenmode_tpb = (128, 1, 1)
         magnetic = self._build_knl(
             knl_eigenmode.update_eigenmode_magnetic,
@@ -525,12 +569,15 @@ class CUDAUpdates(Updates[CUDAGrid]):
         )
         module = self.source_module(electric, options=config.sim_config.devices["nvcc_opts"])
         self.update_eigenmode_electric_dev = module.get_function("update_eigenmode_electric")
+        for kernel in (self.update_eigenmode_magnetic_dev, self.update_eigenmode_electric_dev):
+            kernel.prepare("i" * 9 + self.grid.Ex.dtype.char + "P" * 7)
 
     def _set_eigenmode_monitor_knl(self):
         """Upload modal projection bases and compile the DFT kernel."""
 
         for monitor in self.grid.eigenmodeports:
             prepare_device_eigenmode_monitor(monitor, "cuda")
+            monitor.cuda_dft_args = self._eigenmode_dft_arguments(monitor)
         source = self._build_knl(
             knl_eigenmode.accumulate_eigenmode_dft,
             self.subs_name_args,
@@ -538,10 +585,53 @@ class CUDAUpdates(Updates[CUDAGrid]):
         )
         module = self.source_module(source, options=config.sim_config.devices["nvcc_opts"])
         self.accumulate_eigenmode_dft_dev = module.get_function("accumulate_eigenmode_dft")
+        self.accumulate_eigenmode_dft_dev.prepare(
+            "i" * 10 + self.grid.Ex.dtype.char * 2 + "i" + "P" * 24
+        )
+
+    def _eigenmode_dft_arguments(self, monitor):
+        """Bind one launch per aperture. All pointers remain valid for this run."""
+        owner = monitor.owner
+        nf, nm = monitor.electric_dft.shape
+        arrays = monitor.device_arrays
+        buffers = (
+            "electric_phase", "magnetic_phase", "phase_step",
+            "conj_eu", "conj_ev", "conj_hu", "conj_hv", "electric_dft", "magnetic_dft",
+        )
+        return (
+            (nf * nm, 1, 1),
+            (128, 1, 1),
+            nf,
+            nm,
+            owner.normal_axis,
+            1 if owner.direction == "+" else -1,
+            monitor.magnetic_side,
+            *owner.transverse_start,
+            *owner.transverse_stop,
+            owner.plane_index,
+            self.grid.dt,
+            monitor.measure,
+            monitor.handedness,
+            *(arrays[f"{name}_{part}"].gpudata for name in buffers for part in ("real", "imag")),
+            self.grid.Ex_dev.gpudata,
+            self.grid.Ey_dev.gpudata,
+            self.grid.Ez_dev.gpudata,
+            self.grid.Hx_dev.gpudata,
+            self.grid.Hy_dev.gpudata,
+            self.grid.Hz_dev.gpudata,
+        )
 
     def _set_virtual_waveguide_knls(self):
         """Compile aperture coupling kernels for auxiliary device grids."""
 
+        if any(guide._impedance_edges for guide in self.grid.virtual_waveguides):
+            from .cuda_modal import ImpedanceApertures
+
+            self.impedance_apertures = ImpedanceApertures(self)
+        if any(guide._dispersive_aperture for guide in self.grid.virtual_waveguides):
+            from .cuda_modal import DispersiveApertures
+
+            self.dispersive_apertures = DispersiveApertures(self)
         self.virtual_tpb = (128, 1, 1)
         for specification, attribute, name in (
             (
@@ -1279,8 +1369,9 @@ class CUDAUpdates(Updates[CUDAGrid]):
         """
 
         # Check if coefficient arrays will fit on constant memory of GPU
+        coeff = self.bulk_coefficients
         if (
-            self.grid.updatecoeffsE.nbytes + self.grid.updatecoeffsH.nbytes
+            coeff.updatecoeffsE.nbytes + coeff.updatecoeffsH.nbytes
             > config.get_model_config().device["dev"].total_constant_memory
         ):
             device = config.get_model_config().device["dev"]
@@ -1293,11 +1384,13 @@ class CUDAUpdates(Updates[CUDAGrid]):
 
         updatecoeffsE = knlE.get_global("updatecoeffsE")[0]
         updatecoeffsH = knlH.get_global("updatecoeffsH")[0]
-        self.drv.memcpy_htod(updatecoeffsE, self.grid.updatecoeffsE)
-        self.drv.memcpy_htod(updatecoeffsH, self.grid.updatecoeffsH)
+        self.drv.memcpy_htod(updatecoeffsE, coeff.updatecoeffsE)
+        self.drv.memcpy_htod(updatecoeffsH, coeff.updatecoeffsH)
 
     def store_outputs(self, iteration):
         """Stores field component values for every receiver."""
+        if self._split_outputs is not None:
+            self._split_outputs.store(iteration)
         if self.grid.rxs:
             self.store_outputs_dev(
                 np.int32(len(self.grid.rxs)),
@@ -1392,7 +1485,7 @@ class CUDAUpdates(Updates[CUDAGrid]):
             np.int32(self.grid.nx),
             np.int32(self.grid.ny),
             np.int32(self.grid.nz),
-            self.grid.ID_dev.gpudata,
+            self.bulk_coefficients.ID_dev.gpudata,
             self.grid.Hx_dev.gpudata,
             self.grid.Hy_dev.gpudata,
             self.grid.Hz_dev.gpudata,
@@ -1402,6 +1495,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
             block=self.grid.tpb,
             grid=self.grid.bpg,
         )
+        if self._update_split_magnetic is not None:
+            self._update_split_magnetic()
 
     def observe_ntff_electric(self, iteration):
         """Collect electric frequency- and time-domain KSIR data on CUDA."""
@@ -1427,57 +1522,13 @@ class CUDAUpdates(Updates[CUDAGrid]):
     def observe_eigenmode_ports(self, iteration):
         """Project modal port fields and accumulate DFTs on CUDA."""
 
-        real = config.sim_config.dtypes["float_or_double"]
         for monitor in self.grid.eigenmodeports:
             if iteration != monitor._next_iteration:
                 raise RuntimeError(
                     f"expected eigenmode DFT iteration {monitor._next_iteration}, "
                     f"received {iteration}"
                 )
-            owner = monitor.owner
-            arrays = monitor.device_arrays
-            nf, nm = monitor.electric_dft.shape
-            self.accumulate_eigenmode_dft_dev(
-                np.int32(nf),
-                np.int32(nm),
-                np.int32(owner.normal_axis),
-                np.int32(1 if owner.direction == "+" else -1),
-                np.int32(monitor.magnetic_side),
-                np.int32(owner.transverse_start[0]),
-                np.int32(owner.transverse_start[1]),
-                np.int32(owner.transverse_stop[0]),
-                np.int32(owner.transverse_stop[1]),
-                np.int32(owner.plane_index),
-                real(self.grid.dt),
-                real(monitor.measure),
-                np.int32(monitor.handedness),
-                arrays["electric_phase_real"].gpudata,
-                arrays["electric_phase_imag"].gpudata,
-                arrays["magnetic_phase_real"].gpudata,
-                arrays["magnetic_phase_imag"].gpudata,
-                arrays["phase_step_real"].gpudata,
-                arrays["phase_step_imag"].gpudata,
-                arrays["conj_eu_real"].gpudata,
-                arrays["conj_eu_imag"].gpudata,
-                arrays["conj_ev_real"].gpudata,
-                arrays["conj_ev_imag"].gpudata,
-                arrays["conj_hu_real"].gpudata,
-                arrays["conj_hu_imag"].gpudata,
-                arrays["conj_hv_real"].gpudata,
-                arrays["conj_hv_imag"].gpudata,
-                arrays["electric_dft_real"].gpudata,
-                arrays["electric_dft_imag"].gpudata,
-                arrays["magnetic_dft_real"].gpudata,
-                arrays["magnetic_dft_imag"].gpudata,
-                self.grid.Ex_dev.gpudata,
-                self.grid.Ey_dev.gpudata,
-                self.grid.Ez_dev.gpudata,
-                self.grid.Hx_dev.gpudata,
-                self.grid.Hy_dev.gpudata,
-                self.grid.Hz_dev.gpudata,
-                block=(128, 1, 1),
-                grid=(int(np.ceil(nf / 128)), 1, 1),
-            )
+            self.accumulate_eigenmode_dft_dev.prepared_call(*monitor.cuda_dft_args)
             monitor._next_iteration += 1
             reanchor_device_eigenmode_monitor(monitor, self.grid, "cuda")
 
@@ -1551,40 +1602,51 @@ class CUDAUpdates(Updates[CUDAGrid]):
             )
 
     def _launch_eigenmode_source(self, source, iteration, magnetic):
-        nu, nv = np.asarray(source.transverse_stop) - np.asarray(source.transverse_start)
-        npoints = int((nu + 1) * (nv + 1))
+        profiles = source.device_electric_profiles if magnetic else source.device_magnetic_profiles
+        npoints = profiles.shape[2] * profiles.shape[3]
         block = self.eigenmode_tpb
-        launch_grid = (int(np.ceil(npoints / block[0])), 1, 1)
+        launch_grid = ((npoints + block[0] - 1) // block[0], 1, 1)
         kernel = (
             self.update_eigenmode_magnetic_dev if magnetic else self.update_eigenmode_electric_dev
         )
-        profiles = source.device_electric_profiles if magnetic else source.device_magnetic_profiles
         fields = (
             (self.grid.Hx_dev, self.grid.Hy_dev, self.grid.Hz_dev)
             if magnetic
             else (self.grid.Ex_dev, self.grid.Ey_dev, self.grid.Ez_dev)
         )
         coefficients = self.grid.updatecoeffsH_dev if magnetic else self.grid.updatecoeffsE_dev
-        real = config.sim_config.dtypes["float_or_double"]
-        for basis, envelope in eigenmode_source_envelopes(source, self.grid, iteration, magnetic):
-            kernel(
-                np.int32(npoints),
-                np.int32(source.normal_axis),
-                np.int32(1 if source.direction == "+" else -1),
-                np.int32(source.transverse_start[0]),
-                np.int32(source.transverse_start[1]),
-                np.int32(source.transverse_stop[0]),
-                np.int32(source.transverse_stop[1]),
-                np.int32(source.plane_index),
-                np.int32(basis),
-                real(envelope),
-                profiles.gpudata,
-                coefficients.gpudata,
-                self.grid.ID_dev.gpudata,
-                *(field.gpudata for field in fields),
-                block=block,
-                grid=launch_grid,
-            )
+        envelopes = source.device_envelopes
+        if envelopes is None:
+            single = next(eigenmode_source_envelopes(source, self.grid, iteration, magnetic), None)
+            if single is None:
+                return
+            bases, amplitude, weights = 1, single[1], 0
+        else:
+            weights = envelopes.weights(source, iteration, magnetic, self.grid.dt)
+            if weights is None:
+                return
+            bases, amplitude = envelopes.bases, 0.0
+        kernel.prepared_call(
+            launch_grid,
+            block,
+            npoints,
+            source.normal_axis,
+            1 if source.direction == "+" else -1,
+            source.transverse_start[0],
+            source.transverse_start[1],
+            source.transverse_stop[0],
+            source.transverse_stop[1],
+            source.plane_index,
+            bases,
+            amplitude,
+            weights,
+            profiles.gpudata,
+            coefficients.gpudata,
+            self.grid.ID_dev.gpudata,
+            *(field.gpudata for field in fields),
+        )
+        if not magnetic and self.modal_corrections is not None:
+            self.modal_corrections.add(source, 3 * npoints, bases, amplitude, weights)
 
     def update_eigenmode_sources_magnetic(self, iteration):
         for source in self.grid.eigenmodesources:
@@ -1642,6 +1704,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
             *aux_h,
         )
         nrear = guide._rear_clear_points(magnetic=True)
+        if not nrear:
+            return
         self._virtual_launch(
             self.clear_virtual_magnetic_dev,
             nrear,
@@ -1679,6 +1743,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
                 guide.aux_grid.Hz_dev,
             )
         )
+        if guide._dispersive_aperture:
+            self.dispersive_apertures.save(guide, aux_fields)
         self._virtual_launch(
             self.couple_virtual_electric_dev,
             nface,
@@ -1689,16 +1755,20 @@ class CUDAUpdates(Updates[CUDAGrid]):
             *aux_fields,
         )
         nrear = guide._rear_clear_points(magnetic=False)
-        self._virtual_launch(
-            self.clear_virtual_electric_dev,
-            nrear,
-            *self._virtual_scalars(guide, nrear),
-            *(field.gpudata for field in (self.grid.Ex_dev, self.grid.Ey_dev, self.grid.Ez_dev)),
-            *(
-                field.gpudata
-                for field in (guide.aux_grid.Ex_dev, guide.aux_grid.Ey_dev, guide.aux_grid.Ez_dev)
-            ),
-        )
+        # An exterior port has no rear cells. Its aperture still needs
+        # the material update and must publish the corrected E to both grids.
+        if nrear:
+            self._virtual_launch(
+                self.clear_virtual_electric_dev,
+                nrear,
+                *self._virtual_scalars(guide, nrear),
+                *main_fields[:3],
+                *aux_fields[:3],
+            )
+        if guide._dispersive_aperture:
+            self.dispersive_apertures.update(guide, main_fields, aux_fields)
+        if guide._impedance_edges:
+            self.impedance_apertures.update(guide, main_fields, aux_fields)
 
     def update_electric_a(self):
         """Updates electric field components."""
@@ -1708,7 +1778,7 @@ class CUDAUpdates(Updates[CUDAGrid]):
                 np.int32(self.grid.nx),
                 np.int32(self.grid.ny),
                 np.int32(self.grid.nz),
-                self.grid.ID_dev.gpudata,
+                self.bulk_coefficients.ID_dev.gpudata,
                 self.grid.Ex_dev.gpudata,
                 self.grid.Ey_dev.gpudata,
                 self.grid.Ez_dev.gpudata,
@@ -1811,6 +1881,8 @@ class CUDAUpdates(Updates[CUDAGrid]):
 
     def update_electric_pml(self):
         """Updates electric field components with the PML correction."""
+        if self.impedance is not None:
+            self.impedance.before_pml()
         for pml in self.grid.pmls["slabs"]:
             pml.update_electric()
 
@@ -2971,6 +3043,11 @@ class CUDAUpdates(Updates[CUDAGrid]):
                 grid=self.grid.bpg,
             )
 
+    def update_impedance_surfaces(self):
+        """Advance the impedance-owned tangential edges and their pole states."""
+        if self.impedance is not None:
+            self.impedance.update()
+
     def update_network_terminals(self, iteration):
         """Apply sparse rational-network corrections entirely on CUDA."""
 
@@ -3014,18 +3091,10 @@ class CUDAUpdates(Updates[CUDAGrid]):
         self.iterstart.record()
         self.iterstart.synchronize()
 
-    def calculate_memory_used(self, iteration):
-        """Calculates memory used on last iteration.
-
-        Args:
-            iteration: int for iteration number.
-
-        Returns:
-            Memory (RAM) used on GPU.
-        """
-        if iteration == self.grid.iterations - 1:
-            # Total minus free memory in current context
-            return self.drv.mem_get_info()[1] - self.drv.mem_get_info()[0]
+    def calculate_memory_used(self):
+        """Return memory in use in the current context when stepping ends."""
+        free, total = self.drv.mem_get_info()
+        return total - free
 
     def calculate_solve_time(self):
         """Calculates solving time for model."""
@@ -3035,6 +3104,15 @@ class CUDAUpdates(Updates[CUDAGrid]):
 
     def finalise(self):
         """Copies data from GPU back to CPU to save to file(s)."""
+        if self._split_outputs is not None:
+            self._split_outputs.download()
+        if self.impedance is not None:
+            self.impedance.download()
+        for guide in getattr(self.grid, "virtual_waveguides", ()):
+            impedance = getattr(guide.aux_updates, "impedance", None)
+            if impedance is not None:
+                impedance.download()
+
         collector = getattr(self, "ntff_collector", None)
         if collector is not None:
             collector.finalise()

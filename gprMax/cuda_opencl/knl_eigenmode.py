@@ -22,7 +22,7 @@ from string import Template
 
 def _arguments(name, fields, backend):
     qualifiers = {
-        "cuda": ("__global__ void", "const $REAL* __restrict__", "$REAL*", ""),
+        "cuda": ("__global__ void", "const $REAL* __restrict__", "$REAL* __restrict__", ""),
         "opencl": ("", "__global const $REAL* restrict", "__global $REAL*", ""),
         "metal": (
             "kernel void",
@@ -52,8 +52,13 @@ def _arguments(name, fields, backend):
         f"{scalar} u1",
         f"{scalar} v1",
         f"{scalar} plane_index",
-        f"{scalar} basis",
-        f"{scalar_real} envelope",
+        *(
+            ["int bases", "$REAL amplitude", f"{const_real} weights"]
+            if backend == "cuda"
+            else [f"{scalar} bases", f"{scalar} weight_offset", f"{const_real} weights"]
+            if backend == "metal"
+            else [f"{scalar} basis", f"{scalar_real} envelope"]
+        ),
         f"{const_real} profile",
         f"{const_real} material_coeffs",
         f"{id_pointer} ID",
@@ -80,12 +85,21 @@ update_eigenmode_magnetic = {
         int local_v = i - local_u * stride_v;
         int nu = u1 - u0;
         int profile_plane = (nu + 1) * (nv + 1);
-        int profile_offset = basis * 3 * profile_plane;
         int u = u0 + local_u;
         int v = v0 + local_v;
         int x, y, z, target, material;
         $REAL coefficient;
 
+#if defined(__CUDACC__) || defined(__METAL_VERSION__)
+        for (int basis = 0; basis < bases; ++basis) {
+#ifdef __METAL_VERSION__
+            $REAL envelope = weights[weight_offset + basis];
+#else
+            $REAL envelope = weights ? weights[basis] : amplitude;
+#endif
+            if (envelope == 0) continue;
+#endif
+        int profile_offset = basis * 3 * profile_plane;
         if (normal_axis == 0) {
             target = plane_index - (direction_sign > 0 ? 1 : 0);
             x = target; y = u; z = v;
@@ -134,6 +148,9 @@ update_eigenmode_magnetic = {
                     * profile[profile_offset + profile_plane + local_u * stride_v + local_v];
             }
         }
+#if defined(__CUDACC__) || defined(__METAL_VERSION__)
+        }
+#endif
     }
 """
     ),
@@ -154,12 +171,21 @@ update_eigenmode_electric = {
         int local_v = i - local_u * stride_v;
         int nu = u1 - u0;
         int profile_plane = (nu + 1) * (nv + 1);
-        int profile_offset = basis * 3 * profile_plane;
         int u = u0 + local_u;
         int v = v0 + local_v;
         int x, y, z, material;
         $REAL coefficient;
 
+#if defined(__CUDACC__) || defined(__METAL_VERSION__)
+        for (int basis = 0; basis < bases; ++basis) {
+#ifdef __METAL_VERSION__
+            $REAL envelope = weights[weight_offset + basis];
+#else
+            $REAL envelope = weights ? weights[basis] : amplitude;
+#endif
+            if (envelope == 0) continue;
+#endif
+        int profile_offset = basis * 3 * profile_plane;
         if (normal_axis == 0) {
             x = plane_index; y = u; z = v;
             if (local_u <= nu && local_v < nv) {
@@ -205,6 +231,9 @@ update_eigenmode_electric = {
                     * profile[profile_offset + profile_plane + local_u * stride_v + local_v];
             }
         }
+#if defined(__CUDACC__) || defined(__METAL_VERSION__)
+        }
+#endif
     }
 """
     ),
@@ -299,22 +328,52 @@ accumulate_eigenmode_dft = {
             device $REAL* magnetic_dft_real, device $REAL* magnetic_dft_imag,
             device const $REAL* Ex, device const $REAL* Ey, device const $REAL* Ez,
             device const $REAL* Hx, device const $REAL* Hy, device const $REAL* Hz,
-            uint i [[thread_position_in_grid]])
+            uint group [[threadgroup_position_in_grid]],
+            uint thread_id [[thread_index_in_threadgroup]],
+            uint width [[threads_per_threadgroup]],
+            uint lane [[thread_index_in_simdgroup]],
+            uint simd_group [[simdgroup_index_in_threadgroup]],
+            uint simd_groups [[simdgroups_per_threadgroup]])
         """
     ),
     "func": Template(
         """
-    $CUDA_IDX
     $METAL_DFT_PARAMETERS
+#ifdef __CUDACC__
+    // One block per (frequency, mode), with consecutive threads reading
+    // neighbouring samples. Each block has an independent phase accumulator.
+    const int i = blockIdx.x / NM;
+    const int phase = blockIdx.x;
+#elif defined(__METAL_VERSION__)
+    const int i = group / NM;
+    const int phase = group;
+#else
+    $CUDA_IDX
+    const int phase = i;
+#endif
     if (i < NF) {
         int nu = u1 - u0;
         int nv = v1 - v0;
         int hplane = direction_sign * magnetic_side > 0 ? plane_index : plane_index - 1;
         $REAL factor = ($REAL)0.5 * handedness * measure * dt;
+#if defined(__CUDACC__) || defined(__METAL_VERSION__)
+        {
+            const int mode = phase - i * NM;
+#else
         for (int mode = 0; mode < NM; mode++) {
+#endif
             $REAL esr=0, esi=0, msr=0, msi=0;
+#if defined(__CUDACC__) || defined(__METAL_VERSION__)
+#ifdef __CUDACC__
+            const int thread_id = threadIdx.x, width = blockDim.x;
+#endif
+            for (size_t sample=thread_id; sample < (size_t)nu * nv; sample += width) {
+                    int u = sample / nv;
+                    int v = sample - u * nv;
+#else
             for (int u=0; u<nu; u++) {
                 for (int v=0; v<nv; v++) {
+#endif
                     $REAL eu,ev,hu,hv;
                     if(normal_axis==0){eu=($REAL)0.5*(Ey[IDX3D_FIELDS(plane_index,u0+u,v0+v)]+Ey[IDX3D_FIELDS(plane_index,u0+u,v0+v+1)]);ev=($REAL)0.5*(Ez[IDX3D_FIELDS(plane_index,u0+u,v0+v)]+Ez[IDX3D_FIELDS(plane_index,u0+u+1,v0+v)]);hu=($REAL)0.5*(Hy[IDX3D_FIELDS(hplane,u0+u,v0+v)]+Hy[IDX3D_FIELDS(hplane,u0+u+1,v0+v)]);hv=($REAL)0.5*(Hz[IDX3D_FIELDS(hplane,u0+u,v0+v)]+Hz[IDX3D_FIELDS(hplane,u0+u,v0+v+1)]);}
                     else if(normal_axis==1){eu=($REAL)0.5*(Ex[IDX3D_FIELDS(u0+u,plane_index,v0+v)]+Ex[IDX3D_FIELDS(u0+u,plane_index,v0+v+1)]);ev=($REAL)0.5*(Ez[IDX3D_FIELDS(u0+u,plane_index,v0+v)]+Ez[IDX3D_FIELDS(u0+u+1,plane_index,v0+v)]);hu=($REAL)0.5*(Hx[IDX3D_FIELDS(u0+u,hplane,v0+v)]+Hx[IDX3D_FIELDS(u0+u+1,hplane,v0+v)]);hv=($REAL)0.5*(Hz[IDX3D_FIELDS(u0+u,hplane,v0+v)]+Hz[IDX3D_FIELDS(u0+u,hplane,v0+v+1)]);}
@@ -325,19 +384,63 @@ accumulate_eigenmode_dft = {
                     msr += direction_sign*(conj_eu_real[p]*hv-conj_ev_real[p]*hu);
                     msi += direction_sign*(conj_eu_imag[p]*hv-conj_ev_imag[p]*hu);
                 }
+#ifdef __CUDACC__
+            // Sum within each warp, then combine the warp totals in warp 0.
+            __shared__ $REAL partial[4][32];
+            const int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+            for (int offset = 16; offset; offset >>= 1) {
+                esr += __shfl_down_sync(0xffffffff, esr, offset);
+                esi += __shfl_down_sync(0xffffffff, esi, offset);
+                msr += __shfl_down_sync(0xffffffff, msr, offset);
+                msi += __shfl_down_sync(0xffffffff, msi, offset);
             }
+            if (lane == 0) {
+                partial[0][warp] = esr;
+                partial[1][warp] = esi;
+                partial[2][warp] = msr;
+                partial[3][warp] = msi;
+            }
+            __syncthreads();
+            if (warp) return;
+            esr = esi = msr = msi = 0;
+            if (lane < blockDim.x / 32) {
+                esr = partial[0][lane];
+                esi = partial[1][lane];
+                msr = partial[2][lane];
+                msi = partial[3][lane];
+            }
+            for (int offset = blockDim.x / 64; offset; offset >>= 1) {
+                esr += __shfl_down_sync(0xffffffff, esr, offset);
+                esi += __shfl_down_sync(0xffffffff, esi, offset);
+                msr += __shfl_down_sync(0xffffffff, msr, offset);
+                msi += __shfl_down_sync(0xffffffff, msi, offset);
+            }
+            if (lane) return;
+#elif defined(__METAL_VERSION__)
+            // A threadgroup has at most 128 threads. Its first thread
+            // combines the four SIMD totals on Apple Silicon.
+            threadgroup float4 partial[128];
+            float4 total = simd_sum(float4(esr, esi, msr, msi));
+            if (!lane) partial[simd_group] = total;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            if (thread_id) return;
+            for (uint j = 1; j < simd_groups; ++j) total += partial[j];
+            esr = total.x; esi = total.y; msr = total.z; msi = total.w;
+#else
+            }
+#endif
             int out=i*NM+mode;
-            electric_dft_real[out]+=factor*(electric_phase_real[i]*esr-electric_phase_imag[i]*esi);
-            electric_dft_imag[out]+=factor*(electric_phase_real[i]*esi+electric_phase_imag[i]*esr);
-            magnetic_dft_real[out]+=factor*(magnetic_phase_real[i]*msr-magnetic_phase_imag[i]*msi);
-            magnetic_dft_imag[out]+=factor*(magnetic_phase_real[i]*msi+magnetic_phase_imag[i]*msr);
+            electric_dft_real[out]+=factor*(electric_phase_real[phase]*esr-electric_phase_imag[phase]*esi);
+            electric_dft_imag[out]+=factor*(electric_phase_real[phase]*esi+electric_phase_imag[phase]*esr);
+            magnetic_dft_real[out]+=factor*(magnetic_phase_real[phase]*msr-magnetic_phase_imag[phase]*msi);
+            magnetic_dft_imag[out]+=factor*(magnetic_phase_real[phase]*msi+magnetic_phase_imag[phase]*msr);
         }
-        $REAL er=electric_phase_real[i],ei=electric_phase_imag[i];
-        electric_phase_real[i]=er*phase_step_real[i]-ei*phase_step_imag[i];
-        electric_phase_imag[i]=er*phase_step_imag[i]+ei*phase_step_real[i];
-        $REAL mr=magnetic_phase_real[i],mi=magnetic_phase_imag[i];
-        magnetic_phase_real[i]=mr*phase_step_real[i]-mi*phase_step_imag[i];
-        magnetic_phase_imag[i]=mr*phase_step_imag[i]+mi*phase_step_real[i];
+        $REAL er=electric_phase_real[phase],ei=electric_phase_imag[phase];
+        electric_phase_real[phase]=er*phase_step_real[i]-ei*phase_step_imag[i];
+        electric_phase_imag[phase]=er*phase_step_imag[i]+ei*phase_step_real[i];
+        $REAL mr=magnetic_phase_real[phase],mi=magnetic_phase_imag[phase];
+        magnetic_phase_real[phase]=mr*phase_step_real[i]-mi*phase_step_imag[i];
+        magnetic_phase_imag[phase]=mr*phase_step_imag[i]+mi*phase_step_real[i];
     }
 """
     ),

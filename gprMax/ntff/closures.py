@@ -336,6 +336,7 @@ def resolve_closure(
     grid_size: Sequence[int],
     grid_spacing: Sequence[float],
     real_dtype=None,
+    *, grid_origin=(0.0, 0.0, 0.0),
 ) -> ResolvedKSIRClosure:
     """Resolve a public closure policy against actual grid boundaries."""
 
@@ -425,7 +426,7 @@ def resolve_closure(
         if face not in requested:
             continue
         axis, sign = _FACE_AXIS_SIGN[face]
-        coordinate = 0.0 if sign < 0 else size_values[axis] * spacing[axis]
+        coordinate = grid_origin[axis] + (0.0 if sign < 0 else size_values[axis] * spacing[axis])
         planes.append(
             SymmetryPlane(
                 face,

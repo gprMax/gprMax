@@ -24,7 +24,7 @@ TE10 transmission across cutoff
 
 The :download:`partial-cutoff rectangular-waveguide model
 <../../testing/validation/rectangular_waveguide_partial_cutoff/rectangular_waveguide_partial_cutoff.in>`
-compares the generalized TE10 transmission coefficient with
+compares the generalised TE10 transmission coefficient with
 
 .. math::
 
@@ -39,12 +39,13 @@ magnitude is 0 dB and the unwrapped phase is :math:`-\beta L`.
     :width: 850 px
 
     gprMax and analytical TE10 transmission magnitude and phase across cutoff.
-    The shaded below-cutoff coefficients are generalized modal amplitudes, not
+    The shaded below-cutoff coefficients are generalised modal amplitudes, not
     physical power waves.
 
-The retained 100-frequency result has maximum theory errors of 0.353 dB in
-magnitude and 2.145 degrees in phase. Seven samples lie below cutoff and
-remain finite generalized coefficients while their separate power-wave-valid
+Automatic tracking added 17 midpoint anchors to the initial 38 on each
+port. The 100 output frequencies have maximum theory errors of 0.375 dB in
+magnitude and 2.202 degrees in phase. Seven samples lie below cutoff and
+remain finite generalised coefficients while their separate power-wave-valid
 flags are false. The comparison uses the integrated eigenmode-port result
 directly; it does not use auxiliary receiver-derived oracle traces.
 
@@ -64,7 +65,7 @@ The :download:`multiport validation driver
 first prescribes an exact frequency-dependent :math:`S` and a non-diagonal
 :math:`A`, then forms :math:`B` analytically. The production conditioned solve
 recovers :math:`S` with a maximum Frobenius-norm error of
-:math:`4.61\times10^{-16}`. Dividing each case only by its nominal source wave
+:math:`2.81\times10^{-16}`. Dividing each case only by its nominal source wave
 has an error of at least :math:`2.17\times10^{-2}` in this test.
 
 .. figure:: ../../testing/validation/eigenmode_multiport_deembedding/analytical_matrix_deembedding.png
@@ -74,19 +75,21 @@ has an error of at least :math:`2.17\times10^{-2}` in this test.
     non-zero incident waves at nominally passive ports.
 
 The end-to-end comparison uses a lossless two-port rectangular guide and the
-analytical TE10 propagation factor :math:`\exp(-j\beta L)`. Across 20--24 GHz,
-the full solve has maximum errors of 0.002037 in linear magnitude and 1.226
-degrees in phase. Its maximum :math:`\|B-SA\|/\|B\|` residual is
-:math:`3.70\times10^{-16}`, compared with 0.0399 for diagonal normalisation.
+analytical TE10 propagation factor :math:`\exp(-j\beta L)`. Automatic tracking adds
+13 midpoint solves to three requested anchors per port. Across the 17
+output frequencies from 20 to 24 GHz, the full solve on a 0.5 mm Yee grid
+has maximum errors of :math:`1.26\times10^{-5}` in linear magnitude and
+0.371 degrees in phase. The maximum phase difference from the discrete
+TE10 prediction is 0.0038 degrees. Its maximum :math:`\|B-SA\|/\|B\|`
+residual is :math:`2.39\times10^{-16}`, compared with
+:math:`2.24\times10^{-4}` for diagonal normalisation.
 
 .. figure:: ../../testing/validation/eigenmode_multiport_deembedding/rectangular_waveguide_deembedding.png
     :width: 850 px
 
     End-to-end TE10 comparison and the measured multiport network residual.
-    The diagonal result is accidentally closer to the continuum magnitude in
-    this coarse model, but it does not satisfy the measured :math:`B=SA`
-    system; full de-embedding does not remove ordinary FDTD discretisation or
-    port-termination errors.
+    The two transmission curves nearly coincide. The residual shows how
+    accurately each solution reproduces the measured outgoing waves.
 
 Hertzian dipole in free space
 =============================

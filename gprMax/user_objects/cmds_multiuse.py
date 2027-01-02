@@ -18,6 +18,8 @@
 import logging
 import math
 import operator
+import warnings
+from collections.abc import Mapping
 from os import PathLike
 from pathlib import Path
 from typing import List, Optional, Tuple, Union
@@ -42,7 +44,7 @@ from gprMax.materials import ListMaterial as ListMaterialUser
 from gprMax.materials import Material as MaterialUser
 from gprMax.materials import PeplinskiSoil as PeplinskiSoilUser
 from gprMax.materials import RangeMaterial as RangeMaterialUser
-from gprMax.materials import validate_drude_pole, validate_lorentz_pole, validate_user_material_id
+from gprMax.materials import register_fdtd_poles, validate_drude_pole, validate_lorentz_pole, validate_user_material_id
 from gprMax.network_ports import RationalNetworkModel, RationalNetworkTerminal
 from gprMax.pml import CFS, CFSParameter, InternalPMLSpec
 from gprMax.receivers import Rx as RxUser
@@ -65,6 +67,7 @@ from gprMax.surface_impedance_presets import (
     fit_conductivity_surface_impedance,
     fit_metal_surface_impedance,
 )
+from gprMax.terminal_geometry import attach_terminal, terminal_edges, terminal_geometry, terminal_placement, terminal_radius
 from gprMax.user_objects.user_objects import GridUserObject
 from gprMax.waveforms import Waveform as WaveformUser
 
@@ -201,8 +204,8 @@ def _configure_dpw_time_window(user_object, source, grid):
 class ExcitationFile(GridUserObject):
     """Specify file containing amplitude values of custom waveforms.
 
-    The file should be an ASCII file, and the custom waveform shapes can
-    be used with sources in the model.
+    Save the waveform table as ASCII or UTF-8, with or without a UTF-8
+    byte order mark.
 
     Attributes:
         filepath (str | PathLike): Excitation file path.
@@ -292,12 +295,19 @@ class ExcitationFile(GridUserObject):
         else:
             waveformtime = np.arange(grid.iterations, dtype=np.float64) * grid.dt
             timestr = "simulation time array"
+            warnings.warn(
+                f"ExcitationFile has no leading 'time' column. Samples use the simulation "
+                f"time step dt={grid.dt:.9g} s and are padded or truncated to {grid.iterations} "
+                "samples. Add a leading 'time' column in seconds to preserve pulse timing "
+                "when changing grids or solvers.",
+                stacklevel=2,
+            )
 
         for i, waveformID in enumerate(waveformIDs):
             if any(x.ID == waveformID for x in grid.waveforms):
                 raise ValueError(f"Waveform with ID {waveformID} already exists")
             w = WaveformUser()
-            w.ID = waveformID
+            w.ID = str(waveformID)  # Native strings are portable HDF5 attributes.
             w.type = "user"
 
             # Select correct column of waveform values depending on array shape
@@ -537,6 +547,13 @@ class Waveform(GridUserObject):
                             self.params_str() + " 'user_time' must be a real numeric array."
                         ) from exc
                 else:
+                    if uservalues.size != grid.iterations:
+                        raise ValueError(
+                            f"Waveform {w.ID!r} has {uservalues.size} user_values samples. "
+                            f"The simulation requires {grid.iterations} samples at dt={grid.dt:.9g} s. "
+                            "Supply user_time in seconds with the same length as user_values "
+                            "to interpolate onto the simulation clock."
+                        )
                     waveformtime = np.arange(grid.iterations, dtype=np.float64) * grid.dt
 
                 if waveformtime.ndim != 1 or waveformtime.size != uservalues.size:
@@ -641,9 +658,10 @@ class RationalNetwork(GridUserObject):
 class SurfaceImpedance(GridUserObject):
     """Define a reusable scalar passive surface impedance.
 
-    Assign its ``id`` directly as the ``material_id`` of a closed,
-    cell-occupying geometry object. Sheet, edge, zero-thickness, and
-    directional ``material_ids`` assignments are unsupported.
+    Assign its ``id`` as the scalar ``material_id`` of a volume or an
+    opaque plate, flat triangle or zero-thickness cylindrical sector.
+    A sheet keeps independent fields on both sides. Lines and directional
+    ``material_ids`` assignments are unsupported.
 
     Select exactly one of a constant ``resistance``, a named bulk-metal
     ``preset``, or a user-supplied bulk-metal ``conductivity``. Fitted models
@@ -655,10 +673,12 @@ class SurfaceImpedance(GridUserObject):
     idealised broadband boundary rather than a complete physical material
     model and emits a warning when built. ``resistance=float('inf')`` selects
     the exact voxel-face PMC limit with zero tangential surface admittance.
-    Passive impedance walls can continue uniformly along a PML absorption
-    direction. Domain and CPU virtual-guide PML support heterogeneous isotropic
-    retained hosts, including loss and electric dispersion, with each constituent uniformly
-    extruded through the slab. Virtual apertures advance independent bulk
+    On FDTD main grids, keep sheets and diagonal contacts outside PML slabs
+    and modal windows. Passive volume walls can continue through a PML
+    with a uniform cross-section along the absorption direction. On CPU,
+    CUDA and Metal, domain PML and matched ports support heterogeneous
+    isotropic hosts, including loss and electric dispersion. Extrude each
+    constituent uniformly through the slab. Matched ports advance independent bulk
     polarization and surface-current histories with the coupled electric field.
 
     Args:
@@ -933,13 +953,20 @@ class SurfaceImpedance(GridUserObject):
 
 
 class NetworkTerminal(GridUserObject):
-    """Connect a rational network model to one electric Yee edge.
+    """Connect a rational network to an electric edge, line, sheet or volume gap.
 
     Args:
-        p1: Physical ``(x, y, z)`` position of the electric edge.
-        polarisation: Electric-edge direction, ``x``, ``y``, or ``z``.
+        p1: Source position or first terminal endpoint in metres.
+        p2: Optional second endpoint of an axis-aligned terminal in metres.
+            In 3D DGTD omitting p2 centres the line at p1 and uses 1/10 of the
+            free-space design wavelength for its length.
+        radius: 3D DGTD line radius in metres, or 'auto' (default). A named gap
+            already defines the complete cross section.
+        polarisation: Electric field axis x, y or z. Inferred for an endpoint pair.
         network_id: Identifier of a preceding :class:`RationalNetwork`.
         id: Unique terminal and HDF5 port identifier.
+        gap: FDTD volume tag, DGTD physical group or 3D DGTD Plate tag.
+            Overrides both endpoints and requires an explicit polarisation.
     """
 
     @property
@@ -950,9 +977,28 @@ class NetworkTerminal(GridUserObject):
     def hash(self):
         return "#network_terminal"
 
-    def __init__(self, p1: Tuple[float, float, float], polarisation: str, network_id: str, id: str):
-        super().__init__(polarisation=polarisation, p1=p1, network_id=network_id, id=id)
+    def __init__(
+        self,
+        p1: Optional[Tuple[float, float, float]] = None,
+        polarisation: Optional[str] = None,
+        network_id: Optional[str] = None,
+        id: Optional[str] = None,
+        gap: Optional[str] = None,
+        *,
+        p2: Optional[Tuple[float, float, float]] = None,
+        radius: float | str = "auto",
+    ):
+        if network_id is None or id is None:
+            raise TypeError("NetworkTerminal requires network_id and id")
+        p1, self.p2, polarisation = terminal_geometry(p1, p2, polarisation, gap)
+        super().__init__(polarisation=polarisation, p1=p1, network_id=network_id, id=id, gap=gap)
+        if self.p2 is not None:
+            self.kwargs["p2"] = self.p2
         self.point = p1
+        self.gap = gap
+        self.radius = terminal_radius(radius, gap)
+        if self.radius != "auto":
+            self.kwargs["radius"] = self.radius
         self.polarisation = polarisation
         self.network_id = network_id
         self.ID = id
@@ -981,13 +1027,16 @@ class NetworkTerminal(GridUserObject):
             ) from exc
 
         uip = self._create_uip(grid)
-        point = uip.resolve_inf_point(self.point)
+        point, point_within_grid, coord, span, volume = terminal_placement(self, uip)
         grid.networkterminal_specs[self.ID] = {
             "polarisation": self.polarisation,
             "network_id": self.network_id,
             "point": tuple(float(value) for value in point),
         }
-        point_within_grid, coord = uip.check_src_rx_point(point, self.params_str())
+        if self.p2 is not None:
+            grid.networkterminal_specs[self.ID]["p2"] = tuple(self.p2)
+        if volume is not None:
+            grid.networkterminal_specs[self.ID].update(point=tuple(volume.centre), gap=volume.gap)
         if not point_within_grid:
             return
         if any(
@@ -999,6 +1048,7 @@ class NetworkTerminal(GridUserObject):
             )
 
         terminal = RationalNetworkTerminal(self.ID, model, coord, self.polarisation)
+        attach_terminal(terminal, self, span, volume)
         grid.networkterminals.append(terminal)
         position = uip.round_to_grid_static_point(point)
         logger.info(
@@ -1079,25 +1129,32 @@ class NetworkExcitation(GridUserObject):
 class VoltageSource(GridUserObject):
     """Specifies a voltage source at an electric field location.
 
-    In a 3-D model the source also owns an automatic terminal monitor. A hard
-    source on a domain-minimum transverse boundary remains a valid source, but
-    cannot provide that port output because its complete Ampere loop lies
-    partly outside the grid.
+    In 3D FDTD and in 2D or 3D DGTD the source owns a terminal monitor.
+    In FDTD a hard source on a domain-minimum transverse boundary can
+    drive the grid. Its Ampere loop lies partly outside the grid, so
+    the solver cannot measure the current needed for port output at
+    that location.
 
     Args:
-        polarisation: string required for polarisation of the source x, y, z.
-        p1: tuple required for position of source x, y, z.
+        polarisation: Electric field axis x, y or z. Inferred for an endpoint pair.
+        p1: Source position or first terminal endpoint in metres.
+        p2: Optional second endpoint of an axis-aligned terminal in metres.
+            In 3D DGTD omitting p2 centres the line at p1 and uses 1/10 of the
+            free-space design wavelength for its length.
+        radius: 3D DGTD line radius in metres, or 'auto' (default). A named gap
+            already defines the complete cross section.
+        gap: FDTD volume tag, DGTD physical group or 3D DGTD Plate tag.
+            Overrides both endpoints and requires an explicit polarisation.
         resistance: float required for internal resistance (Ohms) of
                         voltage source.
         waveform_id: string required for identifier of waveform used with source.
         start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        stop: Optional end time of the excitation in seconds.
         id: optional HDF5 port identifier. If omitted, ``portN`` is assigned.
-        spectrum_limit (float or str): Minimum number of cells per shortest
-            material wavelength that sets the highest frequency kept in the port
-            output spectrum, at least 3 (values below 10 give a warning), or
-            ``'nyquist'`` to keep the full spectrum up to the Nyquist frequency
-            (default 10).
+        spectrum_limit (float or str): Warning threshold per shortest material
+            wavelength in Yee cells or DGTD polynomial intervals. The default
+            is 10 and the minimum is 3. Use ``'nyquist'`` to silence the
+            warning. All settings retain the full FFT.
         reference_impedance: float optional wave-reference impedance (Ohms)
             for a hard source. The default is 50 Ohms. This final argument
             is not accepted for a finite-resistance source, whose physical
@@ -1114,16 +1171,23 @@ class VoltageSource(GridUserObject):
 
     def __init__(
         self,
-        p1: Tuple[float, float, float],
-        polarisation: str,
-        resistance: float,
-        waveform_id: str,
+        p1: Optional[Tuple[float, float, float]] = None,
+        polarisation: Optional[str] = None,
+        resistance: Optional[float] = None,
+        waveform_id: Optional[str] = None,
         start: Optional[float] = None,
         stop: Optional[float] = None,
         id: Optional[str] = None,
         spectrum_limit=DEFAULT_PORT_SPECTRUM_LIMIT,
         reference_impedance: Optional[float] = None,
+        gap: Optional[str] = None,
+        *,
+        p2: Optional[Tuple[float, float, float]] = None,
+        radius: float | str = "auto",
     ):
+        if resistance is None or waveform_id is None:
+            raise TypeError("VoltageSource requires resistance and waveform_id")
+        p1, self.p2, polarisation = terminal_geometry(p1, p2, polarisation, gap)
         from gprMax.ports import validate_spectrum_limit
 
         spectrum_limit = validate_spectrum_limit(spectrum_limit)
@@ -1142,6 +1206,10 @@ class VoltageSource(GridUserObject):
             kwargs["reference_impedance"] = reference_impedance
         super().__init__(**kwargs)
 
+        if gap is not None:
+            self.kwargs["gap"] = gap
+        if self.p2 is not None:
+            self.kwargs["p2"] = self.p2
         self.point = p1
         self.polarisation = polarisation
         self.resistance = resistance
@@ -1151,6 +1219,10 @@ class VoltageSource(GridUserObject):
         self.id = id
         self.spectrum_limit = spectrum_limit
         self.reference_impedance = reference_impedance
+        self.gap = gap
+        self.radius = terminal_radius(radius, gap)
+        if self.radius != "auto":
+            self.kwargs["radius"] = self.radius
         self._source = None
         self._monitor = None
         self._port_output_id = None
@@ -1162,7 +1234,7 @@ class VoltageSource(GridUserObject):
         if self._monitor is None or self._monitor.result is None:
             raise RuntimeError(
                 "VoltageSource port result is not available until a supported "
-                "3-D model has solved"
+                "3-D or DGTD model has solved"
             )
         return self._monitor.result
 
@@ -1279,7 +1351,10 @@ class VoltageSource(GridUserObject):
         voltage_source.coord = coord
         voltage_source.coordorigin = coord.copy()
         uip = self._create_uip(grid)
-        x, y, z = uip.discretise_static_point(uip.resolve_inf_point(self.point))
+        if self.gap is None:
+            x, y, z = uip.discretise_static_point(uip.resolve_inf_point(self.point))
+        else:
+            x, y, z = grid.local_to_global_coordinate(coord) if grid.is_distributed else coord
         voltage_source.ID = f"{voltage_source.__class__.__name__}({x},{y},{z})"
         voltage_source.study_id = getattr(self, "_study_id", None)
         voltage_source.resistance = self.resistance
@@ -1330,31 +1405,34 @@ class VoltageSource(GridUserObject):
                 "a complete transverse Ampere loop"
             )
 
-        receiver = RxUser()
-        receiver.ID = f"_voltage_port_{output_id}"
-        receiver.coord = np.asarray(coord, dtype=np.int32).copy()
-        receiver.coordorigin = receiver.coord.copy()
+        receivers = []
         real_dtype = config.sim_config.dtypes["float_or_double"]
-        receiver.outputs[f"E{voltage_source.polarisation}"] = np.zeros(
-            grid.iterations, dtype=real_dtype
-        )
-        receiver.internal = True
-        receiver.source_bound = True
-        receiver.port_id = output_id
-        grid.add_receiver(receiver)
-
-        if voltage_source.resistance == 0:
-            receiver.outputs[f"I{voltage_source.polarisation}"] = np.zeros(
+        for index, edge in enumerate(terminal_edges(voltage_source)):
+            receiver = RxUser()
+            receiver.ID = f"_voltage_port_{output_id}" + (f"_{index}" if index else "")
+            receiver.coord = edge
+            receiver.coordorigin = edge.copy()
+            receiver.outputs[f"E{voltage_source.polarisation}"] = np.zeros(
                 grid.iterations, dtype=real_dtype
             )
+            if voltage_source.resistance == 0:
+                receiver.outputs[f"I{voltage_source.polarisation}"] = np.zeros(
+                    grid.iterations, dtype=real_dtype
+                )
+            receiver.internal = True
+            receiver.source_bound = True
+            receiver.port_id = output_id
+            grid.add_receiver(receiver)
+            receivers.append(receiver)
 
         monitor = VoltageSourcePortMonitor(
             output_id,
             voltage_source,
-            receiver,
+            receivers[0],
             self.spectrum_limit,
             owner=self,
         )
+        monitor.receivers = receivers
         grid.port_monitors.append(monitor)
         voltage_source.port_output = monitor
         self._monitor = monitor
@@ -1382,8 +1460,7 @@ class VoltageSource(GridUserObject):
         self._port_output_id = None
         # Check the position of the voltage source
         uip = self._create_uip(grid)
-        point = uip.resolve_inf_point(self.point)
-        point_within_grid, discretised_point = uip.check_src_rx_point(point, self.params_str())
+        point, point_within_grid, discretised_point, span, volume = terminal_placement(self, uip)
 
         # Every MPI rank parses the same scene. Reserve the public ID before
         # reducing the point object to its owning rank so automatic IDs remain
@@ -1398,6 +1475,7 @@ class VoltageSource(GridUserObject):
         if point_within_grid:
             self._validate_parameters(grid, discretised_point)
             voltage_source = self._create_voltage_source(grid, discretised_point)
+            attach_terminal(voltage_source, self, span, volume)
             grid.add_source(voltage_source)
             self._source = voltage_source
             if config.get_model_config().mode == "3D":
@@ -1439,7 +1517,7 @@ class HertzianDipole(GridUserObject):
         p1: tuple required for position of source x, y, z.
         waveform_id: string required for identifier of waveform used with source.
         start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        stop: Optional end time of the excitation in seconds.
     """
 
     @property
@@ -1619,7 +1697,7 @@ class MagneticDipole(GridUserObject):
         p1: tuple required for position of source x, y, z.
         waveform_id: string required for identifier of waveform used with source.
         start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        stop: Optional end time of the excitation in seconds.
     """
 
     @property
@@ -1772,21 +1850,28 @@ class MagneticDipole(GridUserObject):
 
 class TransmissionLine(GridUserObject):
     """Specifies a one-dimensional transmission line model at an electric
-        field location. The source is supported by the CPU and CUDA solvers.
+        field location. The main Yee grid supports CPU, CUDA, OpenCL and Metal.
 
     Attributes:
-        polarisation: string required for polarisation of the source x, y, z.
-        p1: tuple required for position of source x, y, z.
-        resistance: float required for internal resistance (Ohms) of
-                        voltage source.
+        polarisation: Electric field axis x, y or z. Inferred for an endpoint pair.
+        p1: Source position or first terminal endpoint in metres.
+        p2: Optional second endpoint of an axis-aligned terminal in metres.
+            In 3D DGTD omitting p2 centres the line at p1 and uses 1/10 of the
+            free-space design wavelength for its length.
+        radius: 3D DGTD line radius in metres, or 'auto' (default). A named gap
+            already defines the complete cross section.
+        gap: FDTD volume tag, DGTD physical group or 3D DGTD Plate tag.
+            Overrides both endpoints and requires an explicit polarisation.
+        resistance: Positive characteristic impedance in ohms. In FDTD
+            it must be below the free-space wave impedance.
         waveform_id: string required for identifier of waveform used with source.
-        start: float optional start time (secs) of the excitation waveform.
-        stop: float optional time (secs) at which the excitation ends.
+        spectrum_limit: Warning threshold in Yee cells or DGTD polynomial
+            intervals per wavelength. Use "nyquist" to silence the warning.
+        start: Optional start time of the excitation in seconds.
+        stop: Optional end time of the excitation in seconds.
 
-        The line itself is active for the whole simulation. The start and stop
-        times bound only the excitation drive, which is zero outside the
-        window; before the start and after the stop the line remains coupled
-        and acts as a passive termination or receiver.
+    Supply both times to gate the generator. Before the start and after
+    the stop, the line remains connected as a passive load and receiver.
     """
 
     @property
@@ -1799,13 +1884,23 @@ class TransmissionLine(GridUserObject):
 
     def __init__(
         self,
-        p1: Tuple[float, float, float],
-        polarisation: str,
-        resistance: float,
-        waveform_id: str,
+        p1: Optional[Tuple[float, float, float]] = None,
+        polarisation: Optional[str] = None,
+        resistance: Optional[float] = None,
+        waveform_id: Optional[str] = None,
         start: Optional[float] = None,
         stop: Optional[float] = None,
+        gap: Optional[str] = None,
+        *,
+        p2: Optional[Tuple[float, float, float]] = None,
+        radius: float | str = "auto",
+        spectrum_limit=DEFAULT_PORT_SPECTRUM_LIMIT,
     ):
+        from gprMax.ports import validate_spectrum_limit
+
+        if resistance is None or waveform_id is None:
+            raise TypeError("TransmissionLine requires resistance and waveform_id")
+        p1, self.p2, polarisation = terminal_geometry(p1, p2, polarisation, gap)
         super().__init__(
             polarisation=polarisation,
             p1=p1,
@@ -1815,7 +1910,18 @@ class TransmissionLine(GridUserObject):
             stop=stop,
         )
 
+        self.spectrum_limit = validate_spectrum_limit(spectrum_limit)
+        if self.spectrum_limit != DEFAULT_PORT_SPECTRUM_LIMIT:
+            self.kwargs["spectrum_limit"] = self.spectrum_limit
+        if gap is not None:
+            self.kwargs["gap"] = gap
+        if self.p2 is not None:
+            self.kwargs["p2"] = self.p2
         self.point = p1
+        self.gap = gap
+        self.radius = terminal_radius(radius, gap)
+        if self.radius != "auto":
+            self.kwargs["radius"] = self.radius
         self.polarisation = polarisation
         self.resistance = resistance
         self.waveform_id = waveform_id
@@ -1825,12 +1931,11 @@ class TransmissionLine(GridUserObject):
     def build(self, grid: FDTDGrid):
         # Check the position of the voltage source
         uip = self._create_uip(grid)
-        point = uip.resolve_inf_point(self.point)
-        point_within_grid, discretised_point = uip.check_src_rx_point(point, self.params_str())
+        point, point_within_grid, discretised_point, span, volume = terminal_placement(self, uip)
 
         if point_within_grid:
             self._validate_parameters(grid)
-            transmission_line = self._create_transmission_line(grid, discretised_point)
+            transmission_line = self._create_transmission_line(grid, discretised_point, span, volume)
             grid.add_source(transmission_line)
             position = uip.round_to_grid_static_point(point)
             self._log(grid, transmission_line, *position)
@@ -1892,16 +1997,21 @@ class TransmissionLine(GridUserObject):
                 )
 
     def _create_transmission_line(
-        self, grid: FDTDGrid, coord: npt.NDArray[np.int32]
+        self, grid: FDTDGrid, coord: npt.NDArray[np.int32], span=1, volume=None
     ) -> TransmissionLineUser:
         t = TransmissionLineUser(grid.iterations, grid.dt)
+        attach_terminal(t, self, span, volume)
         t.polarisation = self.polarisation
         t.coord = coord
         uip = self._create_uip(grid)
-        x, y, z = uip.discretise_static_point(uip.resolve_inf_point(self.point))
+        if self.gap is None:
+            x, y, z = uip.discretise_static_point(uip.resolve_inf_point(self.point))
+        else:
+            x, y, z = grid.local_to_global_coordinate(coord) if grid.is_distributed else coord
         t.ID = f"{t.__class__.__name__}({x},{y},{z})"
         t.study_id = getattr(self, "_study_id", None)
         t.resistance = self.resistance
+        t.spectrum_limit = self.spectrum_limit
         t.waveformID = self.waveform_id
 
         if self.start is None or self.stop is None:
@@ -1934,11 +2044,11 @@ class TransmissionLine(GridUserObject):
 class MagneticFrillSource(GridUserObject):
     """Specifies a magnetic-frill (equivalent-feed) source at an electric
         field location, for an antenna fed through a PEC ground plane by a
-        coaxial line. Complements #transmission_line: a different,
-        well-established formulation (not a variant of the two-wire line -
-        no 1D line, no ABC, no magic timestep). The corrected Hyun feed-cell
-        formulation is supported by the CPU, CUDA, OpenCL, and Metal solvers,
-        and by the CPU and CUDA subgrid updaters.
+        coaxial line. FDTD uses the corrected Hyun feed-cell model on
+        CPU, CUDA, OpenCL and Metal, and in HSG subgrids on CPU, CUDA
+        and Metal. Standalone 3D DGTD integrates the magnetic current
+        over a coaxial aperture in the PEC wall. Use RK4, AB3 or
+        local time stepping with AB3 for this aperture.
 
     Args:
         polarisation: string required for polarisation of the source - x, y,
@@ -1948,17 +2058,17 @@ class MagneticFrillSource(GridUserObject):
         p1: tuple required for position of source x, y, z.
         zcoax: float required for the coax's characteristic impedance
             (Ohms), calculated from its physical radii and filler. The inner
-            radius used by the discrete feed cell is inferred from a
-            co-located ThinWire with the same polarisation.
+            radius comes from an axial ThinWire at p1. Standalone 3D
+            DGTD also accepts a PEC Cylinder starting at p1.
         waveform_id: string required for identifier of waveform used with
                         source.
         start: float optional delay before the incident waveform starts (secs).
         stop: float optional time at which the incident waveform stops (secs).
             The coaxial terminal relation remains active afterwards.
-        spectrum_limit (float or str): Minimum number of cells per shortest
-            material wavelength that sets the highest frequency kept in the
-            source's automatic port output spectrum, at least 3, or ``'nyquist'``
-            to keep the full spectrum up to the Nyquist frequency (default 10).
+        spectrum_limit (float or str): Warning threshold per shortest material
+            wavelength in Yee cells or DGTD polynomial intervals. The default
+            is 10 and the minimum is 3. Use ``'nyquist'`` to silence the
+            warning. All settings retain the full FFT.
     """
 
     @property
@@ -1982,8 +2092,10 @@ class MagneticFrillSource(GridUserObject):
         from gprMax.ports import validate_spectrum_limit
 
         spectrum_limit = validate_spectrum_limit(spectrum_limit)
+        if not isinstance(polarisation, str):
+            raise ValueError("MagneticFrillSource polarisation must be x, y, or z.")
         kwargs = dict(
-            polarisation=polarisation,
+            polarisation=polarisation.lower(),
             p1=p1,
             zcoax=zcoax,
             waveform_id=waveform_id,
@@ -1995,7 +2107,7 @@ class MagneticFrillSource(GridUserObject):
         super().__init__(**kwargs)
 
         self.point = p1
-        self.polarisation = polarisation
+        self.polarisation = kwargs["polarisation"]
         self.zcoax = zcoax
         self.waveform_id = waveform_id
         self.start = start
@@ -2040,9 +2152,7 @@ class MagneticFrillSource(GridUserObject):
         if config.get_model_config().mode.startswith("2D"):
             raise ValueError(f"{self.params_str()} cannot be used in 2D mode.")
 
-        # Check polarity - x, y, or z, matching #transmission_line/
-        # calculate_Ix/Iy/Iz's own axis convention.
-        self.polarisation = self.polarisation.lower()
+        # Match the axis convention used by #transmission_line.
         if self.polarisation not in ("x", "y", "z"):
             raise ValueError(f"{self.params_str()} polarisation must be x, y, or z.")
 
@@ -2248,7 +2358,7 @@ class DiscretePlaneWaveAngles(GridUserObject):
         material_id: string optional of material identifier to use as the
                         background material in the TFSF box.
         start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        stop: Optional end time of the excitation in seconds.
         precompute: boolean optional. If ``True`` (default), precompute the
             auxiliary plane-wave source history before time stepping.
             ``False`` is reserved for a future on-the-fly implementation and
@@ -2436,14 +2546,13 @@ class DiscretePlaneWaveVector(GridUserObject):
     """
     Specifies a plane wave implemented using the discrete plane wave formulation.
     If the background material is not specified it will default to free space.
-    The wave will propagate in the direction given by the vector m_vec
-    with a polarisation given by the angle psi. The vector m_vec should be of integer values
-    and the direction of propagation will be in the direction of that vector.
-
+    On a Yee grid or a standalone DGTD domain with Discretisation, the
+    wave normal is proportional to (mx/dx, my/dy, mz/dz). DGTD subgrids
+    and standalone DGTD domains without reference spacing use (mx, my, mz)
+    directly.
 
     Attributes:
-        m_vec: tuple required of the three integer componets specifying
-            the direction of the the plane wave.
+        m_vec: required tuple of three integer strides with nonzero length.
         psi: float required for the polarisation of wave.
         p1: tuple required for the lower left position (x, y, z) of the total
             field, scattered field (TFSF) box.
@@ -2453,7 +2562,7 @@ class DiscretePlaneWaveVector(GridUserObject):
         material_id: string optional of material identifier to use as the
                         background material in the TFSF box.
         start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        stop: Optional end time of the excitation in seconds.
         precompute: boolean optional. If ``True`` (default), precompute the
             auxiliary plane-wave source history before time stepping.
             ``False`` is reserved for a future on-the-fly implementation and
@@ -2642,7 +2751,7 @@ class DiscretePlaneWaveAxial(GridUserObject):
             field, scattered field (TFSF) box.
         waveform_id: string required for identifier of waveform used with source.
         start: float optional to delay start time (secs) of source.
-        stop: float optional to time (secs) to remove source.
+        stop: Optional end time of the excitation in seconds.
         precompute: boolean optional. If ``True`` (default), precompute the
             auxiliary plane-wave source history before time stepping.
             ``False`` is reserved for a future on-the-fly implementation and
@@ -2792,6 +2901,39 @@ class DiscretePlaneWaveAxial(GridUserObject):
         grid.discreteplanewaves.append(DPW)
 
 
+def PlaneWave(*, p1, p2, psi, waveform_id, theta=None, phi=None, axis=None, m_vec=None, **options):
+    """Illuminate the total-field box between corners ``p1`` and ``p2`` (metres).
+
+    Give one direction as polar and azimuthal angles ``theta`` and ``phi``
+    (degrees), a positive coordinate ``axis`` or an integer normal ``m_vec``.
+    The polarization angle ``psi`` is in degrees. The waveform identified by
+    ``waveform_id`` sets the incident electric field in V/m.
+
+    The returned command accepts the options of the corresponding
+    ``DiscretePlaneWaveAngles``, ``DiscretePlaneWaveAxial`` or
+    ``DiscretePlaneWaveVector`` source. The region determines the injection
+    method. DGTD evaluates the incident field on mesh faces or edges.
+    A Yee grid uses the discrete plane-wave source.
+    """
+    if (theta is None) != (phi is None):
+        raise ValueError("PlaneWave requires both theta and phi for angular incidence")
+    if sum(value is not None for value in (theta, axis, m_vec)) != 1:
+        raise ValueError("PlaneWave requires exactly one direction: (theta, phi), axis or m_vec")
+    options.update(p1=p1, p2=p2, psi=psi, waveform_id=waveform_id)
+    if axis is not None:
+        return DiscretePlaneWaveAxial(axis=axis, **options)
+    if m_vec is not None:
+        return DiscretePlaneWaveVector(m_vec=m_vec, **options)
+    return DiscretePlaneWaveAngles(theta=theta, phi=phi, **options)
+
+
+PlaneWave._allowed_kwargs = (
+    DiscretePlaneWaveAngles._allowed_kwargs
+    | DiscretePlaneWaveAxial._allowed_kwargs
+    | DiscretePlaneWaveVector._allowed_kwargs
+)
+
+
 class EigenmodeBand(GridUserObject):
     """Define the frequency band and optional extra DFT bins shared by all ports.
 
@@ -2903,6 +3045,108 @@ class EigenmodeBand(GridUserObject):
         )
 
 
+_GUIDE_DEFAULTS = {
+    "length_cells": VirtualWaveguideSpec.length_cells,
+    "pml_cells": VirtualWaveguideSpec.pml_cells,
+    "source_clearance_cells": VirtualWaveguideSpec.source_clearance_cells,
+    "pml_profile": VirtualWaveguideSpec.profile_id,
+}
+
+
+def _guide_specification(label, options, *, matched):
+    """Validate the shared auxiliary guide dimensions for either declaration."""
+
+    def integer_parameter(name):
+        try:
+            value = operator.index(options[name])
+        except TypeError as exc:
+            raise ValueError(f"{label} {name} must be an integer.") from exc
+        if isinstance(options[name], (bool, np.bool_)):
+            raise ValueError(f"{label} {name} must be an integer.")
+        return value
+
+    port = integer_parameter("port")
+    if matched and port < 1:
+        raise ValueError("EigenmodePort port must be one or greater")
+    length_cells = integer_parameter("length_cells")
+    pml_cells = integer_parameter("pml_cells")
+    clearance = integer_parameter("source_clearance_cells")
+    profile_id = options.get("pml_profile")
+    if length_cells < 1 or pml_cells < 1 or clearance < 1:
+        raise ValueError(f"{label} cell counts must all be positive integers.")
+    if pml_cells < 2:
+        raise ValueError(f"{label} pml_cells must be at least 2.")
+    minimum_length = pml_cells + clearance + 3
+    if length_cells < minimum_length:
+        raise ValueError(
+            f"{label} length_cells must be at least pml_cells + "
+            f"source_clearance_cells + 3 ({minimum_length} for this request)."
+        )
+    if profile_id is not None:
+        if matched and not isinstance(profile_id, str):
+            raise TypeError("EigenmodePort matched pml_profile must be a string or None")
+        profile_id = str(profile_id)
+        if not profile_id:
+            raise ValueError(f"{label} pml_profile must not be empty.")
+    return VirtualWaveguideSpec(
+        port=port,
+        length_cells=length_cells,
+        pml_cells=pml_cells,
+        source_clearance_cells=clearance,
+        profile_id=profile_id,
+        matched=matched,
+    )
+
+
+def _resolve_matched(kwargs):
+    """Omission permits a legacy FDTD guide. Explicit False disables all guides."""
+    if "matched" not in kwargs:
+        return None
+    choice = kwargs["matched"]
+    if isinstance(choice, (bool, np.bool_)):
+        kwargs["matched"] = bool(choice)
+        if not choice:
+            return False
+        options = {}
+    elif isinstance(choice, Mapping):
+        options = kwargs["matched"] = dict(choice)
+        for key in options:
+            if key not in _GUIDE_DEFAULTS:
+                raise TypeError(f"Unknown EigenmodePort matched setting {key!r}")
+    else:
+        raise TypeError("EigenmodePort matched must be True, False or a settings dictionary")
+    if kwargs.get("open_aperture") or "launch_offset" in kwargs:
+        raise ValueError("A matched port cannot specify open_aperture=True or launch_offset")
+    return _guide_specification(
+        "EigenmodePort matched", {**_GUIDE_DEFAULTS, **options, "port": kwargs.get("port")}, matched=True
+    )
+
+
+def _register_guide(grid, spec, owner):
+    """Attach exactly one termination to an existing FDTD port."""
+    port, profile_id = spec.port, spec.profile_id
+    if port not in grid.eigenmodeportdefs:
+        raise ValueError(f"{owner.params_str()} references unknown eigenmode port {port}.")
+    if not spec.matched and not getattr(grid.eigenmodeportdefs[port], "allow_virtual_waveguide", True):
+        raise ValueError(f"Eigenmode port {port} cannot combine matched= with a separate VirtualWaveguide.")
+    if port in grid.virtual_waveguide_specs:
+        raise ValueError(f"Eigenmode port {port} already has a virtual waveguide.")
+    if profile_id is not None and profile_id not in grid.pmls["profiles"]:
+        raise ValueError(f"{owner.params_str()} refers to unknown PML profile {profile_id!r}.")
+    grid.virtual_waveguide_specs[port] = spec
+    label = "Matched termination" if spec.matched else "Virtual waveguide"
+    logger.info(
+        f"{owner.grid_name(grid)}{label} requested for eigenmode "
+        f"port {port} with length {spec.length_cells}, PML {spec.pml_cells}, source "
+        f"clearance {spec.source_clearance_cells} cell(s)"
+        + (f", PML profile {profile_id!r}." if profile_id else ".")
+    )
+
+
+def _inline_matched(grid, port):
+    return getattr(grid.virtual_waveguide_specs.get(port), "matched", False)
+
+
 class EigenmodePort(GridUserObject):
     """Define a modal port plane with its own anchor-frequency policy.
 
@@ -2925,7 +3169,8 @@ class EigenmodePort(GridUserObject):
             tracking only: one group of mode indices such as ``(1, 2)``, or
             disjoint groups such as ``((1, 2), (3, 4))``, tracked as subspaces.
             Each group needs at least two distinct modes, all listed in ``modes``.
-            Ignored with automatic tracking (default None, no groups).
+            Ignored with automatic Yee tracking. On DGTD, require each
+            specified group to be repeated or a verified symmetry pair.
         mode_polarizations: optional global transverse E axis or real three-vector
             shared by the first member of every resolved doublet; the second uses
             positive port normal cross that direction. Automatic tracking resolves
@@ -2935,11 +3180,15 @@ class EigenmodePort(GridUserObject):
             be removed in gprMax 5.0. Explicit pairs retain both signs and
             valid nonorthogonal directions.
             None preserves the current assignment. Physical selection requires a
-            3D cross-section and independent transverse directions.
-        tracking (str): The default ``'legacy'`` follows solver ordering and
-            uses manually declared ``degenerate`` groups. Use ``'auto'`` to
-            match branches across anchors and select a consistent basis
-            within detected degenerate groups.
+            3D cross-section and independent transverse directions. DGTD
+            requires a verified Cnv E1 doublet or a repeated Cn pair with
+            m = ±1, n >= 3 and independent integrated transverse E fields.
+        tracking (str): The default ``'auto'`` follows field patterns across
+            anchors, detects degenerate groups and refines the frequency grid.
+            On Yee ports, use ``'legacy'`` for solver ordering. Declaring
+            ``degenerate`` without specifying tracking preserves manual
+            grouping on Yee ports. Native DGTD ports always use ``'auto'``
+            and solve at every measurement frequency.
         verification (str): Quality checks for automatic tracking. The default ``'fast'``
             checks residuals and edge fields on the original mesh. Select
             ``'full'`` to test mesh convergence or to check an open guide on
@@ -2949,6 +3198,31 @@ class EigenmodePort(GridUserObject):
             :class:`gprMax.EigenmodeTrackingConfig` or a mapping of its field names
             to values; omitted fields keep their defaults (default None, all
             defaults).
+        mode_solver: "cpu" (default), "cuda" or "metal" for the FDTD or DGTD aperture
+            eigenproblem. The time stepping backend is selected separately.
+            The native CUDA solver uses PyCUDA and the toolkit's cuSPARSE library.
+            Metal uses PyObjC, split-precision complex kernels and CPU residual checks.
+        element_order: DGTD aperture order. "auto" uses the smaller of 2 and
+            the volume order. "match" uses the volume order for P1 through
+            P4. An integer can select any order from 1 through the smaller
+            of 4 and the volume order.
+        symmetry: DGTD aperture symmetry. "auto" checks the rim and material
+            distribution. Require "C1", "Cs", "Cn" or "Cnv" with integer n >= 2,
+            or None to disable symmetry-assisted pairing.
+        open_aperture (bool): For an open DG guide, solve on an interior
+            window with auxiliary PEC truncation in the modal solve only.
+            Enables full mesh and wider-window checks. Leave room for a
+            window 1.5 times as wide. Terminate the domain separately.
+        matched (bool or dict): True attaches a guide using the device-side
+            material at this plane. On an FDTD grid, impedance walls can
+            end at a matched port on an internal Yee plane.
+            Supply a dictionary to set ``length_cells``
+            (30), ``pml_cells`` (12), ``source_clearance_cells`` (6) or
+            ``pml_profile`` (None). False keeps a physical feed. Omit this
+            argument when using a legacy FDTD ``VirtualWaveguide``.
+        launch_offset (float): Distance in metres behind the DG reference
+            plane at which the incident wave is launched for an unmatched port.
+            A matched guide sets its own launch offset.
     """
 
     @property
@@ -2965,6 +3239,12 @@ class EigenmodePort(GridUserObject):
             "degenerate",
             "direction",
             "mode_polarizations",
+            "mode_solver",
+            "element_order",
+            "symmetry",
+            "matched",
+            "open_aperture",
+            "launch_offset",
             "modes",
             "p1",
             "p2",
@@ -2977,11 +3257,41 @@ class EigenmodePort(GridUserObject):
     )
 
     def __init__(self, **kwargs):
+        from gprMax.eigenmode_config import modal_index, mode_indices
+
+        if "port" in kwargs:
+            kwargs["port"] = modal_index(kwargs["port"], "port")
+        if "modes" in kwargs:
+            if np.isscalar(kwargs["modes"]):
+                kwargs["modes"] = modal_index(kwargs["modes"], "mode count")
+            else:
+                kwargs["modes"] = mode_indices(kwargs["modes"])
+        if kwargs.get("mode_solver", "cpu") not in ("cpu", "cuda", "metal"):
+            raise ValueError("EigenmodePort mode_solver must be 'cpu', 'cuda' or 'metal'")
+        if "open_aperture" in kwargs and not isinstance(kwargs["open_aperture"], (bool, np.bool_)):
+            raise ValueError("open_aperture must be a boolean")
+        if kwargs.get("open_aperture"):
+            if kwargs.setdefault("verification", "full") != "full":
+                raise ValueError("An open DG port requires full verification")
+        if "launch_offset" in kwargs:
+            offset = float(kwargs["launch_offset"])
+            if not np.isfinite(offset) or offset < 0:
+                raise ValueError("launch_offset must be a finite, nonnegative distance in metres")
+            kwargs["launch_offset"] = offset
+        self.matched = _resolve_matched(kwargs)
         super().__init__(**kwargs)
 
     def build(self, grid: FDTDGrid):
         if grid.eigenmodeband is None:
             raise ValueError(f"{self.params_str()} requires one preceding EigenmodeBand.")
+        dg_options = {
+            "open_aperture",
+            "launch_offset",
+            "element_order",
+            "symmetry",
+        } & self.kwargs.keys()
+        if dg_options:
+            raise ValueError(f"{', '.join(sorted(dg_options))} are DGTD port options")
         try:
             port = int(self.kwargs["port"])
             p1 = tuple(float(value) for value in self.kwargs["p1"])
@@ -2997,15 +3307,9 @@ class EigenmodePort(GridUserObject):
             raise ValueError(f"{self.params_str()} p1 and p2 must each contain three coordinates.")
         if direction not in ("+", "-"):
             raise ValueError(f"{self.params_str()} direction must be + or -.")
-        if np.isscalar(modes_arg):
-            mode_count = int(modes_arg)
-            modes = tuple(range(1, mode_count + 1))
-        else:
-            modes = tuple(int(value) for value in modes_arg)
-        if not modes or any(mode < 1 for mode in modes):
-            raise ValueError(f"{self.params_str()} modes must contain positive one-based indices.")
-        if modes != tuple(sorted(set(modes))):
-            raise ValueError(f"{self.params_str()} modes must be unique and strictly increasing.")
+        from gprMax.eigenmode_config import mode_indices
+
+        modes = mode_indices(modes_arg)
         anchors_arg = self.kwargs.get("anchors", "auto")
         if isinstance(anchors_arg, str):
             if anchors_arg.lower() != "auto":
@@ -3044,7 +3348,10 @@ class EigenmodePort(GridUserObject):
         from gprMax.eigenmode_config import EigenmodeTrackingConfig
         from gprMax.eigenmode_tracking import normalize_groups, normalize_polarizations
 
-        tracking = str(self.kwargs.get("tracking", "legacy")).lower()
+        # Preserve the meaning of existing manual group declarations. An
+        # explicit tracking="auto" continues to override those declarations.
+        default_tracking = "legacy" if self.kwargs.get("degenerate") is not None else "auto"
+        tracking = str(self.kwargs.get("tracking", default_tracking)).lower()
         verification = str(self.kwargs.get("verification", "fast")).lower()
         if tracking not in ("legacy", "auto"):
             raise ValueError(f"{self.params_str()} tracking must be legacy or auto.")
@@ -3083,7 +3390,11 @@ class EigenmodePort(GridUserObject):
             tracking_config=tracking_config,
             degenerate=degenerate,
             mode_polarizations=mode_polarizations,
+            allow_virtual_waveguide=self.matched is None,
+            mode_solver=self.kwargs.get("mode_solver", "cpu"),
         )
+        if self.matched:
+            _register_guide(grid, self.matched, self)
         axis_name = "xyz"[normal_axis]
         logger.info(
             f"{self.grid_name(grid)}Eigenmode port {port}, normal {axis_name}{direction}, "
@@ -3092,16 +3403,18 @@ class EigenmodePort(GridUserObject):
 
 
 class VirtualWaveguide(GridUserObject):
-    """Terminate an eigenmode port with a bidirectionally coupled FDTD guide.
+    """Legacy FDTD termination requiring an internal, locally uniform guide.
 
+    ``VirtualWaveguide`` and ``#virtual_waveguide`` will be removed in gprMax 5.0.
+    Use ``EigenmodePort(..., matched=True)`` for new FDTD and DGTD models.
     The guide repeats the material cross-section at the referenced
     :class:`EigenmodePort`, couples both E and H fields at its aperture, and
     terminates its remote end with a PML. It can contain the active modal
     source or act as a passive matched receiver.
 
     Args:
-        port (int): One-based number of a preceding ``EigenmodePort``. Each port
-            can have only one virtual waveguide.
+        port (int): One-based number of a preceding ``EigenmodePort``.
+            Each port can have only one guide.
         length_cells (int): Total virtual-guide length in cells. Must be at least
             ``pml_cells + source_clearance_cells + 3`` (default 30).
         pml_cells (int): PML thickness at the remote end, in cells. At least 2
@@ -3126,10 +3439,10 @@ class VirtualWaveguide(GridUserObject):
     def __init__(
         self,
         port,
-        length_cells=30,
-        pml_cells=12,
-        source_clearance_cells=6,
-        pml_profile=None,
+        length_cells=VirtualWaveguideSpec.length_cells,
+        pml_cells=VirtualWaveguideSpec.pml_cells,
+        source_clearance_cells=VirtualWaveguideSpec.source_clearance_cells,
+        pml_profile=VirtualWaveguideSpec.profile_id,
     ):
         super().__init__(
             port=port,
@@ -3139,56 +3452,29 @@ class VirtualWaveguide(GridUserObject):
             pml_profile=pml_profile,
         )
 
+    def specification(self):
+        """Resolve the legacy FDTD guide dimensions before allocating fields."""
+        return _guide_specification(self.params_str(), self.kwargs, matched=False)
+
     def build(self, grid: FDTDGrid):
-        def integer_parameter(name):
-            try:
-                value = operator.index(self.kwargs[name])
-            except TypeError as exc:
-                raise ValueError(f"{self.params_str()} {name} must be an integer.") from exc
-            if isinstance(self.kwargs[name], (bool, np.bool_)):
-                raise ValueError(f"{self.params_str()} {name} must be an integer.")
-            return value
-
-        port = integer_parameter("port")
-        length_cells = integer_parameter("length_cells")
-        pml_cells = integer_parameter("pml_cells")
-        clearance = integer_parameter("source_clearance_cells")
-        profile_id = self.kwargs.get("pml_profile")
-        if port not in grid.eigenmodeportdefs:
-            raise ValueError(f"{self.params_str()} references unknown eigenmode port {port}.")
-        if port in grid.virtual_waveguide_specs:
-            raise ValueError(f"Eigenmode port {port} already has a virtual waveguide.")
-        if length_cells < 1 or pml_cells < 1 or clearance < 1:
-            raise ValueError(f"{self.params_str()} cell counts must all be positive integers.")
-        if pml_cells < 2:
-            raise ValueError(f"{self.params_str()} pml_cells must be at least 2.")
-        minimum_length = pml_cells + clearance + 3
-        if length_cells < minimum_length:
-            raise ValueError(
-                f"{self.params_str()} length_cells must be at least pml_cells + "
-                f"source_clearance_cells + 3 ({minimum_length} for this request)."
-            )
-        if profile_id is not None:
-            profile_id = str(profile_id)
-            if not profile_id:
-                raise ValueError(f"{self.params_str()} pml_profile must not be empty.")
-            if profile_id not in grid.pmls["profiles"]:
-                raise ValueError(
-                    f"{self.params_str()} refers to unknown PML profile {profile_id!r}."
-                )
-
-        grid.virtual_waveguide_specs[port] = VirtualWaveguideSpec(
-            port=port,
-            length_cells=length_cells,
-            pml_cells=pml_cells,
-            source_clearance_cells=clearance,
-            profile_id=profile_id,
-        )
-        logger.info(
-            f"{self.grid_name(grid)}Virtual waveguide requested for eigenmode "
-            f"port {port}: length {length_cells}, PML {pml_cells}, source "
-            f"clearance {clearance} cell(s)"
-            + (f", PML profile {profile_id!r}." if profile_id else ".")
+        spec = self.specification()
+        _register_guide(grid, spec, self)
+        settings = {
+            "length_cells": spec.length_cells,
+            "pml_cells": spec.pml_cells,
+            "source_clearance_cells": spec.source_clearance_cells,
+            "pml_profile": spec.profile_id,
+        }
+        changed = {k: v for k, v in settings.items() if v != _GUIDE_DEFAULTS[k]}
+        choice = repr(changed) if changed else "True"
+        command = " ".join(["matched=true", *(f"{k}={v}" for k, v in changed.items())])
+        warnings.warn(
+            f"VirtualWaveguide (#virtual_waveguide) on port {spec.port} is deprecated "
+            "and will be removed in gprMax 5.0. It uses the legacy two-sided FDTD stencil. "
+            f"Use EigenmodePort(..., matched={choice}) for device-side matching "
+            f"or set {command} on #eigenmode_port.",
+            FutureWarning,
+            stacklevel=2,
         )
 
 
@@ -3213,8 +3499,9 @@ class EigenmodeExcitation(GridUserObject):
         delay_s: True time delay in seconds, applied as
             ``exp(-1j * 2*pi*f*delay_s)``.
         plot_waveform (bool or None): ``True`` writes this drive's waveform and
-            DFT plot (PNG file), ``False`` suppresses it; ``None`` writes it only
-            for geometry-only runs (default None).
+            DFT plot (PNG file). ``False`` suppresses it. The default ``None``
+            enables plots for geometry-only Yee runs. Set ``True`` explicitly
+            on DGTD so that short geometry previews can omit the time record.
         frequency (float): Accepted but not used by this object: the modal-solve
             frequencies (Hz) come from the port's ``anchors``.
         frequencies (sequence of floats): Accepted but not used by this object:
@@ -3245,6 +3532,11 @@ class EigenmodeExcitation(GridUserObject):
     )
 
     def __init__(self, **kwargs):
+        from gprMax.eigenmode_config import modal_index
+
+        for name in ("port", "mode"):
+            if name in kwargs:
+                kwargs[name] = modal_index(kwargs[name], name)
         super().__init__(**kwargs)
 
     @staticmethod
@@ -3432,6 +3724,7 @@ def build_eigenmode_runtime_ports(grid):
             runtime.spectral_threshold = band.spectral_threshold
             runtime.drive_specs = ()
         runtime.anchor_policy = port.anchor_policy
+        runtime.aperture_solver = port.mode_solver
         runtime.tracking = port.tracking
         runtime.verification = port.verification
         runtime.tracking_config = port.tracking_config
@@ -3464,7 +3757,7 @@ def _validate_eigenmode_dft_frequencies(label, frequencies):
 
 
 def build_passive_eigenmode_ports(grid):
-    """Build undriven ports for geometry inspection or passive virtual guides."""
+    """Build undriven ports for geometry inspection or passive matched loads."""
 
     band = grid.eigenmodeband
     band.significant_range = (band.fmin, band.fmax)
@@ -3478,6 +3771,7 @@ def build_passive_eigenmode_ports(grid):
         runtime = grid.eigenmodereceivers[-1]
         runtime.mode_indices = port.modes
         runtime.anchor_policy = port.anchor_policy
+        runtime.aperture_solver = port.mode_solver
         runtime.tracking = port.tracking
         runtime.verification = port.verification
         runtime.tracking_config = port.tracking_config
@@ -3498,8 +3792,8 @@ def _discretise_eigenmode_plane(
 ):
     """Map one global-coordinate modal plane onto its owning grid.
 
-    Main-grid coordinates have a zero local origin. HSG coordinates are still
-    supplied in the global model frame, so ``SubgridUserInput`` must translate
+    Main-grid indices count from the domain lower corner. HSG coordinates
+    use the same model frame, so ``SubgridUserInput`` must translate
     them past the fine grid's auxiliary padding. A modal plane is deliberately
     more restricted than ordinary subgrid geometry: every staggered component
     used by the FDFD slice, TF/SF correction, and modal monitor must remain
@@ -3520,7 +3814,7 @@ def _discretise_eigenmode_plane(
                         f"{user_object.params_str()} 'inf' coordinates require a 2D model."
                     )
                 extent = float(grid.global_size[axis] * grid.dl[axis])
-                resolved[axis] = 0.0 if role == "lower" else extent
+                resolved[axis] = uip.origin[axis] + (0.0 if role == "lower" else extent)
             return tuple(resolved)
 
         full_lower = np.asarray(resolve_global_inf(full_lower, "lower"), dtype=np.float64)
@@ -3599,7 +3893,16 @@ def _configure_eigenmode_runtime_coordinates(
         runtime.transverse_stop = global_stop - offset[transverse_axes]
         runtime.plane_index = int(plane_index - offset[runtime.normal_axis])
         runtime.tfsf_owned_lower = np.asarray(grid.negative_halo_offset, dtype=np.int32)
-        runtime.tfsf_owned_upper = np.asarray(grid.size, dtype=np.int32)
+        runtime.tfsf_owned_upper = np.array(grid.size, dtype=np.int32, copy=True)
+        # On a matched upper face the monitor owns the final tangential E
+        # node. Keep the usual half-open ownership at MPI partition seams.
+        axis = runtime.normal_axis
+        if (
+            _inline_matched(grid, runtime.port_index)
+            and plane_index == grid.global_size[axis]
+            and runtime.plane_index == grid.size[axis]
+        ):
+            runtime.tfsf_owned_upper[axis] += 1
         runtime.mpi_coordinator = bool(grid.is_coordinator())
     else:
         runtime.transverse_start = global_start.copy()
@@ -3781,7 +4084,7 @@ class _EigenmodeSourceBuilder(GridUserObject):
             logger.error(message)
             raise ValueError(message)
 
-        if direction == "+" and plane_index < 1:
+        if direction == "+" and plane_index < 1 and not _inline_matched(grid, port_index):
             raise ValueError(
                 "A positive-direction eigenmode source must be at least "
                 "one cell inside the lower domain boundary."
@@ -3824,6 +4127,7 @@ class _EigenmodeSourceBuilder(GridUserObject):
             source.domain_polarization = "TM"
         elif mode.startswith("2D TE"):
             source.domain_polarization = "TE"
+        source.port_index = port_index
         _configure_eigenmode_runtime_coordinates(
             source,
             grid,
@@ -3834,7 +4138,6 @@ class _EigenmodeSourceBuilder(GridUserObject):
         )
         source.mode_index = mode_index
         source.mode_count = mode_count
-        source.port_index = port_index
         source.port_id = f"port{port_index}"
         source.frequency = frequencies[0]
         source.frequencies = frequencies
@@ -3992,7 +4295,7 @@ class _EigenmodeReceiverBuilder(GridUserObject):
         domain_size = np.asarray(getattr(grid, "global_size", grid.size), dtype=np.int32)
         if plane_index < 0 or plane_index > domain_size[normal_axis]:
             raise ValueError(f"{self.params_str()} receiver plane is outside the grid.")
-        if direction == "+" and plane_index < 1:
+        if direction == "+" and plane_index < 1 and not _inline_matched(grid, port_index):
             raise ValueError(
                 f"{self.params_str()} positive-direction receiver needs a lower H plane."
             )
@@ -4050,6 +4353,7 @@ class _EigenmodeReceiverBuilder(GridUserObject):
             receiver.domain_polarization = "TM"
         elif domain_mode.startswith("2D TE"):
             receiver.domain_polarization = "TE"
+        receiver.port_index = port_index
         _configure_eigenmode_runtime_coordinates(
             receiver,
             grid,
@@ -4063,7 +4367,6 @@ class _EigenmodeReceiverBuilder(GridUserObject):
         receiver.frequency = frequencies[0]
         receiver.frequencies = frequencies
         receiver.plot_fields = None if plot_fields is None else bool(plot_fields)
-        receiver.port_index = port_index
         receiver.port_id = port_id
         receiver.dft_start = dft_start
         receiver.dft_stop = dft_stop
@@ -4089,6 +4392,10 @@ class Rx(GridUserObject):
         id: optional string used as identifier for receiver.
         outputs: optional list of outputs for receiver. It can be any
                     selection from Ex, Ey, Ez, Hx, Hy, Hz, Ix, Iy, or Iz.
+        current_loop: DGTD only. Full rectangular loop widths in metres for
+            current outputs, given as one number or three x/y/z dimensions.
+            An explicit loop is centred on the probe. If omitted, standalone
+            DGTD uses the scene Discretisation to infer the Yee half-edge loop.
     """
 
     @property
@@ -4104,8 +4411,13 @@ class Rx(GridUserObject):
         p1: Tuple[float, float, float],
         id: Optional[str] = None,
         outputs: Optional[List[str]] = None,
+        *,
+        current_loop=None,
     ):
         super().__init__(p1=p1, id=id, outputs=outputs)
+        self.current_loop = current_loop
+        if current_loop is not None:
+            self.kwargs["current_loop"] = current_loop
         # TODO: Can this be removed?
         self.constructor = RxUser
 
@@ -4114,6 +4426,8 @@ class Rx(GridUserObject):
         self.outputs = outputs
 
     def _create_receiver(self, grid: FDTDGrid, coord: npt.NDArray[np.int32]) -> RxUser:
+        if self.current_loop is not None:
+            raise ValueError("Rx current_loop is only available on DGTD meshes")
         r = RxUser()
         r.coord = coord
         r.coordorigin = coord
@@ -4244,7 +4558,7 @@ class RxArray(GridUserObject):
         # below cannot round a non-finite value.
         if not all(math.isfinite(v) for v in self.dl):
             raise ValueError(f"{self.params_str()} the step size must be a finite value.")
-        discretised_dl = uip.discretise_static_point(self.dl)
+        discretised_dl = uip.discretise_vector(self.dl)
 
         if any(discretised_lower_point > discretised_upper_point):
             raise ValueError(
@@ -4279,8 +4593,8 @@ class RxArray(GridUserObject):
         # or subgrid indices; Rx.build() must apply that translation only once.
         lower_indices = uip.discretise_static_point(lower_point)
         upper_indices = uip.discretise_static_point(upper_point)
-        xs, ys, zs = lower_indices * grid.dl
-        xf, yf, zf = upper_indices * grid.dl
+        xs, ys, zs = uip.static_position(lower_indices)
+        xf, yf, zf = uip.static_position(upper_indices)
         dx, dy, dz = discretised_dl * grid.dl
 
         logger.info(
@@ -4300,7 +4614,8 @@ class RxArray(GridUserObject):
         for x in x_indices:
             for y in y_indices:
                 for z in z_indices:
-                    receiver = Rx((x * grid.dx, y * grid.dy, z * grid.dz))
+                    receiver = Rx(tuple(uip.static_position((x, y, z))))
+                    receiver.autotranslate = self.autotranslate
                     receiver.build(grid)
 
 
@@ -4679,8 +4994,7 @@ class AddDebyeDispersion(GridUserObject):
                 logger.debug("Not checking if relaxation times are greater than time-step.")
                 disp_material.deltaer.append(er_delta[i])
                 disp_material.tau.append(tau[i])
-            if disp_material.poles > config.get_model_config().materials["maxpoles"]:
-                config.get_model_config().materials["maxpoles"] = disp_material.poles
+            register_fdtd_poles(grid, disp_material.poles)
 
             # Replace original material with newly created DispersiveMaterial
             grid.materials = [
@@ -4789,8 +5103,7 @@ class AddLorentzDispersion(GridUserObject):
                 disp_material.deltaer.append(er_delta[i])
                 disp_material.tau.append(omega[i])
                 disp_material.alpha.append(delta[i])
-            if disp_material.poles > config.get_model_config().materials["maxpoles"]:
-                config.get_model_config().materials["maxpoles"] = disp_material.poles
+            register_fdtd_poles(grid, disp_material.poles)
 
             # Replace original material with newly created DispersiveMaterial
             grid.materials = [
@@ -4888,8 +5201,7 @@ class AddDrudeDispersion(GridUserObject):
                     raise ValueError(f"{self.params_str()}: {exc}") from exc
                 disp_material.tau.append(omega[i])
                 disp_material.alpha.append(alpha[i])
-            if disp_material.poles > config.get_model_config().materials["maxpoles"]:
-                config.get_model_config().materials["maxpoles"] = disp_material.poles
+            register_fdtd_poles(grid, disp_material.poles)
 
             # Replace original material with newly created DispersiveMaterial
             grid.materials = [

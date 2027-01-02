@@ -23,7 +23,6 @@ current stay physical after the excitation window closes.
 
 import h5py
 import numpy as np
-import pytest
 
 import gprMax
 

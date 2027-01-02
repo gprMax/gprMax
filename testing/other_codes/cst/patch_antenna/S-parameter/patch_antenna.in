@@ -29,9 +29,9 @@
 #box: 0.0480 0.0640 0.0092 0.0484 0.0816 0.0096 pec n
 #box: 0.0468 0.0816 0.0092 0.0496 0.1320 0.0096 pec n
 
-## The large 34 mm x 18 mm modal aperture places its artificial side/top PEC
-## boundaries many substrate heights away from the strip, retaining the
-## quasi-TEM mode's evanescent field. The port points into the antenna (-y).
+## The port points into the antenna (-y). The 34 mm x 18 mm aperture can
+## trigger an artificial-edge confinement warning. See the comparison
+## README for the scope of the reported S11 values.
 ## 321 bins give 5 MHz S11 sampling from 1.6 to 3.2 GHz.
 #eigenmode_band: patch_sweep 1.6e9 3.2e9 321
 #eigenmode_port: 1 0.0312 0.1204 0.0072 0.0652 0.1204 0.0252 - 1 auto y

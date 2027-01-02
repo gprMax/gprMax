@@ -2,11 +2,9 @@
 
 This example model demonstrates how to use subgrids at a basic level.
 
-The geometry is 3D (required for any use of subgrids) and is of a water-filled
-cylindrical object in freespace. The subgrid encloses the cylinderical object
-using a fine spatial discretisation (1mm), and a courser spatial discretisation
-(5mm) is used in the rest of the model (main grid). A simple Hertzian dipole
-source is used with a waveform shaped as the first derivative of a gaussian.
+The 3D Huygens subgrid encloses a water cylinder in free space. It uses
+1 mm cells inside a main grid of 5 mm cells. A Hertzian dipole excites
+the model with the first derivative of a Gaussian pulse.
 """
 
 from pathlib import Path

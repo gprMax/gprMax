@@ -1,0 +1,97 @@
+{
+  "backend": "OpenMP",
+  "storage": "compact",
+  "dt": 7.645631067961165e-13,
+  "integration_dt": 9.557038834951456e-14,
+  "samples": 825,
+  "tetrahedra": [
+    44054,
+    21359
+  ],
+  "order_counts": {
+    "P2": 19434,
+    "P3": 1841,
+    "P4": 84
+  },
+  "loop_s": [
+    963.761609479785,
+    224.53194555267692
+  ],
+  "relative_l2": {
+    "rx1": 0.00800844695299952,
+    "rx2": 0.005587738898543498,
+    "rx3": 0.0007859663159990847
+  },
+  "rx1_vector_l2": 0.0005030013206392657,
+  "planner": {
+    "hp_accepted": true,
+    "hp_calibration": "measured",
+    "hp_calibration_mode": "refresh",
+    "hp_calibration_seconds": 26.62577935308218,
+    "hp_candidate_elements": 21359,
+    "hp_candidate_mesh_sha256": "24e71e1551d7128a1890a7b569abce2776e1e0898e9a50b0bbd73a3d40eb512a",
+    "hp_embedded_vertices": 217,
+    "hp_geometry_limited": 1356,
+    "hp_illuminated": 6700,
+    "hp_nominal_order": 2,
+    "hp_order_ceiling": 4,
+    "hp_p3_break_even_ratio": 1.0794647399083734,
+    "hp_p3_element_seconds": 2.6436272298202326e-05,
+    "hp_p3_elements": 22518,
+    "hp_p3_eligible": 29294,
+    "hp_p3_footprint_limited": 1399,
+    "hp_p3_max_degree_jump": 1,
+    "hp_p3_mixed_faces": 1958,
+    "hp_p3_promoted_cells": 2336,
+    "hp_p3_reason": "feasible",
+    "hp_p3_replacement_ratio": 1.9563904432009949,
+    "hp_p3_retained_patch_cells": 480,
+    "hp_p3_step_seconds": 0.59529197961092,
+    "hp_p3_time_ratio": 0.5517634497039259,
+    "hp_p3_work_ratio": 0.6292536753216829,
+    "hp_p4_break_even_ratio": 0.5260878348463203,
+    "hp_p4_element_seconds": 1.2883979198755053e-05,
+    "hp_p4_elements": 21359,
+    "hp_p4_eligible": 18827,
+    "hp_p4_footprint_limited": 2395,
+    "hp_p4_max_degree_jump": 2,
+    "hp_p4_mixed_faces": 2008,
+    "hp_p4_promoted_cells": 1925,
+    "hp_p4_reason": "feasible",
+    "hp_p4_replacement_ratio": 2.0625497448382415,
+    "hp_p4_retained_patch_cells": 480,
+    "hp_p4_step_seconds": 0.2751889117062092,
+    "hp_p4_time_ratio": 0.25506673774192024,
+    "hp_p4_work_ratio": 0.5989733737520038,
+    "hp_patch_cells": 483,
+    "hp_reason": "accepted",
+    "hp_reference_element_seconds": 2.4490167506950043e-05,
+    "hp_reference_elements": 44054,
+    "hp_reference_fine_dt": 9.557038834951456e-14,
+    "hp_reference_mesh_sha256": "53092c439a1af52f34cfff7b3eb9344f2ff636f8a8fba1f10095720c1452fe88",
+    "hp_reference_step_seconds": 1.0788898393511772,
+    "hp_reference_sync_dt": 7.645631067961165e-13,
+    "hp_site_cells": 4,
+    "hp_time_ratio": 0.25506673774192024,
+    "hp_work_ratio": 0.5989733737520038
+  },
+  "trial_counts": {
+    "hp_p3_order_counts": [
+      0,
+      20182,
+      2336
+    ],
+    "hp_p4_order_counts": [
+      0,
+      19434,
+      1841,
+      84
+    ]
+  },
+  "resolution": 16,
+  "side_mm": 100,
+  "total_s": [
+    1036.3845837824047,
+    333.0510523505509
+  ]
+}

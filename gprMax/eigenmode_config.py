@@ -29,9 +29,26 @@ from scipy.special import erf
 logger = logging.getLogger(__name__)
 
 
+def modal_index(value, name):
+    """Require a one-based integer before conversion, including JSON and NumPy values."""
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or value < 1:
+        raise ValueError(f"Eigenmode {name} must be a positive integer.")
+    return int(value)
+
+
+def mode_indices(modes):
+    """Expand a scalar count or validate a sequence of one-based mode IDs."""
+    if np.isscalar(modes):
+        return tuple(range(1, modal_index(modes, "mode count") + 1))
+    indices = tuple(modal_index(v, "mode") for v in modes)
+    if not indices or tuple(sorted(set(indices))) != indices:
+        raise ValueError("Eigenmode modes must be unique and strictly increasing.")
+    return indices
+
+
 @dataclass(frozen=True)
 class EigenmodeTrackingConfig:
-    """Numerical controls for optional automatic eigenmode tracking."""
+    """Numerical controls for automatic eigenmode tracking."""
 
     residual_tolerance: float = 1e-7
     beta_drift_tolerance: float = 1e-3
@@ -46,8 +63,8 @@ class EigenmodeTrackingConfig:
     min_relative_step: float = 1e-5
     max_solves: int = 200
     subspace_margin: float = 0.02
-    midpoint_tolerance: float = 1e-3
-    midpoint_refinement: bool = False
+    midpoint_tolerance: float = 3e-4
+    midpoint_refinement: bool = True
 
     def __post_init__(self):
         if not isinstance(self.midpoint_refinement, (bool, np.bool_)):
@@ -108,6 +125,10 @@ def sampled_waveform_spectrum(waveform, dt: float, sample_count: int):
     return samples, frequencies, spectrum
 
 
+class InsufficientDriveWindow(ValueError):
+    """The requested record cannot yet represent the modal excitation."""
+
+
 class EigenmodeBandpassWaveform:
     """Finite band-pass pulse with Gaussian-smoothed asymmetric edges."""
 
@@ -140,8 +161,7 @@ class EigenmodeBandpassWaveform:
         padded_count = _padded_sample_count(self.sample_count)
         frequencies = np.fft.rfftfreq(padded_count, d=self.dt)
         if frequencies.size < 3:
-            raise ValueError('The time window is too short to construct an eigenmode bandpass waveform.')
-        frequency_step = frequencies[1]
+            raise InsufficientDriveWindow('The time window is too short to construct an eigenmode bandpass waveform.')
         nyquist = frequencies[-1]
         if fmax >= nyquist:
             raise ValueError(
@@ -151,7 +171,7 @@ class EigenmodeBandpassWaveform:
 
         passband = (frequencies >= fmin) & (frequencies <= fmax)
         if not np.any(passband):
-            raise ValueError(
+            raise InsufficientDriveWindow(
                 f'The time window is too short to sample eigenmode band {band_id!r}. '
                 'Increase the time window.'
             )
@@ -219,7 +239,7 @@ class EigenmodeBandpassWaveform:
         )
         half_width_samples = int(np.max(circular_offsets, initial=0))
         if 2 * half_width_samples + 1 > self.sample_count:
-            raise ValueError(
+            raise InsufficientDriveWindow(
                 f'The time window is too short to contain the automatic waveform '
                 f'for eigenmode band {band_id!r}. Increase the time window or widen '
                 'the frequency band.'
@@ -289,11 +309,34 @@ def _format_anchor_suggestion(low: float, high: float) -> str:
     return ', '.join(f'{value:.12g}' for value in anchors)
 
 
+def subdivide_passband(frequencies, fmin, fmax):
+    """Limit 2 (b - a) / (b + a) to 0.10, with at most eight pieces per gap."""
+    f = np.asarray(frequencies)
+    band = f[(f >= fmin) & (f <= fmax)]
+    extra = []
+    for a, b in zip(band, band[1:]):
+        count = min(8, int(np.ceil(np.log(b / a) / np.log(1.05 / 0.95))))
+        if count > 1:
+            extra.extend(np.geomspace(a, b, count + 1)[1:-1])
+    return np.union1d(f, extra)
+
+
+def midpoint_limits(frequencies, tolerance, fmin, fmax):
+    """Spend more of the solve budget in the measurement band than on guards."""
+    f = np.asarray(frequencies, dtype=float)
+    limits = np.full(len(f) - 1, tolerance, dtype=float)
+    if fmin is not None and fmax is not None:
+        limits[(f[1:] <= fmin) | (f[:-1] >= fmax)] *= 10
+    return limits
+
+
 def automatic_anchor_frequencies(
     support_low: float,
     support_high: float,
     fmin: float,
     fmax: float,
+    *,
+    refine_passband: bool = False,
 ) -> tuple[float, ...]:
     """Choose deterministic log-spaced anchors plus passband landmarks."""
     if support_low > 0 and support_high == support_low:
@@ -309,6 +352,8 @@ def automatic_anchor_frequencies(
         dtype=np.float64,
     )
     combined = np.unique(np.concatenate((generated, landmarks)))
+    if refine_passband:
+        combined = subdivide_passband(combined, fmin, fmax)
     return tuple(float(value) for value in combined)
 
 
@@ -420,7 +465,7 @@ class EigenmodePortSpec:
     modes: tuple[int, ...]
     anchors: str | tuple[float, ...]
     plot_fields: bool | None
-    tracking: str = 'legacy'
+    tracking: str = 'auto'
     verification: str = 'fast'
     tracking_config: EigenmodeTrackingConfig = field(default_factory=EigenmodeTrackingConfig)
     resolved_anchors: tuple[float, ...] = field(default_factory=tuple)
@@ -429,6 +474,8 @@ class EigenmodePortSpec:
         dict | tuple[float, float, float]
         | tuple[tuple[float, float, float], tuple[float, float, float]]
     ) = field(default_factory=dict)
+    allow_virtual_waveguide: bool = True
+    mode_solver: str = 'cpu'
 
     @property
     def anchor_policy(self) -> str:
@@ -446,6 +493,7 @@ class EigenmodePortSpec:
                 required_high,
                 band.fmin,
                 band.fmax,
+                refine_passband=self.tracking == "auto" and self.tracking_config.midpoint_refinement,
             )
         else:
             explicit = tuple(float(value) for value in self.anchors)
@@ -478,3 +526,5 @@ class VirtualWaveguideSpec:
     pml_cells: int = 12
     source_clearance_cells: int = 6
     profile_id: str | None = None
+    # Only EigenmodePort(matched=...) uses a one-sided device trace.
+    matched: bool = False

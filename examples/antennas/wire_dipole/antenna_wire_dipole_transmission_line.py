@@ -1,8 +1,8 @@
-"""Half-wavelength wire dipole using the legacy transmission-line feed.
+"""Half-wavelength wire dipole driven by a one-dimensional transmission line.
 
-The canonical ``antenna_wire_dipole_fs`` example uses a voltage source with an
-the automatic voltage-source port. This alternative is retained for users who specifically need the
-one-dimensional line histories or its independent current-wave checks.
+Use this feed to inspect the line voltage and current histories or check the
+terminal current wave. For an automatic voltage-source port, see the
+``antenna_wire_dipole_fs`` example.
 """
 
 from pathlib import Path

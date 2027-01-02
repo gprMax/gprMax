@@ -87,10 +87,8 @@ def build_scene():
             id="dipole_feed",
         )
     )
-    # Iz is the Ampere contour integral around this z-directed Yee edge. The
-    # CPU solver can store Iz directly, but device receivers currently expose
-    # only E and H. These three receivers save the four H samples needed to
-    # reconstruct exactly the same quantity on CUDA, OpenCL, and Metal:
+    # Keep the four samples used to reconstruct the Ampere contour integral
+    # around the source edge. All FDTD backends can also record Iz directly.
     #
     # Iz = dx [Hx(i,j-1,k) - Hx(i,j,k)]
     #    + dy [Hy(i,j,k) - Hy(i-1,j,k)].

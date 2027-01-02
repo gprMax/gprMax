@@ -13,7 +13,7 @@ import h5py
 import numpy as np
 
 import gprMax
-from testing.validation.mie_dielectric import dielectric_sphere_bistatic_rcs
+from examples.rcs.mie_dielectric import dielectric_sphere_bistatic_rcs
 from testing.validation.validate_dielectric_sphere_rcs import FREQUENCIES, RADIUS, RELATIVE_PERMITTIVITY
 
 

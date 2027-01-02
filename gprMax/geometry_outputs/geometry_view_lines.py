@@ -22,12 +22,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from gprMax.grid.coordinates import grid_origin
+
 from gprMax._version import __version__
 from gprMax.cython.geometry_outputs import get_line_properties
 from gprMax.geometry_outputs.geometry_views import GeometryView, Metadata, MPIMetadata
 from gprMax.geometry_outputs.grid_view import GridType, MPIGridView
 from gprMax.grid.fdtd_grid import FDTDGrid
-from gprMax.subgrids.grid import SubGridBaseGrid
 from gprMax.vtkhdf_filehandlers.vtk_unstructured_grid import VtkUnstructuredGrid
 from gprMax.vtkhdf_filehandlers.vtkhdf import VtkCellType, VtkHdfFile
 
@@ -104,12 +105,10 @@ class GeometryViewLines(GeometryView[GridType]):
         z = np.arange(self.grid_view.nz + 1, dtype=np.float64)
         coords = np.meshgrid(x, y, z, indexing="ij")
         self.points = np.vstack(list(map(np.ravel, coords))).T
+        self.points *= self.grid_view.step
         self.points += self.grid_view.start
-        self.points *= self.grid_view.step * self.grid.dl
-
-        # Add offset to subgrid geometry to correctly locate within main grid
-        if isinstance(self.grid, SubGridBaseGrid):
-            self.points += self.grid.local_to_global(np.zeros(3, dtype=np.int32))
+        self.points *= self.grid.dl
+        self.points += grid_origin(self.grid)
 
         nx, ny, nz = self.grid_view.size
         n_lines = nx * (ny + 1) * (nz + 1) + ny * (nx + 1) * (nz + 1) + nz * (nx + 1) * (ny + 1)
@@ -173,8 +172,11 @@ class MPIGeometryViewLines(GeometryViewLines["MPIGrid"]):
         z = np.arange(self.grid_view.nz + 1, dtype=np.float64)
         coords = np.meshgrid(x, y, z, indexing="ij")
         self.points = np.vstack(list(map(np.ravel, coords))).T
-        self.points += self.grid_view.global_start + self.grid_view.offset
-        self.points *= self.grid_view.step * self.grid.dl
+        self.points += self.grid_view.offset
+        self.points *= self.grid_view.step
+        self.points += self.grid_view.global_start
+        self.points *= self.grid.dl
+        self.points += grid_origin(self.grid)
 
         nx, ny, nz = self.grid_view.size
         n_lines = nx * (ny + 1) * (nz + 1) + ny * (nx + 1) * (nz + 1) + nz * (nx + 1) * (ny + 1)

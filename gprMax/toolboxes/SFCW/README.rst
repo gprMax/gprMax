@@ -84,11 +84,12 @@ impulse amplitude and causally convolved with the *exact stored Ricker source
 samples*. The full convolution was then cropped to the same 30 ns and 2545
 samples as the direct Ricker simulation.
 
-In double precision, the maximum time-domain difference relative to the peak
-field was :math:`9.09\times10^{-15}`. Transforming those identically cropped
-traces over 200--800 MHz gave maximum magnitude and phase differences of
-:math:`5.3\times10^{-14}` dB and :math:`6.7\times10^{-13}` degrees,
-respectively. These differences are numerical round-off.
+The double-precision CPU regression in ``tests/toolboxes/test_sfcw_integration.py``
+gave a maximum time-domain difference of :math:`1.62\times10^{-14}` relative
+to the peak field. At 61 frequencies over 200–800 MHz the largest magnitude
+and phase differences were :math:`1.93\times10^{-13}` dB and
+:math:`4.09\times10^{-13}` degrees. These round-off differences vary between
+builds. The figure shows an earlier run of the same test.
 
 .. figure:: ../../images_shared/sfcw_impulse_ricker_validation.png
     :width: 850px

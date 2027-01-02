@@ -1,0 +1,112 @@
+{
+  "before": {
+    "backend": "CUDA",
+    "triangles": 4564,
+    "orders": {
+      "free_space": {
+        "P2": 887,
+        "P3": 284,
+        "P4": 93
+      },
+      "soil": {
+        "P2": 1603,
+        "P3": 856,
+        "P4": 841
+      }
+    },
+    "dt": 2.2148394241417496e-12,
+    "integration_dt": 2.768549280177187e-13,
+    "samples": 24382,
+    "mesh": "870ee267fa57b7cc18a656bd3e41dffcf360aa7082e1d1e1ea305a72c990d95a",
+    "loop_s": 38.236049965023994,
+    "total_s": 76.5066002458334,
+    "refinement_s": 32.62500233575702,
+    "decision": "accepted",
+    "reference": "6c2d9c2b70badf7b5ed4cc260633d50ecac2f8e776321fa291c51a7a9f7dd716",
+    "calibration": "measured",
+    "calibration_s": 2.220920041203499,
+    "selected_ceiling": 4,
+    "trial_orders": {
+      "P4": [
+        0,
+        2490,
+        1140,
+        934
+      ]
+    },
+    "hp_p3_eligible": 18643,
+    "hp_p3_reason": "hp mesh exceeds the reference fine-step limit",
+    "hp_p4_eligible": 17661,
+    "hp_p4_reason": "feasible",
+    "hp_p4_time_ratio": 0.33183846678882833,
+    "hp_p4_work_ratio": 0.37432404383027307,
+    "hp_p5_eligible": 6216,
+    "hp_p5_reason": "hp mesh exceeds local wavelength budget",
+    "hp_p6_eligible": 1,
+    "hp_p6_reason": "no increase in requested element size",
+    "hp_time_ratio": 0.33183846678882833,
+    "hp_work_ratio": 0.37432404383027307,
+    "relative_l2": 0.0002592276252961229
+  },
+  "after": {
+    "backend": "CUDA",
+    "triangles": 4492,
+    "orders": {
+      "free_space": {
+        "P2": 886,
+        "P3": 285,
+        "P4": 93
+      },
+      "soil": {
+        "P2": 1578,
+        "P3": 878,
+        "P4": 743,
+        "P5": 29
+      }
+    },
+    "dt": 2.2148394241417496e-12,
+    "integration_dt": 2.768549280177187e-13,
+    "samples": 24382,
+    "mesh": "ae4ce3597846867e8ab88536785f127eb25449a75295048b9e0b1ef17d7599c5",
+    "loop_s": 36.162674214690924,
+    "total_s": 83.23248165473342,
+    "refinement_s": 39.67187148332596,
+    "decision": "accepted",
+    "reference": "6c2d9c2b70badf7b5ed4cc260633d50ecac2f8e776321fa291c51a7a9f7dd716",
+    "calibration": "measured",
+    "calibration_s": 4.09283309802413,
+    "selected_ceiling": 5,
+    "trial_orders": {
+      "P4": [
+        0,
+        2490,
+        1140,
+        934
+      ],
+      "P5": [
+        0,
+        2464,
+        1163,
+        836,
+        29
+      ]
+    },
+    "hp_p3_eligible": 18643,
+    "hp_p3_reason": "hp mesh exceeds the reference fine-step limit",
+    "hp_p4_eligible": 17661,
+    "hp_p4_reason": "feasible",
+    "hp_p4_time_ratio": 0.3302923104850868,
+    "hp_p4_work_ratio": 0.37432404383027307,
+    "hp_p5_eligible": 6216,
+    "hp_p5_reason": "feasible",
+    "hp_p5_reduced_targets": 877,
+    "hp_p5_time_ratio": 0.3114358150725815,
+    "hp_p5_wavelength_violations": 5,
+    "hp_p5_work_ratio": 0.36736160892379227,
+    "hp_p6_eligible": 1,
+    "hp_p6_reason": "no increase in requested element size",
+    "hp_time_ratio": 0.3114358150725815,
+    "hp_work_ratio": 0.36736160892379227,
+    "relative_l2": 0.0002613845905319802
+  }
+}

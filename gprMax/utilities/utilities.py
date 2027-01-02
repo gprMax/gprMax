@@ -71,10 +71,7 @@ def logo(version):
         str: string containing logo, version, and licencing/copyright info.
     """
 
-    description = (
-        "\n=== Electromagnetic modelling software based on the "
-        "Finite-Difference Time-Domain (FDTD) method"
-    )
+    description = "\n=== Electromagnetic modelling with FDTD and DGTD"
     current_year = datetime.datetime.now().year
     copyright = (
         f"Copyright (C) 2015-{current_year}: The University of " f"Edinburgh, United Kingdom"

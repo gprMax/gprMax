@@ -19,14 +19,14 @@ import logging
 import sys
 import warnings
 from pathlib import Path
-from typing import List, Optional, Union
+from typing import TYPE_CHECKING, List, Optional, Union
 
 import cython
 import numpy as np
 from colorama import Fore, Style, init
 
-from gprMax.scene import Scene
-from gprMax.subgrids import mpi_preflight
+if TYPE_CHECKING:
+    from gprMax.scene import Scene
 
 init()
 from scipy.constants import c
@@ -77,6 +77,12 @@ def _resolve_device_id(devs) -> int:
                     none was requested.
     """
 
+    deviceIDs = _requested_device_ids(devs)
+    return deviceIDs[0] if deviceIDs else 0
+
+
+def _requested_device_ids(devs):
+    """Flatten both the API and the CLI device selections in user order."""
     deviceIDs = []
     if isinstance(devs, list):
         for element in devs:
@@ -85,7 +91,7 @@ def _resolve_device_id(devs) -> int:
             else:
                 deviceIDs.append(element)
 
-    return deviceIDs[0] if deviceIDs else 0
+    return deviceIDs
 
 
 def _uses_only_equal_resolution_subgrids(scenes) -> bool:
@@ -139,7 +145,7 @@ class ModelConfig:
         #     N.B. This will happen if the requested snapshots are too large to
         #           fit on the memory of the GPU. If True this will slow
         #           performance significantly.
-        if sim_config.general["solver"] in ["cuda", "opencl", "metal"]:
+        if sim_config.general["solver"] in ["cuda", "opencl", "metal"] or sim_config.general.get("metal_fp64"):
             if sim_config.general["solver"] == "cuda":
                 devs = sim_config.args.gpu
             elif sim_config.general["solver"] == "opencl":
@@ -335,6 +341,9 @@ class SimulationConfig:
         self._set_model_start_end()
         self._set_scenes()
 
+        from gprMax.scene import Scene
+        from gprMax.subgrids import mpi_preflight
+
         # Validate declarations before hardware discovery or any model build.
         # A false flag must never silently select a main-grid-only solve for
         # a Scene that also contains fine-grid sources, geometry or outputs.
@@ -373,12 +382,8 @@ class SimulationConfig:
             logger.error(msg)
             raise ValueError(msg)
 
-        if getattr(args, "subgrid", False) and any(
-            solver is not None for solver in (self.args.opencl, self.args.metal)
-        ):
-            raise ValueError(
-                "Subgrids require the CPU or CUDA solver; OpenCL and Metal are unsupported."
-            )
+        if getattr(args, "subgrid", False) and self.args.opencl is not None:
+            raise ValueError("Subgrids require the CPU, CUDA or Metal solver. OpenCL is unsupported.")
 
         if (
             self.mpi
@@ -463,7 +468,7 @@ class SimulationConfig:
             }  # pyopencl device device(s); compiler options
 
             # Suppress CompilerWarning (sub-class of UserWarning)
-            warnings.filterwarnings("ignore", category=UserWarning)
+            warnings.filterwarnings("ignore", category=UserWarning, module=r"pyopencl(\.|$)")
 
             # Suppress unused variable warnings on gcc
             # if sys.platform != 'win32': self.devices['compiler_opts'] = ['-w']
@@ -480,25 +485,14 @@ class SimulationConfig:
                 "compiler_opts": None,
             }  # Apple Metal device object(s); compiler options
 
-            # Apple GPU hardware has no native double-precision floating
-            # point support, and the Metal Shading Language has no "double"
-            # type at all - unlike CUDA/OpenCL, this isn't a gprMax-side
-            # limitation to work around, it's a hard platform constraint.
-            # Without this guard, requesting double precision here would
-            # silently generate invalid Metal shader source (e.g. "device
-            # const double& dx", "metal::complex<double>") that fails to
-            # compile - and since Metal library-compile call sites discard
-            # the compile error, that would surface later as an opaque
-            # AttributeError on None.newFunctionWithName_ instead of this
-            # clear diagnostic.
+            # The binary64 kernels share storage with the OpenMP operators.
+            # Use host grid classes throughout, including HSG and matched guides.
             if self.general["precision"] == "double":
-                msg = (
-                    "The Metal solver does not support double precision - Apple GPU "
-                    "hardware and the Metal Shading Language have no native double "
-                    "type. Use the CPU, CUDA, or OpenCL solver for double precision."
+                self.general.update(solver="cpu", metal_fp64=True)
+                logger.warning(
+                    "Metal double precision uses software binary64 on the GPU and "
+                    "OpenMP on the CPU. This can be slower than native CPU FP64."
                 )
-                logger.error(msg)
-                raise ValueError(msg)
 
             # Add metal available device(s)
             self.devices["devs"] = detect_metal()
@@ -509,11 +503,10 @@ class SimulationConfig:
             equal_resolution = _uses_only_equal_resolution_subgrids(
                 getattr(self.args, "scenes", None)
             )
-            # Refining HSG interfaces retain their established double-
-            # precision requirement. A ratio-one region has the same spatial
-            # and temporal discretisation as its parent and uses direct field
-            # transfer, so it inherits the requested CPU or CUDA precision.
-            if not equal_resolution:
+            # CPU and CUDA use double precision on refining HSG interfaces.
+            # Metal fields and coupling kernels are single precision. Direct
+            # ratio-one transfers always use the parent precision.
+            if not equal_resolution and self.general["solver"] != "metal":
                 if self.general["precision"] == "single":
                     logger.warning(
                         "Refining sub-grids require double precision - overriding the"
@@ -539,7 +532,7 @@ class SimulationConfig:
         """
         scenes = getattr(self.args, "scenes", None)
         count = self.args.n
-        self.scenes: List[Optional[Scene]]
+        self.scenes: List[Optional["Scene"]]
         if scenes is None:
             self.scenes = [None] * count
             return
@@ -569,6 +562,8 @@ class SimulationConfig:
 
         if count <= 1 or getattr(self.args, "study", None) is not None:
             return
+        from gprMax.scene import Scene
+
         first = scenes[0]
         if not isinstance(first, Scene) or (
             not fixed and any(scene is not first for scene in self.scenes[:count])
@@ -773,7 +768,7 @@ class SimulationConfig:
         """
         self.current_model = model_num
 
-    def get_scene(self, model_num: Optional[int] = None) -> Optional[Scene]:
+    def get_scene(self, model_num: Optional[int] = None) -> Optional["Scene"]:
         """Return Scene instance for specific model.
 
         Args:
@@ -787,7 +782,7 @@ class SimulationConfig:
 
         return self.scenes[self._list_index(model_num)]
 
-    def set_scene(self, scene: Scene, model_num: Optional[int] = None) -> None:
+    def set_scene(self, scene: "Scene", model_num: Optional[int] = None) -> None:
         """Set Scene instace for specific model.
 
         Args:

@@ -152,7 +152,7 @@ class TestDomain:
     def test_build_calls_model_set_size(self, stub_model):
         # Patch _create_uip so we don't touch UserInput internals
         uip = MagicMock()
-        uip.discretise_static_point.return_value = np.array([100, 100, 100])
+        uip.discretise_vector.return_value = np.array([100, 100, 100])
         with patch.object(Domain, "_create_uip", return_value=uip):
             Domain((0.1, 0.1, 0.1)).build(stub_model)
         stub_model.set_size.assert_called_once()
@@ -160,7 +160,7 @@ class TestDomain:
 
     def test_build_raises_when_a_dimension_is_zero(self, stub_model):
         uip = MagicMock()
-        uip.discretise_static_point.return_value = np.array([100, 100, 100])
+        uip.discretise_vector.return_value = np.array([100, 100, 100])
         stub_model.nx = 0  # Triggers "at least one cell" check
         with patch.object(Domain, "_create_uip", return_value=uip):
             with pytest.raises(ValueError):
@@ -173,7 +173,7 @@ class TestDomain:
     def test_build_sets_mode(self, stub_model, user_object_config, nx, ny, nz, expected_mode):
         stub_model.nx, stub_model.ny, stub_model.nz = nx, ny, nz
         uip = MagicMock()
-        uip.discretise_static_point.return_value = np.array([nx, ny, nz])
+        uip.discretise_vector.return_value = np.array([nx, ny, nz])
         with patch.object(Domain, "_create_uip", return_value=uip):
             Domain((0.1, 0.1, 0.1)).build(stub_model)
         assert user_object_config.model_config.mode == expected_mode
@@ -571,7 +571,7 @@ class TestSrcSteps:
 
     def test_build_writes_to_model_srcsteps(self, stub_model):
         uip = MagicMock()
-        uip.discretise_static_point.return_value = np.array([10, 20, 30])
+        uip.discretise_vector.return_value = np.array([10, 20, 30])
         with patch.object(SrcSteps, "_create_uip", return_value=uip):
             SrcSteps((0.01, 0.02, 0.03)).build(stub_model)
         np.testing.assert_array_equal(stub_model.srcsteps, np.array([10, 20, 30]))
@@ -590,7 +590,7 @@ class TestRxSteps:
 
     def test_build_writes_to_model_rxsteps(self, stub_model):
         uip = MagicMock()
-        uip.discretise_static_point.return_value = np.array([10, 20, 30])
+        uip.discretise_vector.return_value = np.array([10, 20, 30])
         with patch.object(RxSteps, "_create_uip", return_value=uip):
             RxSteps((0.01, 0.02, 0.03)).build(stub_model)
         np.testing.assert_array_equal(stub_model.rxsteps, np.array([10, 20, 30]))

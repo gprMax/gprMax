@@ -14,4 +14,7 @@ are kept in ``testing/regression`` and ``testing/backend_consistency``.
 ``matlab_mom`` contains the current comparisons with MATLAB Antenna Toolbox
 Method-of-Moments models.
 
-``cst`` contains the current comparisons with CST Studio Suite solvers.
+The `patch <cst/patch_antenna/README.rst>`_ and
+`horn <cst/horn_antenna/README.rst>`_ examples compare gprMax FDTD
+with saved CST FIT and FEM results. For importing a project into
+standalone DGTD, see the `CST toolbox guide <../../docs/source/inc_CST.rst>`_.

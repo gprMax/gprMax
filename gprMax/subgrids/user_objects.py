@@ -21,6 +21,7 @@ from typing import List, Tuple, Union
 
 import numpy as np
 
+from gprMax.grid.coordinates import domain_origin
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.model import Model
 from gprMax.subgrids.grid import SubGridBaseGrid
@@ -72,6 +73,11 @@ class SubGridBase(ModelUserObject):
 
     def add(self, node: UserObject):
         """Adds other user objects. Geometry and multi only."""
+        from gprMax.cad import Assembly, CADGeometry
+        from gprMax.user_objects.cmds_geometry.cad import PlacedCAD
+
+        if isinstance(node, (Assembly, CADGeometry)):
+            node = PlacedCAD(node)
         if isinstance(node, GeometryUserObject):
             self.children_geometry.append(node)
         elif isinstance(node, GridUserObject):
@@ -84,6 +90,7 @@ class SubGridBase(ModelUserObject):
             raise ValueError(message)
 
     def set_discretisation(self, sg: SubGridBaseGrid, grid: FDTDGrid):
+        sg.domain_origin = domain_origin(grid).copy()
         sg.dx = grid.dx / sg.ratio
         sg.dy = grid.dy / sg.ratio
         sg.dz = grid.dz / sg.ratio
@@ -97,8 +104,8 @@ class SubGridBase(ModelUserObject):
         sg.i0, sg.j0, sg.k0 = p1
         sg.i1, sg.j1, sg.k1 = p2
 
-        sg.x1, sg.y1, sg.z1 = uip.round_to_grid(p1)
-        sg.x2, sg.y2, sg.z2 = uip.round_to_grid(p2)
+        sg.x1, sg.y1, sg.z1 = uip.static_position(p1)
+        sg.x2, sg.y2, sg.z2 = uip.static_position(p2)
 
     def set_name(self, sg: SubGridBaseGrid):
         sg.name = self.kwargs["id"]
@@ -238,8 +245,10 @@ class SubGridHSG(SubGridBase):
             step. Must be an odd integer. Defaults to 3. ``ratio=1`` selects an
             equal-resolution embedded region: field values are transferred
             directly, without temporal or spatial interpolation, filtering, or a
-            subgrid-boundary PML. It inherits the precision of the main CPU or
-            CUDA grid.
+            subgrid-boundary PML. It inherits the precision of the main CPU,
+            CUDA or Metal grid. Refining interfaces use double precision on CPU
+            and CUDA. Metal supports native single precision or hybrid double
+            precision with OpenMP interface updates.
         id (str): Required nonempty string identifier, unique within the Scene.
             Path separators, NUL, '.' and '..' are not allowed.
         is_os_sep (int): Number of main grid cells between the Inner Surface and
@@ -253,7 +262,7 @@ class SubGridHSG(SubGridBase):
         subgrid_pml_thickness (int): Thickness of the PML on each of the 6 sides
             of the sub-grid. Defaults to 6. Ignored when ``ratio=1``.
         interpolation (int): Degree of the interpolation scheme used for spatial
-            interpolation of the fields at the Inner Surface on CPU and CUDA.
+            interpolation of the fields at the Inner Surface on CPU, CUDA and Metal.
             FITPACK spline degrees 1–5 are supported when each coarse precursor
             axis has more samples than the degree. Defaults to linear (1), the
             standard HSG choice. Higher degrees are experimental; matching the CPU
@@ -317,6 +326,10 @@ class SubGridHSG(SubGridBase):
             from gprMax.subgrids.cuda_subgrid_hsg import CUDASubGridHSG
 
             sg = CUDASubGridHSG(**self.kwargs)
+        elif config.sim_config.general["solver"] == "metal":
+            from .metal_hsg import MetalSubGridHSG
+
+            sg = MetalSubGridHSG(**self.kwargs)
         else:
             sg = SubGridHSGUser(**self.kwargs)
         self.setup(sg, model)

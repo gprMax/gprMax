@@ -19,7 +19,7 @@
 
 import logging
 import warnings
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Mapping, Optional, Sequence
 
@@ -40,6 +40,7 @@ from gprMax.ntff.conventions import (
     OUTGOING_GREEN_RADIAL_FACTOR,
     PHASOR_TIME_DEPENDENCE,
 )
+from gprMax.grid.coordinates import domain_origin, world_position
 from gprMax.ntff.equivalent_current_time import EquivalentCurrentTimeMonitor
 from gprMax.ntff.equivalent_currents import evaluate_equivalent_current_far_zone
 from gprMax.ntff.evaluator import (
@@ -50,7 +51,7 @@ from gprMax.ntff.evaluator import (
 )
 from gprMax.ntff.frequency_domain import (
     HANN_END_FRACTION,
-    WINDOWS,
+    WINDOWS as WINDOWS,
     KSIRFrequencyDomainMonitor,
     _evaluate_component_with_closure,
 )
@@ -170,6 +171,7 @@ class KSIRFrequencyTransformSpec:
     window: str = "rectangular"
     save_surface_dft: bool = True
     plane_wave_index: Optional[int] = None
+    rcs_incident_floor_db: Optional[float] = field(default=None, kw_only=True)
 
     @property
     def formulation(self) -> str:
@@ -186,6 +188,7 @@ class NTFFFrequencyTransformSpec:
     window: str = "rectangular"
     save_surface_dft: bool = True
     plane_wave_index: Optional[int] = None
+    rcs_incident_floor_db: Optional[float] = field(default=None, kw_only=True)
 
     @property
     def formulation(self) -> str:
@@ -339,6 +342,7 @@ class KSIRFarFieldResult:
     radiation_metrics: Optional["KSIRRadiationMetrics"]
     port_metrics: Optional["KSIRPortMetrics"]
     range_normalized: bool = True
+    rcs_valid: Optional[npt.NDArray[np.bool_]] = None
 
 
 @dataclass(frozen=True)
@@ -518,6 +522,181 @@ class KSIRPortMetrics:
     port_spectra: tuple[object, ...]
 
 
+def combine_port_spectra(
+    spectra, real_dtype, complex_dtype, *, floor_db=-40.0, image_count=1
+):
+    """Use a common power scale for Yee and DG antenna metrics. Mesh sampling is advisory."""
+    incident_voltage_per_port = np.stack([item.incident_voltage for item in spectra])
+    terminal_voltage_per_port = np.stack([item.terminal_voltage for item in spectra])
+    terminal_current_per_port = np.stack([item.terminal_current for item in spectra])
+    incident_per_port = image_count * np.stack([item.incident_power for item in spectra])
+    accepted_per_port = image_count * np.stack([item.accepted_power for item in spectra])
+    incident_power = np.sum(incident_per_port, axis=0, dtype=real_dtype)
+    accepted_power = np.sum(accepted_per_port, axis=0, dtype=real_dtype)
+    reflected_power = np.asarray(
+        incident_power - accepted_power,
+        dtype=real_dtype,
+    )
+    mesh_valid = np.logical_and.reduce([item.mesh_valid for item in spectra])
+    terminal_valid = np.logical_and.reduce([item.terminal_valid for item in spectra])
+    terminal_valid &= np.isfinite(incident_power) & np.isfinite(accepted_power)
+
+    incident_relative_db = np.full(
+        incident_power.shape,
+        -np.inf,
+        dtype=real_dtype,
+    )
+    incident_peak = max(
+        image_count * max(item.incident_power_peak for item in spectra),
+        np.max(incident_power, where=np.isfinite(incident_power), initial=0.0),
+    )
+    if incident_peak > 0:
+        nonzero = np.isfinite(incident_power) & (incident_power > 0)
+        incident_relative_db[nonzero] = np.asarray(
+            10 * np.log10(incident_power[nonzero] / incident_peak),
+            dtype=real_dtype,
+        )
+    source_valid = incident_relative_db >= floor_db
+    scale = max(
+        incident_peak,
+        float(np.max(np.abs(accepted_power), where=np.isfinite(accepted_power), initial=0.0)),
+    )
+    threshold = 64 * np.finfo(real_dtype).eps * scale
+    common_valid = terminal_valid & source_valid
+    gain_valid = common_valid & (accepted_power > threshold)
+    realized_gain_valid = common_valid & (incident_power > threshold)
+    return KSIRPortMetrics(
+        port_ids=tuple(item.port_id for item in spectra),
+        source_types=tuple(item.source_type for item in spectra),
+        port_representations=tuple(item.representation for item in spectra),
+        reference_impedances=_readonly(
+            [item.reference_impedance for item in spectra],
+            real_dtype,
+        ),
+        incident_voltage_per_port=_readonly(
+            incident_voltage_per_port,
+            complex_dtype,
+        ),
+        terminal_voltage_per_port=_readonly(
+            terminal_voltage_per_port,
+            complex_dtype,
+        ),
+        terminal_current_per_port=_readonly(
+            terminal_current_per_port,
+            complex_dtype,
+        ),
+        incident_power_per_port=_readonly(incident_per_port, real_dtype),
+        accepted_power_per_port=_readonly(accepted_per_port, real_dtype),
+        incident_power=_readonly(incident_power, real_dtype),
+        accepted_power=_readonly(accepted_power, real_dtype),
+        reflected_power=_readonly(reflected_power, real_dtype),
+        incident_relative_db=_readonly(incident_relative_db, real_dtype),
+        mesh_valid=_readonly(mesh_valid, bool),
+        terminal_valid=_readonly(terminal_valid, bool),
+        gain_valid=_readonly(gain_valid, bool),
+        realized_gain_valid=_readonly(realized_gain_valid, bool),
+        port_spectra=tuple(spectra),
+    )
+
+
+def write_far_field_geometry(group, theta, phi, directions, outputs, *, layered):
+    """Write the observation angles and range convention for frequency-domain cuts."""
+    group.attrs["coordinate_system"] = "spherical"
+    group.attrs["range_normalized"] = True
+    if layered:
+        group.attrs["normalization"] = "r * exp(+j*k_observation_halfspace*r) * field"
+        group.attrs["observation_medium"] = (
+            "positive-axis exterior for positive direction cosine; negative-axis exterior otherwise"
+        )
+    else:
+        group.attrs["normalization"] = "r * exp(+j*k*r) * field"
+    group.attrs["outputs"] = np.asarray(outputs, dtype="S20")
+    group["theta"] = theta
+    group["phi"] = phi
+    group["directions"] = directions
+
+
+def write_radiation_metrics(group, metrics):
+    """Store sphere-integrated power and sampled directivity maxima for Yee and DGTD."""
+    group.attrs["radiation_quadrature"] = "Gauss-Legendre theta, periodic phi"
+    group.attrs["radiation_spectral_power_units"] = "W s^2"
+    group.attrs["radiation_quadrature_theta_order"] = metrics.theta_order
+    group.attrs["radiation_quadrature_phi_order"] = metrics.phi_order
+    group.attrs["maximum_directivity_sampling"] = "full-sphere quadrature plus requested directions"
+    group.attrs["radiation_enclosure_radius"] = metrics.enclosure_radius
+    group.attrs["radiation_enclosure_radius_units"] = "m"
+    group["radiated_power"] = metrics.radiated_power
+    group["maximum_directivity"] = metrics.maximum_directivity
+    group["maximum_directivity_dbi"] = metrics.maximum_directivity_dbi
+    group["maximum_directivity_theta"] = metrics.maximum_theta
+    group["maximum_directivity_phi"] = metrics.maximum_phi
+
+
+def write_port_metrics(group, metrics, *, floor_db=-40.0, mask_dtype=np.uint8):
+    """Store the measured waves and the reasons each normalization is valid."""
+    power_group = group.create_group("port_power")
+    has_modal_ports = any(
+        spectrum.representation == "modal_power_waves" for spectrum in metrics.port_spectra
+    )
+    if has_modal_ports:
+        power_group.attrs["accepted_power_definition"] = (
+            "sum per port: 0.5*Re(Vterminal*conj(Iterminal)) for "
+            "terminal ports; Re((a-b)^H*G_E*(a+b)) for modal ports"
+        )
+        power_group.attrs["incident_power_definition"] = (
+            "sum externally driven power: abs(Vincident)**2/(2*Z0) "
+            "for terminal ports; excitation-mode a^H*W*a for modal "
+            "sources; zero for passive modal ports"
+        )
+        power_group["representations"] = np.asarray(metrics.port_representations, dtype="S32")
+    else:
+        power_group.attrs["accepted_power_definition"] = "sum(0.5*Re(Vterminal*conj(Iterminal)))"
+        power_group.attrs["incident_power_definition"] = "sum(abs(Vincident)**2/(2*Z0))"
+    power_group.attrs["incident_floor_db"] = floor_db
+    power_group.attrs["voltage_spectrum_units"] = "V s"
+    power_group.attrs["current_spectrum_units"] = "A s"
+    power_group.attrs["spectral_power_units"] = "W s^2"
+    power_group["port_ids"] = np.asarray(metrics.port_ids, dtype="S64")
+    power_group["source_types"] = np.asarray(metrics.source_types, dtype="S40")
+    power_group["reference_impedances"] = metrics.reference_impedances
+    power_group["incident_voltage_per_port"] = metrics.incident_voltage_per_port
+    power_group["terminal_voltage_per_port"] = metrics.terminal_voltage_per_port
+    power_group["terminal_current_per_port"] = metrics.terminal_current_per_port
+    power_group["incident_power_per_port"] = metrics.incident_power_per_port
+    power_group["accepted_power_per_port"] = metrics.accepted_power_per_port
+    power_group["mesh_valid_per_port"] = np.asarray(
+        [s.mesh_valid for s in metrics.port_spectra], dtype=mask_dtype,
+    )
+    power_group["terminal_valid_per_port"] = np.asarray(
+        [s.terminal_valid for s in metrics.port_spectra], dtype=mask_dtype,
+    )
+    power_group["incident_power"] = metrics.incident_power
+    power_group["accepted_power"] = metrics.accepted_power
+    power_group["reflected_power"] = metrics.reflected_power
+    power_group["incident_relative_db"] = metrics.incident_relative_db
+    power_group["source_valid"] = (metrics.incident_relative_db >= floor_db).astype(mask_dtype)
+    power_group["mesh_valid"] = metrics.mesh_valid.astype(mask_dtype)
+    power_group["terminal_valid"] = metrics.terminal_valid.astype(mask_dtype)
+    power_group["gain_valid"] = metrics.gain_valid.astype(mask_dtype)
+    power_group["realized_gain_valid"] = metrics.realized_gain_valid.astype(mask_dtype)
+    if has_modal_ports:
+        modal_group = power_group.create_group("modal_ports")
+        for port_number, spectrum in enumerate(metrics.port_spectra, start=1):
+            if spectrum.representation != "modal_power_waves":
+                continue
+            port_group = modal_group.create_group(f"port{port_number}")
+            port_group.attrs["port_id"] = spectrum.port_id
+            port_group.attrs["amplitude_units"] = "sqrt(W) s"
+            port_group.attrs["power_matrix_units"] = "dimensionless"
+            port_group.attrs["cross_power_matrix_units"] = "dimensionless"
+            port_group["mode_indices"] = np.asarray(spectrum.mode_indices, dtype=np.int64)
+            port_group["incident"] = spectrum.incident_modal_amplitudes
+            port_group["outgoing"] = spectrum.outgoing_modal_amplitudes
+            port_group["power_matrix"] = spectrum.mode_power_matrix
+            port_group["electric_cross_power_matrix"] = spectrum.mode_cross_power_matrix
+            port_group["valid"] = spectrum.modal_valid.astype(mask_dtype)
+
+
 @dataclass(frozen=True)
 class _CompiledSurface:
     spec: NTFFSurfaceSpec
@@ -550,6 +729,7 @@ def _resolve_surface_closure(spec: NTFFSurfaceSpec, grid, real_dtype):
         domain_size,
         grid.dl,
         real_dtype=real_dtype,
+        grid_origin=domain_origin(grid),
     )
 
 
@@ -570,10 +750,9 @@ def surface_reference_origin(spec: NTFFSurfaceSpec, grid, real_dtype) -> npt.NDA
     if spec.origin is not None:
         return _readonly(spec.origin, real_dtype)
     closure = _resolve_surface_closure(spec, grid, real_dtype)
-    spacing = np.asarray(grid.dl, dtype=real_dtype)
     lower, upper = _completed_bounds(
-        np.asarray(spec.lower, dtype=real_dtype) * spacing,
-        np.asarray(spec.upper, dtype=real_dtype) * spacing,
+        world_position(grid, spec.lower),
+        world_position(grid, spec.upper),
         closure,
     )
     return _readonly(0.5 * (lower + upper), real_dtype)
@@ -686,8 +865,8 @@ def _completed_logical_bounds(surface, closure):
     """Return the physical bounds of a closed or symmetry-completed box."""
 
     spacing = np.asarray(surface.grid_spacing, dtype=np.float64)
-    lower = np.asarray(surface.lower, dtype=np.float64) * spacing
-    upper = np.asarray(surface.upper, dtype=np.float64) * spacing
+    lower = surface.grid_origin + np.asarray(surface.lower, dtype=np.float64) * spacing
+    upper = surface.grid_origin + np.asarray(surface.upper, dtype=np.float64) * spacing
     return _completed_bounds(lower, upper, closure)
 
 
@@ -699,9 +878,8 @@ def _subgrid_outer_bounds(subgrid, main_grid, *, physical=False):
     lower -= subgrid.is_os_sep
     upper += subgrid.is_os_sep
     if physical:
-        spacing = np.asarray(main_grid.dl, dtype=np.float64)
-        lower *= spacing
-        upper *= spacing
+        lower = world_position(main_grid, lower)
+        upper = world_position(main_grid, upper)
     return lower, upper
 
 
@@ -747,22 +925,40 @@ def validate_tfsf_subgrid_enclosure(model) -> None:
                 )
 
 
-def _validate_ntff_subgrid_enclosure(model, compiled_surfaces) -> None:
-    """Prevent a main-grid NTFF surface cutting an HSG coupling region."""
+def _check_subgrid_bounds(surface_id, lower, upper, name, outer_lower, outer_upper):
+    if _boxes_overlap(lower, upper, outer_lower, outer_upper) and not (
+        np.all(lower < outer_lower) and np.all(upper > outer_upper)
+    ):
+        raise ValueError(
+            f"NTFF surface {surface_id!r} must strictly enclose the "
+            f"complete outer coupling surface of subgrid {name!r}, "
+            "or be disjoint from it."
+        )
 
+
+def _validate_ntff_subgrid_enclosure(model, compiled_surfaces) -> None:
+    """Keep main-grid NTFF surfaces clear of Yee subgrid coupling boundaries."""
+    boxes = [(sg.name, *_subgrid_outer_bounds(sg, model.G, physical=True)) for sg in model.subgrids]
     for surface_id, compiled in compiled_surfaces.items():
         sample_surface = next(iter(compiled.surfaces.values()))
         lower, upper = _completed_logical_bounds(sample_surface, compiled.closure)
-        for subgrid in model.subgrids:
-            outer_lower, outer_upper = _subgrid_outer_bounds(subgrid, model.G, physical=True)
-            if not _boxes_overlap(lower, upper, outer_lower, outer_upper):
-                continue
-            if not (np.all(lower < outer_lower) and np.all(upper > outer_upper)):
-                raise ValueError(
-                    f"NTFF surface {surface_id!r} must strictly enclose the "
-                    f"complete outer coupling surface of subgrid {subgrid.name!r}, "
-                    "or be disjoint from it."
-                )
+        for box in boxes:
+            _check_subgrid_bounds(surface_id, lower, upper, *box)
+
+
+def active_yee_drive(source, waveforms):
+    """A bound study case may disable a drive or select a different waveform."""
+    wave = waveforms.get(getattr(source, "waveformID", None), getattr(source, "waveform", None))
+    return getattr(source, "study_scale", 1.0) != 0 and getattr(wave, "amp", 1.0) != 0
+
+
+def _active_plane_waves(grid):
+    """Keep declaration indices stable when a case mutes an illumination."""
+    waveforms = {w.ID: w for w in getattr(grid, "waveforms", ())}
+    return {
+        i: wave for i, wave in enumerate(getattr(grid, "discreteplanewaves", ()))
+        if active_yee_drive(wave, waveforms)
+    }
 
 
 def validate_ntff_source_enclosure(model, grid) -> None:
@@ -773,7 +969,10 @@ def validate_ntff_source_enclosure(model, grid) -> None:
     the solve rather than only their original scene coordinates.
     """
 
+    from gprMax.terminal_geometry import terminal_edges
+
     source_groups = (
+        ("networkterminals", "E"),
         ("voltagesources", "E"),
         ("hertziandipoles", "E"),
         ("magneticdipoles", "H"),
@@ -781,72 +980,94 @@ def validate_ntff_source_enclosure(model, grid) -> None:
         ("magneticfrillsources", "E"),
     )
     for monitor in grid.ntff_monitors:
-        open_faces = getattr(monitor, "external_source_faces", ())
-        if getattr(monitor, "allow_external_sources", False) and not open_faces:
-            continue
         surfaces = getattr(monitor, "surfaces", None)
         if not surfaces:
             continue
         surface = next(iter(surfaces.values()))
         closure = monitor.closure
         lower, upper = _completed_logical_bounds(surface, closure)
+        open_faces = getattr(monitor, "external_source_faces", ())
+        external = getattr(monitor, "allow_external_sources", False) and not open_faces
+        if getattr(monitor, "associated_plane_wave", None) is not None:
+            from gprMax.dgtd.radiation_sources import has_external_drive, has_yee_drive
+
+            waveforms = {w.ID: w for w in grid.waveforms}
+            additional = has_external_drive(grid, waveforms, host_monitor=True) or any(
+                has_yee_drive(sg, {w.ID: w for w in sg.waveforms}) for sg in model.subgrids
+            )
+            if hasattr(grid, "comm"):
+                additional = any(grid.comm.allgather(additional))
+            monitor.single_source = len(_active_plane_waves(grid)) == 1 and not additional
+            if monitor.requests_rcs and not monitor.single_source:
+                raise ValueError("Coupled RCS requires one enclosed TF/SF source and no other excitation")
+        # Imported Gmsh volumes need not specify p1/p2. Check the actual
+        # coupling box once the mesh is available, even for scattering runs.
+        if getattr(grid, "dgtd_geometry", None) is not None:
+            link = grid.dgtd_geometry.link
+            region = grid.dgtd_region
+            lo, hi = world_position(grid, link.lo), world_position(grid, link.hi)
+            _check_subgrid_bounds(monitor.name, lower, upper, region.id, lo, hi)
+            from gprMax.dgtd.radiation_sources import active_drives
+
+            waveforms = {w.ID: w for w in grid.waveforms}
+            # Native sources do not appear in the Yee source lists below.
+            children = getattr(grid, "dgtd_case_children", region.runtime_children)
+            if any(active_drives(children, waveforms, include_planes=True)):
+                if getattr(monitor, "requests_port_metrics", False):
+                    raise ValueError("Yee antenna gain cannot include an unmeasured DGTD drive")
+                if not external and not _boxes_overlap(lower, upper, lo, hi) and not any(
+                    _box_enters_through_open_face(lo, hi, lower, upper, face)
+                    for face in open_faces
+                ):
+                    raise ValueError(
+                        f"NTFF monitor {monitor.name!r} must enclose driven DGTD subgrid {region.id!r}."
+                    )
+        if external:
+            continue
         offenders = []
         for source_grid in (model.G, *model.subgrids):
             grid_name = "main grid" if source_grid is model.G else f"subgrid {source_grid.name!r}"
+            waveforms = {w.ID: w for w in getattr(source_grid, "waveforms", ())}
             for collection_name, field_prefix in source_groups:
                 for source in getattr(source_grid, collection_name, ()):
+                    if collection_name == "networkterminals" and not source.excited:
+                        continue
+                    if not active_yee_drive(source, waveforms):
+                        continue
                     component = f"{field_prefix}{source.polarisation}"
-                    local_position = np.asarray(source.coord, dtype=np.float64) + np.asarray(
-                        COMPONENT_OFFSETS[component], dtype=np.float64
-                    )
-                    if source_grid is model.G:
-                        if hasattr(source_grid, "global_size"):
-                            local_position = source_grid.local_to_global_coordinate(local_position)
-                        position = local_position * np.asarray(source_grid.dl, dtype=np.float64)
-                    else:
-                        position = np.asarray(source_grid.local_to_global(local_position), dtype=np.float64)
-                    enclosed = np.all((position > lower) & (position < upper))
-                    admitted = any(
-                        _box_enters_through_open_face(position, position, lower, upper, open_face)
-                        for open_face in open_faces
-                    )
-                    if not enclosed and not admitted:
-                        source_id = getattr(source, "ID", source.__class__.__name__)
-                        offenders.append(
-                            f"{source.__class__.__name__} {source_id!r} on {grid_name} at "
-                            f"({position[0]:g}, {position[1]:g}, {position[2]:g}) m"
+                    for coord in terminal_edges(source):
+                        local_position = np.asarray(coord, dtype=np.float64) + np.asarray(
+                            COMPONENT_OFFSETS[component], dtype=np.float64
                         )
+                        if source_grid is model.G:
+                            if hasattr(source_grid, "global_size"):
+                                local_position = source_grid.local_to_global_coordinate(
+                                    local_position
+                                )
+                            position = world_position(source_grid, local_position)
+                        else:
+                            position = np.asarray(
+                                source_grid.local_to_global(local_position), dtype=np.float64
+                            )
+                        enclosed = np.all((position > lower) & (position < upper))
+                        admitted = any(
+                            _box_enters_through_open_face(
+                                position, position, lower, upper, open_face
+                            )
+                            for open_face in open_faces
+                        )
+                        if not enclosed and not admitted:
+                            source_id = getattr(source, "ID", source.__class__.__name__)
+                            offenders.append(
+                                f"{source.__class__.__name__} {source_id!r} on {grid_name} at "
+                                f"({position[0]:g}, {position[1]:g}, {position[2]:g}) m"
+                            )
 
-            for source in getattr(source_grid, "networkterminals", ()):
-                if not source.excited:
-                    continue
-                component = f"E{source.polarisation}"
-                local_position = np.asarray(source.coord, dtype=np.float64) + np.asarray(
-                    COMPONENT_OFFSETS[component], dtype=np.float64
-                )
-                if source_grid is model.G:
-                    if hasattr(source_grid, "global_size"):
-                        local_position = source_grid.local_to_global_coordinate(local_position)
-                    position = local_position * np.asarray(source_grid.dl, dtype=np.float64)
-                else:
-                    position = np.asarray(source_grid.local_to_global(local_position), dtype=np.float64)
-                enclosed = np.all((position > lower) & (position < upper))
-                admitted = any(
-                    _box_enters_through_open_face(position, position, lower, upper, open_face)
-                    for open_face in open_faces
-                )
-                if not enclosed and not admitted:
-                    offenders.append(
-                        f"RationalNetworkTerminal {source.ID!r} on {grid_name} at "
-                        f"({position[0]:g}, {position[1]:g}, {position[2]:g}) m"
-                    )
-
-            spacing = np.asarray(source_grid.dl, dtype=np.float64)
-            for index, plane_wave in enumerate(getattr(source_grid, "discreteplanewaves", ())):
+            for index, plane_wave in _active_plane_waves(source_grid).items():
                 corners = np.asarray(plane_wave.corners, dtype=np.float64)
                 if source_grid is model.G:
-                    box_lower = corners[:3] * spacing
-                    box_upper = corners[3:] * spacing
+                    box_lower = world_position(source_grid, corners[:3])
+                    box_upper = world_position(source_grid, corners[3:])
                 else:
                     box_lower = source_grid.local_to_global(corners[:3])
                     box_upper = source_grid.local_to_global(corners[3:])
@@ -873,8 +1094,8 @@ def validate_ntff_source_enclosure(model, grid) -> None:
                 local_lower[transverse_axes] = transverse_start
                 local_upper[transverse_axes] = transverse_stop
                 if source_grid is model.G:
-                    box_lower = local_lower * spacing
-                    box_upper = local_upper * spacing
+                    box_lower = world_position(source_grid, local_lower)
+                    box_upper = world_position(source_grid, local_upper)
                 else:
                     box_lower = np.asarray(source_grid.local_to_global(local_lower), dtype=np.float64)
                     box_upper = np.asarray(source_grid.local_to_global(local_upper), dtype=np.float64)
@@ -1312,73 +1533,7 @@ class NTFFCompiledOutputs:
                 window=self.transforms[transform_id].window,
             )
             spectra.append(replace(spectrum, port_id=port_id))
-        incident_voltage_per_port = np.stack([item.incident_voltage for item in spectra])
-        terminal_voltage_per_port = np.stack([item.terminal_voltage for item in spectra])
-        terminal_current_per_port = np.stack([item.terminal_current for item in spectra])
-        incident_per_port = np.stack([item.incident_power for item in spectra])
-        accepted_per_port = np.stack([item.accepted_power for item in spectra])
-        incident_power = np.sum(incident_per_port, axis=0, dtype=monitor.real_dtype)
-        accepted_power = np.sum(accepted_per_port, axis=0, dtype=monitor.real_dtype)
-        reflected_power = np.asarray(
-            incident_power - accepted_power,
-            dtype=monitor.real_dtype,
-        )
-        mesh_valid = np.logical_and.reduce([item.mesh_valid for item in spectra])
-        terminal_valid = np.logical_and.reduce([item.terminal_valid for item in spectra])
-
-        incident_relative_db = np.full(
-            incident_power.shape,
-            -np.inf,
-            dtype=monitor.real_dtype,
-        )
-        incident_peak = float(np.max(incident_power, initial=0.0))
-        if incident_peak > 0:
-            nonzero = incident_power > 0
-            incident_relative_db[nonzero] = np.asarray(
-                10 * np.log10(incident_power[nonzero] / incident_peak),
-                dtype=monitor.real_dtype,
-            )
-        source_valid = incident_relative_db >= -40
-        scale = max(
-            incident_peak,
-            float(np.max(np.abs(accepted_power), initial=0.0)),
-        )
-        threshold = 64 * np.finfo(monitor.real_dtype).eps * scale
-        common_valid = mesh_valid & terminal_valid & source_valid
-        gain_valid = common_valid & (accepted_power > threshold)
-        realized_gain_valid = common_valid & (incident_power > threshold)
-        result = KSIRPortMetrics(
-            port_ids=spec.port_ids,
-            source_types=tuple(item.source_type for item in spectra),
-            port_representations=tuple(item.representation for item in spectra),
-            reference_impedances=_readonly(
-                [item.reference_impedance for item in spectra],
-                monitor.real_dtype,
-            ),
-            incident_voltage_per_port=_readonly(
-                incident_voltage_per_port,
-                monitor.complex_dtype,
-            ),
-            terminal_voltage_per_port=_readonly(
-                terminal_voltage_per_port,
-                monitor.complex_dtype,
-            ),
-            terminal_current_per_port=_readonly(
-                terminal_current_per_port,
-                monitor.complex_dtype,
-            ),
-            incident_power_per_port=_readonly(incident_per_port, monitor.real_dtype),
-            accepted_power_per_port=_readonly(accepted_per_port, monitor.real_dtype),
-            incident_power=_readonly(incident_power, monitor.real_dtype),
-            accepted_power=_readonly(accepted_power, monitor.real_dtype),
-            reflected_power=_readonly(reflected_power, monitor.real_dtype),
-            incident_relative_db=_readonly(incident_relative_db, monitor.real_dtype),
-            mesh_valid=_readonly(mesh_valid, bool),
-            terminal_valid=_readonly(terminal_valid, bool),
-            gain_valid=_readonly(gain_valid, bool),
-            realized_gain_valid=_readonly(realized_gain_valid, bool),
-            port_spectra=tuple(spectra),
-        )
+        result = combine_port_spectra(spectra, monitor.real_dtype, monitor.complex_dtype)
         self._port_cache[transform_id] = result
         return result
 
@@ -1692,7 +1847,7 @@ class NTFFCompiledOutputs:
                 incident_power = np.sum(np.abs(incident) ** 2, axis=1)
                 tangential_squared = 2 * impedance * intensity
                 rcs = np.full(tangential_squared.shape, np.nan, dtype=monitor.real_dtype)
-                valid = incident_power > 0
+                valid = monitor.rcs_valid if monitor.rcs_valid is not None else incident_power > 0
                 rcs[valid] = 4 * np.pi * tangential_squared[valid] / incident_power[valid, np.newaxis]
                 fields["rcs"] = _readonly(rcs)
         return KSIRFarFieldResult(
@@ -1705,6 +1860,7 @@ class NTFFCompiledOutputs:
             origin=compiled_surface.origin,
             radiation_metrics=radiation_metrics,
             port_metrics=port_metrics,
+            rcs_valid=monitor.rcs_valid if "rcs" in spec.outputs else None,
         )
 
     def _write_surface_metadata(self, group, compiled: _CompiledSurface):
@@ -1939,6 +2095,7 @@ class NTFFCompiledOutputs:
                     termination_group.attrs["side"] = medium.termination.side
                     termination_group.attrs["position"] = medium.termination.position
             if monitor.plane_wave_metadata is not None:
+                monitor.write_rcs_metadata(group)
                 plane_wave_group = group.create_group("plane_wave")
                 for name, value in monitor.plane_wave_metadata.items():
                     plane_wave_group.attrs[name] = value
@@ -1947,6 +2104,7 @@ class NTFFCompiledOutputs:
                 for component, data in monitor.surface_data.items():
                     component_group = dft_group.create_group(component)
                     component_group.attrs["compatibility_signature"] = data.compatibility_signature
+                    component_group.attrs["grid_origin"] = data.surface.grid_origin
                     component_group.attrs["logical_lower"] = data.surface.lower
                     component_group.attrs["logical_upper"] = data.surface.upper
                     component_group.attrs["grid_spacing"] = data.surface.grid_spacing
@@ -1975,33 +2133,15 @@ class NTFFCompiledOutputs:
             transform = self.transforms[spec.transform_id]
             parent = base_group[f"ntff/{transform.surface_id}/frequency/{spec.transform_id}"].require_group("far_field")
             group = parent.create_group(spec.output_id)
-            group.attrs["coordinate_system"] = "spherical"
-            group.attrs["range_normalized"] = True
-            if spec.transform_id in self.layered_media:
-                group.attrs["normalization"] = "r * exp(+j*k_observation_halfspace*r) * field"
-                group.attrs[
-                    "observation_medium"
-                ] = "positive-axis exterior for positive direction cosine; negative-axis exterior otherwise"
-            else:
-                group.attrs["normalization"] = "r * exp(+j*k*r) * field"
-            group.attrs["outputs"] = np.asarray(spec.outputs, dtype="S20")
-            group["theta"] = result.theta
-            group["phi"] = result.phi
-            group["directions"] = result.directions
+            if result.rcs_valid is not None:
+                group["rcs_valid"] = parent.parent["rcs_valid"]
+            write_far_field_geometry(
+                group, result.theta, result.phi, result.directions, spec.outputs,
+                layered=spec.transform_id in self.layered_media,
+            )
             if result.radiation_metrics is not None:
                 metrics = result.radiation_metrics
-                group.attrs["radiation_quadrature"] = "Gauss-Legendre theta, periodic phi"
-                group.attrs["radiation_spectral_power_units"] = "W s^2"
-                group.attrs["radiation_quadrature_theta_order"] = metrics.theta_order
-                group.attrs["radiation_quadrature_phi_order"] = metrics.phi_order
-                group.attrs["maximum_directivity_sampling"] = "full-sphere quadrature plus requested directions"
-                group.attrs["radiation_enclosure_radius"] = metrics.enclosure_radius
-                group.attrs["radiation_enclosure_radius_units"] = "m"
-                group["radiated_power"] = metrics.radiated_power
-                group["maximum_directivity"] = metrics.maximum_directivity
-                group["maximum_directivity_dbi"] = metrics.maximum_directivity_dbi
-                group["maximum_directivity_theta"] = metrics.maximum_theta
-                group["maximum_directivity_phi"] = metrics.maximum_phi
+                write_radiation_metrics(group, metrics)
                 if any(output in EXTERIOR_OUTPUTS for output in spec.outputs):
                     if metrics.exterior is None:
                         raise RuntimeError("planar-layered exterior metrics were requested but not calculated")
@@ -2012,74 +2152,21 @@ class NTFFCompiledOutputs:
                         spec.outputs,
                     )
             if result.port_metrics is not None:
-                metrics = result.port_metrics
-                power_group = group.create_group("port_power")
-                has_modal_ports = any(
-                    spectrum.representation == "modal_power_waves" for spectrum in metrics.port_spectra
-                )
-                if has_modal_ports:
-                    power_group.attrs["accepted_power_definition"] = (
-                        "sum per port: 0.5*Re(Vterminal*conj(Iterminal)) for "
-                        "terminal ports; Re((a-b)^H*G_E*(a+b)) for modal ports"
-                    )
-                    power_group.attrs["incident_power_definition"] = (
-                        "sum externally driven power: abs(Vincident)**2/(2*Z0) "
-                        "for terminal ports; excitation-mode a^H*W*a for modal "
-                        "sources; zero for passive modal ports"
-                    )
-                    power_group["representations"] = np.asarray(metrics.port_representations, dtype="S32")
-                else:
-                    power_group.attrs["accepted_power_definition"] = "sum(0.5*Re(Vterminal*conj(Iterminal)))"
-                    power_group.attrs["incident_power_definition"] = "sum(abs(Vincident)**2/(2*Z0))"
-                power_group.attrs["incident_floor_db"] = -40.0
-                power_group.attrs["voltage_spectrum_units"] = "V s"
-                power_group.attrs["current_spectrum_units"] = "A s"
-                power_group.attrs["spectral_power_units"] = "W s^2"
-                power_group["port_ids"] = np.asarray(metrics.port_ids, dtype="S64")
-                power_group["source_types"] = np.asarray(metrics.source_types, dtype="S40")
-                power_group["reference_impedances"] = metrics.reference_impedances
-                power_group["incident_voltage_per_port"] = metrics.incident_voltage_per_port
-                power_group["terminal_voltage_per_port"] = metrics.terminal_voltage_per_port
-                power_group["terminal_current_per_port"] = metrics.terminal_current_per_port
-                power_group["incident_power_per_port"] = metrics.incident_power_per_port
-                power_group["accepted_power_per_port"] = metrics.accepted_power_per_port
-                power_group["incident_power"] = metrics.incident_power
-                power_group["accepted_power"] = metrics.accepted_power
-                power_group["reflected_power"] = metrics.reflected_power
-                power_group["incident_relative_db"] = metrics.incident_relative_db
-                power_group["mesh_valid"] = metrics.mesh_valid.astype(np.uint8)
-                power_group["terminal_valid"] = metrics.terminal_valid.astype(np.uint8)
-                power_group["gain_valid"] = metrics.gain_valid.astype(np.uint8)
-                power_group["realized_gain_valid"] = metrics.realized_gain_valid.astype(np.uint8)
-                if has_modal_ports:
-                    modal_group = power_group.create_group("modal_ports")
-                    for port_number, spectrum in enumerate(metrics.port_spectra, start=1):
-                        if spectrum.representation != "modal_power_waves":
-                            continue
-                        port_group = modal_group.create_group(f"port{port_number}")
-                        port_group.attrs["port_id"] = spectrum.port_id
-                        port_group.attrs["amplitude_units"] = "sqrt(W) s"
-                        port_group.attrs["power_matrix_units"] = "dimensionless"
-                        port_group.attrs["cross_power_matrix_units"] = "dimensionless"
-                        port_group["mode_indices"] = np.asarray(spectrum.mode_indices, dtype=np.int64)
-                        port_group["incident"] = spectrum.incident_modal_amplitudes
-                        port_group["outgoing"] = spectrum.outgoing_modal_amplitudes
-                        port_group["power_matrix"] = spectrum.mode_power_matrix
-                        port_group["electric_cross_power_matrix"] = spectrum.mode_cross_power_matrix
-                        port_group["valid"] = spectrum.modal_valid.astype(np.uint8)
+                write_port_metrics(group, result.port_metrics)
             self._write_fields(group, result)
 
 
 def _associate_plane_wave(monitor, surfaces, lower, upper, grid, requested_index):
+    active = _active_plane_waves(grid)
     if requested_index is not None:
         if not isinstance(requested_index, (int, np.integer)):
             raise ValueError("NTFF plane_wave_index must be an integer")
-        if requested_index < 0 or requested_index >= len(grid.discreteplanewaves):
-            raise ValueError("NTFF plane_wave_index is not valid")
-        candidates = [(requested_index, grid.discreteplanewaves[requested_index])]
+        if requested_index not in active:
+            raise ValueError("NTFF plane_wave_index is not valid or selects an inactive source")
+        candidates = [(requested_index, active[requested_index])]
     else:
         candidates = []
-        for index, plane_wave in enumerate(grid.discreteplanewaves):
+        for index, plane_wave in active.items():
             corners = np.asarray(plane_wave.corners)
             if np.all(lower < corners[:3]) and np.all(upper > corners[3:]):
                 candidates.append((index, plane_wave))
@@ -2088,7 +2175,7 @@ def _associate_plane_wave(monitor, surfaces, lower, upper, grid, requested_index
                 "NTFF surface encloses multiple plane waves; select plane_wave_index " "through the Python API"
             )
     if not candidates:
-        if grid.discreteplanewaves:
+        if active:
             raise ValueError("NTFF surface must enclose the TFSF box of every discrete plane-wave source")
         return
     index, plane_wave = candidates[0]
@@ -2336,16 +2423,22 @@ def compile_ntff_outputs(model, grid) -> Optional[NTFFCompiledOutputs]:
         monitored_voltage_sources = set()
         voltage_sources = []
         network_terminals = []
-        nonport_sources = []
+        active_nonport = []
         for source_grid in (model.G, *model.subgrids):
             monitored_voltage_sources.update(monitor.source for monitor in getattr(source_grid, "port_monitors", ()))
             voltage_sources.extend(getattr(source_grid, "voltagesources", ()))
-            network_terminals.extend(getattr(source_grid, "networkterminals", ()))
-            nonport_sources.extend(getattr(source_grid, "hertziandipoles", ()))
-            nonport_sources.extend(getattr(source_grid, "magneticdipoles", ()))
-            nonport_sources.extend(getattr(source_grid, "discreteplanewaves", ()))
+            waveforms = {w.ID: w for w in getattr(source_grid, "waveforms", ())}
+            network_terminals.extend(
+                t for t in getattr(source_grid, "networkterminals", ())
+                if t.excited and active_yee_drive(t, waveforms)
+            )
+            collections = ("hertziandipoles", "magneticdipoles", "discreteplanewaves")
             if transform.formulation == "ksir":
-                nonport_sources.extend(getattr(source_grid, "eigenmodesources", ()))
+                collections += ("eigenmodesources",)
+            active_nonport.extend(
+                source for key in collections for source in getattr(source_grid, key, ())
+                if active_yee_drive(source, waveforms)
+            )
         unmonitored_voltage_sources = [source for source in voltage_sources if source not in monitored_voltage_sources]
         if unmonitored_voltage_sources:
             raise ValueError(
@@ -2354,7 +2447,7 @@ def compile_ntff_outputs(model, grid) -> Optional[NTFFCompiledOutputs]:
             )
 
         unmonitored_network_sources = [
-            source for source in network_terminals if source.excited and source not in monitored_voltage_sources
+            source for source in network_terminals if source not in monitored_voltage_sources
         ]
         if unmonitored_network_sources:
             raise ValueError(
@@ -2363,20 +2456,6 @@ def compile_ntff_outputs(model, grid) -> Optional[NTFFCompiledOutputs]:
                 f"{len(unmonitored_network_sources)} unmonitored source(s)"
             )
 
-        def source_is_active(source):
-            for name in (
-                "waveformvalues_wholedt",
-                "waveformvalues_halfdt",
-                "waveform_whole",
-                "waveform_half",
-            ):
-                values = getattr(source, name, None)
-                if values is not None and np.any(np.asarray(values) != 0):
-                    return True
-            waveform = getattr(source, "waveform", None)
-            return waveform is not None and getattr(waveform, "amp", 0) != 0
-
-        active_nonport = [source for source in nonport_sources if source_is_active(source)]
         if active_nonport:
             raise ValueError(
                 "antenna gain cannot be normalised while active non-port sources "
@@ -2405,6 +2484,7 @@ def compile_ntff_outputs(model, grid) -> Optional[NTFFCompiledOutputs]:
                         grid.dl,
                         field_shape,
                         excluded_faces=closure.omitted_faces,
+                        grid_origin=domain_origin(grid),
                         real_dtype=real_dtype,
                     )
                 )
@@ -2459,7 +2539,7 @@ def compile_ntff_outputs(model, grid) -> Optional[NTFFCompiledOutputs]:
             surface = surface_specs[request.surface_id]
             axis_index = "xyz".index(background.axis)
             surface_index = surface.upper[axis_index] if positive_termination else surface.lower[axis_index]
-            surface_position = float(surface_index * grid.dl[axis_index])
+            surface_position = float(domain_origin(grid)[axis_index] + surface_index * grid.dl[axis_index])
             tolerance = max(1e-12, 64 * np.finfo(real_dtype).eps * max(1.0, abs(surface_position)))
             if closure.omitted_faces != (expected_face,) or not np.isclose(
                 surface_position,
@@ -2635,6 +2715,7 @@ def compile_ntff_outputs(model, grid) -> Optional[NTFFCompiledOutputs]:
             lower=compiled.spec.lower,
             upper=compiled.spec.upper,
             spacing=grid.dl,
+            grid_origin=domain_origin(grid),
             field_shape=field_shape,
             dt=grid.dt,
             iterations=grid.iterations,
@@ -2721,6 +2802,7 @@ def compile_ntff_outputs(model, grid) -> Optional[NTFFCompiledOutputs]:
             origin=compiled.origin,
             window=transform.window,
             save_surface_dft=transform.save_surface_dft,
+            rcs_incident_floor_db=transform.rcs_incident_floor_db,
             exterior_index_bounds=compiled.pml_limits,
             closure=compiled.closure,
             wave_speed=exterior_wave_speed,
@@ -2749,6 +2831,8 @@ def compile_ntff_outputs(model, grid) -> Optional[NTFFCompiledOutputs]:
         )
         monitor.managed_output = True
         grid.ntff_monitors.append(monitor)
+        monitor.requests_rcs = any("rcs" in request.outputs for request in related)
+        monitor.requests_port_metrics = transform_id in port_normalized_transforms
         writer.frequency_monitors[transform_id] = monitor
 
     for owner in getattr(grid, "ksir_request_owners", {}).values():

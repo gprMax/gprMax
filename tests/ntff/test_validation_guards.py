@@ -362,3 +362,33 @@ def test_eigenmode_antenna_transform_must_use_port_dft_subset(tmp_path):
             outputfile=tmp_path / "mismatched_eigenmode_antenna",
             hide_progress_bars=True,
         )
+
+
+def test_closed_surface_ignores_a_disabled_exterior_dipole(tmp_path):
+    scene = _base_scene()
+    scene.add(gprMax.Waveform(wave_type="ricker", amp=0, freq=FREQUENCY, id="off"))
+    scene.add(gprMax.HertzianDipole((0.032, 0.02, 0.02), "z", "off"))
+    scene.add(gprMax.HertzianDipole((0.02,) * 3, "z", "pulse"))
+    scene.add(gprMax.NTFFSurface(SURFACE_LOWER, SURFACE_UPPER, "box"))
+    scene.add(gprMax.NTFFFrequencyTransform("box", "band", [FREQUENCY]))
+    gprMax.run(scenes=[scene], geometry_only=True, outputfile=tmp_path / "disabled", log_level=40)
+
+
+def test_plane_wave_binding_preserves_indices_when_other_drives_are_muted():
+    waves = [
+        SimpleNamespace(corners=(2, 2, 2, 5, 5, 5), waveformID=name, study_scale=scale)
+        for name, scale in (("pulse", 0), ("off", 1), ("pulse", 1))
+    ]
+    grid = SimpleNamespace(
+        discreteplanewaves=waves,
+        waveforms=[SimpleNamespace(ID="pulse", amp=1), SimpleNamespace(ID="off", amp=0)],
+        dl=(.01,)*3,
+    )
+    selected = []
+    monitor = SimpleNamespace(associate_plane_wave=lambda p, dl, i: selected.append((p, i)))
+    inputs = (monitor, {}, np.ones(3), 7*np.ones(3), grid)
+    _associate_plane_wave(*inputs, None)
+    assert selected == [(waves[2], 2)]
+    for index in (0, 1):
+        with pytest.raises(ValueError, match="inactive"):
+            _associate_plane_wave(*inputs, index)

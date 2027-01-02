@@ -23,12 +23,13 @@ import h5py
 import numpy as np
 import pytest
 
-from gprMax.toolboxes.STEPtoVoxel import cli
-from gprMax.toolboxes.STEPtoVoxel.converter import _Material, _read_assignments, _write_material_database
-from gprMax.toolboxes.STEPtoVoxel.grouping import suggest_material_groups
-from gprMax.toolboxes.STEPtoVoxel.markers import classify_marker_name, load_markers, marker_record
-from gprMax.toolboxes.STEPtoVoxel.step_metadata import StepMetadata, parse_step_entities
-from gprMax.toolboxes.STEPtoVoxel.voxeliser import (
+from gprMax.cad.voxelization import cli
+from gprMax.cad.io.assignments import MaterialSeed, read_assignments
+from gprMax.cad.voxelization.converter import _write_material_database
+from gprMax.cad.voxelization.grouping import suggest_material_groups
+from gprMax.cad.voxelization.markers import classify_marker_name, load_markers, marker_record
+from gprMax.cad.io.step_metadata import StepMetadata, parse_step_entities
+from gprMax.cad.voxelization.voxeliser import (
     GridSpec,
     TriangleMesh,
     compute_scene_bbox,
@@ -223,28 +224,38 @@ def test_thin_copper_on_slice_centres_is_independent_of_the_grid_origin(pad):
     assert np.count_nonzero(np.any(grid == 0, axis=(0, 1))) == 1
 
 
-@pytest.mark.xfail(
-    reason="a sample exactly on an oblique face can be classified differently by different "
-    "sweep axes (boundary only: clearly inside or outside samples always agree)",
-    strict=True,
-)
-def test_a_sample_on_an_oblique_face_is_classified_the_same_by_every_sweep():
-    # A tetrahedron with its corners on cell centres: some centres lie exactly
-    # on its oblique faces. Seen before #939 as well; kept for follow-up.
+@pytest.mark.parametrize("supersample", [1, 2, 3])
+def test_a_sample_on_an_oblique_face_is_classified_the_same_by_every_sweep(supersample):
+    # The tetrahedron has corners and inclined faces passing through cell centres.
     vertices = np.array([[5.5, 2.5, 3.5], [5.5, 0.5, 2.5], [0.5, 3.5, 6.5], [0.5, 2.5, 2.5]])
     triangles = np.array([[0, 2, 1], [0, 1, 3], [1, 2, 3], [0, 3, 2]], dtype=np.int32)
     centre = vertices.mean(axis=0)
     for index, (a, b, c) in enumerate(triangles):
         if np.dot(np.cross(vertices[b] - vertices[a], vertices[c] - vertices[a]), vertices[a] - centre) < 0:
             triangles[index] = (a, c, b)
-    counts = {
-        axis: np.count_nonzero(
-            voxelise_solid_scanline(vertices, triangles, (8, 8, 8), preserve_thin_features=False, sweep_axis=axis)
-        )
-        for axis in "xyz"
-    }
+    # Check each cell against independent tetrahedral barycentric coordinates.
+    cells = np.moveaxis(np.indices((8, 8, 8)), 0, -1)
+    inverse = np.linalg.inv((vertices[:3] - vertices[3]).T)
+    votes = np.zeros((8, 8, 8), dtype=int)
+    for index in np.ndindex((supersample,) * 3):
+        offsets = (np.asarray(index) + 0.5) / supersample
+        sample = cells + offsets + 1e-7 / np.sqrt([1.0, 2.0, 3.0])
+        weights = (sample - vertices[3]) @ inverse.T
+        votes += (weights >= 0).all(axis=-1) & (weights.sum(axis=-1) <= 1)
 
-    assert counts["x"] == counts["y"] == counts["z"]
+    expected = votes > supersample**3 / 2
+    for axis in "xyz":
+        actual = voxelise_solid_scanline(
+            vertices, triangles, (8, 8, 8), preserve_thin_features=False,
+            sweep_axis=axis, supersample=supersample,
+        )
+        np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("z", [-0.5, 4.25])
+def test_thin_feature_preservation_does_not_paint_an_outside_part(z):
+    vertices, triangles = _box_mesh((0, 0, z), (4, 4, z + 0.25))
+    assert not voxelise_solid_scanline(vertices, triangles, (4, 4, 4)).any()
 
 
 @pytest.mark.parametrize("thin_axis", (0, 1, 2))
@@ -379,7 +390,7 @@ def test_repeated_material_assignments_are_compacted_by_value(tmp_path):
         writer.writerow(("patch", "y", 2, "pec", 1, "inf", 1, 0))
         writer.writerow(("ground", "y", 1, "pec", 1, "inf", 1, 0))
 
-    assignments = _read_assignments(path)
+    assignments = read_assignments(path)
     assert assignments["patch"].material == assignments["ground"].material
 
 
@@ -401,14 +412,14 @@ def test_blank_step_properties_create_an_editable_material_assignment(tmp_path):
         )
         writer.writerow(("substrate", "y", 1, "substrate", "", "", "", ""))
 
-    material = _read_assignments(path)["substrate"].material
+    material = read_assignments(path)["substrate"].material
     assert material is not None
     assert (material.er, material.se, material.mr, material.sm) == (None, None, None, None)
 
 
 def test_step_material_database_preserves_user_edits(tmp_path):
     path = tmp_path / "materials.json"
-    material = _Material("substrate", 2.2, 0.0, 1.0, 0.0)
+    material = MaterialSeed("substrate", 2.2, 0.0, 1.0, 0.0)
     keys = _write_material_database(path, [material])
     document = json.loads(path.read_text(encoding="utf-8"))
     document["materials"][keys[0]]["metadata"]["user_note"] = "preserve me"
@@ -421,10 +432,10 @@ def test_step_material_database_preserves_user_edits(tmp_path):
 
 def test_step_material_database_rejects_stale_keys(tmp_path):
     path = tmp_path / "materials.json"
-    _write_material_database(path, [_Material("substrate", None, None, None, None)])
+    _write_material_database(path, [MaterialSeed("substrate", None, None, None, None)])
 
     with pytest.raises(ValueError, match="material keys that do not match"):
-        _write_material_database(path, [_Material("different", None, None, None, None)])
+        _write_material_database(path, [MaterialSeed("different", None, None, None, None)])
 
 
 @pytest.mark.parametrize("grouped", [False, True])
@@ -440,13 +451,13 @@ def test_step_assignments_reject_reserved_material_names(tmp_path, grouped, name
     )
 
     with pytest.raises(ValueError, match="reserved for automatically averaged material"):
-        _read_assignments(path)
+        read_assignments(path)
 
 
 def test_step_database_writer_rejects_reserved_material_name(tmp_path):
     path = tmp_path / "materials.json"
     with pytest.raises(ValueError, match="reserved for automatically averaged material"):
-        _write_material_database(path, [_Material("soil+air", 4, 0, 1, 0)])
+        _write_material_database(path, [MaterialSeed("soil+air", 4, 0, 1, 0)])
 
     assert not path.exists()
 
@@ -454,7 +465,7 @@ def test_step_database_writer_rejects_reserved_material_name(tmp_path):
 @pytest.mark.parametrize("field", ["name", "original_id"])
 def test_step_preserved_database_rejects_reserved_material_names(tmp_path, field):
     path = tmp_path / "materials.json"
-    material = _Material("soil", 4, 0, 1, 0)
+    material = MaterialSeed("soil", 4, 0, 1, 0)
     keys = _write_material_database(path, [material])
     document = json.loads(path.read_text(encoding="utf-8"))
     entry = document["materials"][keys[0]]
@@ -521,7 +532,7 @@ def test_grouped_material_csv_expands_to_per_part_assignments(tmp_path):
         encoding="utf-8",
     )
 
-    assignments = _read_assignments(path)
+    assignments = read_assignments(path)
 
     assert set(assignments) == {"screw_1", "screw_2"}
     assert assignments["screw_1"] == assignments["screw_2"]
@@ -642,7 +653,7 @@ def test_cli_prepare_refuses_to_overwrite_without_flag(tmp_path, monkeypatch, ca
         name_confidence="exact",
     )
     monkeypatch.setattr(
-        "gprMax.toolboxes.STEPtoVoxel.converter.inspect_step", lambda step_file, config=None: [mock_part]
+        "gprMax.cad.voxelization.converter.inspect_step", lambda step_file, config=None: [mock_part]
     )
 
     step_file = tmp_path / "model.stp"
@@ -668,7 +679,7 @@ def test_cli_prepare_overwrites_with_flag(tmp_path, monkeypatch):
         name_confidence="exact",
     )
     monkeypatch.setattr(
-        "gprMax.toolboxes.STEPtoVoxel.converter.inspect_step", lambda step_file, config=None: [mock_part]
+        "gprMax.cad.voxelization.converter.inspect_step", lambda step_file, config=None: [mock_part]
     )
 
     step_file = tmp_path / "model.stp"
@@ -698,7 +709,7 @@ def test_cli_convert_missing_file_reports_clean_parser_error(tmp_path, capsys):
     csv_file = tmp_path / "materials.csv"
     out_dir = tmp_path / "out"
     with pytest.raises(SystemExit) as error:
-        cli.main(["convert", str(nonexistent), str(csv_file), str(out_dir)])
+        cli.main(["voxelize", str(nonexistent), str(csv_file), str(out_dir)])
 
     assert error.value.code == 2
     assert "nonexistent.stp" in capsys.readouterr().err
@@ -709,7 +720,7 @@ def test_cli_convert_missing_file_reports_clean_parser_error(tmp_path, capsys):
     [
         ("inspect", []),
         ("prepare", ["materials.csv"]),
-        ("convert", ["materials.csv", "out_dir"]),
+        ("voxelize", ["materials.csv", "out_dir"]),
     ],
 )
 @pytest.mark.parametrize(
@@ -774,7 +785,7 @@ def test_cli_convert_passes_rotation_and_prints_placement(tmp_path, monkeypatch,
         )
 
     monkeypatch.setattr(cli, "convert_step", fake_convert_step)
-    argv = ["convert", "model.stp", "materials.csv", str(tmp_path / "out"), "--no-vtk"]
+    argv = ["voxelize", "model.stp", "materials.csv", str(tmp_path / "out")]
     argv += ["--rotate", "0", "0", "30", "--rotate-about", "origin", "--rotate-order", "zyx"]
 
     assert cli.main(argv) == 0
@@ -785,10 +796,10 @@ def test_cli_convert_passes_rotation_and_prints_placement(tmp_path, monkeypatch,
     assert config.rotate_order == "zyx"
     output = capsys.readouterr().out
     assert "origin_xyz=(0.002, -0.0011, 0) m" in output
-    assert "GeometryObjectsRead p1 = (0.002, -0.0011, 0) m" in output
+    assert "Voxel grid upper corner: (0.003, 0.0009, 0.003) m" in output
+    assert "Domain(p1, p2)" in output
     geometry_file = tmp_path / "out" / "geometry.h5"
-    assert f"#geometry_objects_read: 0.002 -0.0011 0 {geometry_file} materials" in output
-    assert "choose a p1 that moves negative coordinates inside" in output
+    assert f"#geometry_objects_read: {geometry_file} materials" in output
 
 
 def test_cli_rotation_defaults_leave_the_model_unrotated():
@@ -796,5 +807,5 @@ def test_cli_rotation_defaults_leave_the_model_unrotated():
     config = cli._config(args)
 
     assert config.rotate_deg == (0.0, 0.0, 0.0)
-    assert config.rotate_about == "bbox"
+    assert config.rotate_about == "origin"
     assert config.rotate_order == "xyz"

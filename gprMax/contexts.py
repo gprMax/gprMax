@@ -20,8 +20,9 @@ from __future__ import annotations
 import datetime
 import gc
 import logging
+import math
 import sys
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 import humanize
 import numpy as np
@@ -53,6 +54,12 @@ from .utilities.utilities import get_terminal_width, logo, timer
 logger = logging.getLogger(__name__)
 
 
+def _geometry_scene(model_num: int) -> Optional[Scene]:
+    """Use the scene that owns the cached mesh, preserving the run's absolute index."""
+    sim = config.sim_config
+    return sim.get_scene(sim.model_start if sim.geometry_fixed else model_num)
+
+
 class Context:
     """Standard context for building and running models.
 
@@ -69,6 +76,7 @@ class Context:
         # on model_num > 0 runs, where model_config.reuse_geometry() is True
         # and no new Model is created.
         self.model: Optional[Model] = None
+        self._dgtd_mesh = None
 
     def _start_simulation(self) -> None:
         """Run pre-simulation steps
@@ -82,7 +90,7 @@ class Context:
             print_cuda_info(config.sim_config.devices["devs"])
         elif config.sim_config.general["solver"] == "opencl":
             print_opencl_info(config.sim_config.devices["devs"])
-        elif config.sim_config.general["solver"] == "metal":
+        elif config.sim_config.general["solver"] == "metal" or config.sim_config.general.get("metal_fp64"):
             print_metal_info(config.sim_config.devices["devs"])
 
     def _end_simulation(self) -> None:
@@ -125,6 +133,15 @@ class Context:
         config.sim_config.set_current_model(model_num)
         model_config = self._create_model_config(model_num)
         config.sim_config.set_model_config(model_config)
+
+        api_scene = _geometry_scene(model_num)
+        if api_scene is not None and getattr(api_scene, "dgtd_domain", None) is not None:
+            from .dgtd.standalone import run_domain
+
+            cached_mesh = self._dgtd_mesh if model_config.reuse_geometry() else None
+            mesh = run_domain(api_scene, model_config, cached_mesh)
+            self._dgtd_mesh = mesh if config.sim_config.geometry_fixed else None
+            return
 
         if not model_config.reuse_geometry():
             scene = self._get_scene(model_num)
@@ -196,13 +213,20 @@ class Context:
 class MPIContext(Context):
     def __init__(self):
         super().__init__()
+        # A zero product would deactivate every rank before solver validation.
+        dims = np.asarray(config.sim_config.mpi, dtype=object)
+        if dims.shape != (3,) or any(
+            isinstance(n, bool) or not isinstance(n, (int, np.integer)) or n < 1 for n in dims
+        ):
+            raise ValueError("MPI domain decomposition requires three positive integer counts")
+        requested_mpi_size = math.prod(map(int, dims))
+
         from gprMax.mpi_support import require_mpi
 
         MPI = require_mpi("MPI domain decomposition")
         world = MPI.COMM_WORLD
         self.rank = world.rank
 
-        requested_mpi_size = int(np.prod(config.sim_config.mpi))
         if world.size < requested_mpi_size:
             raise ValueError(
                 f"MPI_COMM_WORLD size of {world.size} is too small for requested dimensions of"
@@ -263,6 +287,15 @@ class MPIContext(Context):
         config.sim_config.set_current_model(model_num)
         model_config = self._create_model_config(model_num)
         config.sim_config.set_model_config(model_config)
+
+        scene = _geometry_scene(model_num)
+        if scene is not None and getattr(scene, "dgtd_domain", None) is not None:
+            from .dgtd.distributed import run_case
+
+            cached = self._dgtd_mesh if model_config.reuse_geometry() else None
+            mesh = run_case(self.comm, scene, model_config, cached)
+            self._dgtd_mesh = mesh if config.sim_config.geometry_fixed else None
+            return
 
         if not model_config.reuse_geometry():
             self.model = self._create_model()

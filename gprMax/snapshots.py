@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING, Dict, Generic, List
 
 import h5py
 import numpy as np
+
+from gprMax.grid.coordinates import world_position
 from tqdm import tqdm
 
 import gprMax.config as config
@@ -235,6 +237,7 @@ class Snapshot(Generic[GridType]):
 
         # Create arrays to hold the field data for snapshot
         self.snapfields = {}
+        self.impedance_fields = {}
 
     @property
     def grid(self) -> GridType:
@@ -381,6 +384,10 @@ class Snapshot(Generic[GridType]):
             G: FDTDGrid class describing a grid in a model.
         """
 
+        if self.impedance_fields:
+            from .impedance_outputs import collocate_split_fields
+
+            collocate_split_fields(self)
         if self.fileext == ".vtkhdf":
             self.write_vtk(pbar)
         elif self.fileext == ".h5":
@@ -397,6 +404,10 @@ class Snapshot(Generic[GridType]):
         spacing = self.grid_view.step * self.grid.dl
 
         with VtkImageData(self.filename, self.grid_view.size, origin, spacing) as f:
+            if self.impedance_fields:
+                from .impedance_outputs import write_snapshot_fields
+
+                write_snapshot_fields(f.file_handler, self)
             for key in ["Ex", "Ey", "Ez", "Hx", "Hy", "Hz"]:
                 if self.outputs[key]:
                     f.add_cell_data(key, self.snapfields[key])
@@ -421,6 +432,10 @@ class Snapshot(Generic[GridType]):
             # compatibility with existing snapshot readers.
             f.attrs["time"] = self.electric_time
             f.attrs["magnetic_time"] = self.magnetic_time
+            if self.impedance_fields:
+                from .impedance_outputs import write_snapshot_fields
+
+                write_snapshot_fields(f, self)
 
             for key in ["Ex", "Ey", "Ez", "Hx", "Hy", "Hz"]:
                 if self.outputs[key]:
@@ -432,7 +447,7 @@ class Snapshot(Generic[GridType]):
 
         if isinstance(self.grid, SubGridBaseGrid):
             return self.grid.local_to_global(self.grid_view.start)
-        origin = np.asarray(self.grid_view.start * self.grid.dl, dtype=np.float64)
+        origin = world_position(self.grid, self.grid_view.start)
         geometry = mode2d_geometry(config.get_model_config().mode)
         if geometry is not None and geometry.polarisation == "TE":
             # VTK/HDF5 store cell data, so their origin is the lower vertex of
@@ -699,7 +714,7 @@ class MPISnapshot(Snapshot["MPIGrid"]):
                     pbar.update(n=self.snapfields[key].nbytes)
 
     def _physical_origin(self):
-        origin = np.asarray(self.grid_view.global_start * self.grid.dl, dtype=np.float64)
+        origin = world_position(self.grid, self.grid_view.global_start)
         geometry = mode2d_geometry(config.get_model_config().mode)
         if geometry is not None and geometry.polarisation == "TE":
             origin[geometry.invariant_axis] -= 0.5 * self.grid.dl[geometry.invariant_axis]

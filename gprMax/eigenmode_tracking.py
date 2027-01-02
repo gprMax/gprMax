@@ -141,7 +141,27 @@ def _span_members(reference, candidates, indices, margin):
     return selected, float(np.clip(np.min(singular) ** 2, 0.0, 1.0))
 
 
-def _assign_step(old_vectors, new_vectors, old_values, new_values, config, prediction):
+def field_products(left, right, mode_solver):
+    """Compute modal inner products, keeping small, transfer-bound banks on CPU."""
+    samples, old = left.shape
+    new = right.shape[1]
+    if (
+        mode_solver in ("cuda", "metal") and min(old, new) >= 32
+        and samples * old * new >= 2**24
+        and samples <= np.iinfo(np.int32).max and old <= 65535
+    ):
+        if mode_solver == "metal":
+            from gprMax.dgtd.metal_port_modes import field_products as gpu_products
+        else:
+            from gprMax.dgtd.cuda_port_basis import field_products as gpu_products
+
+        return gpu_products(left, right)
+    return left.conj().T @ right
+
+
+def _assign_step(
+    old_vectors, new_vectors, old_values, new_values, config, prediction, *, mode_solver="cpu"
+):
     """Assign persistent subgroups and individual modes, with abstention."""
     count = old_vectors.shape[1]
     result = np.full(count, -1, dtype=int)
@@ -204,20 +224,31 @@ def _assign_step(old_vectors, new_vectors, old_values, new_values, config, predi
     new_remaining = np.asarray([i for i in range(len(new_values)) if i not in occupied], dtype=int)
     if not len(old_remaining) or not len(new_remaining):
         return result, scores
-    overlap = np.clip(
-        abs(old_vectors[:, old_remaining].conj().T @ new_vectors[:, new_remaining]) ** 2,
-        0.0,
-        1.0,
+    products = field_products(
+        old_vectors[:, old_remaining], new_vectors[:, new_remaining], mode_solver
     )
-    drift = abs(new_values[new_remaining][None, :] - prediction[old_remaining, None])
-    drift /= np.maximum(1.0, abs(old_values[old_remaining]))[:, None]
+    overlap = np.clip(abs(products) ** 2, 0.0, 1.0)
+    matched, scores[old_remaining] = assign_individual_modes(
+        overlap, old_values[old_remaining], new_values[new_remaining], prediction[old_remaining], config
+    )
+    kept = matched >= 0
+    result[old_remaining[kept]] = new_remaining[matched[kept]]
+    return result, scores
+
+
+def assign_individual_modes(overlap, old_values, new_values, prediction, config):
+    """Match squared E/H overlaps, abstaining on weak or ambiguous assignments."""
+    result = np.full(len(old_values), -1, dtype=int)
+    scores = np.zeros(len(old_values), dtype=float)
+    drift = abs(new_values[None, :] - prediction[:, None])
+    drift /= np.maximum(1.0, abs(old_values))[:, None]
     cost = 1.0 - overlap + 0.1 * np.minimum(drift**2, 4.0)
     cost[overlap < config.tracking_overlap] = 1e6
-    augmented = np.column_stack((cost, np.full((len(old_remaining), len(old_remaining)), config.unmatched_cost)))
+    augmented = np.column_stack((cost, np.full((len(old_values), len(old_values)), config.unmatched_cost)))
     rows, columns = linear_sum_assignment(augmented)
     best_total = float(augmented[rows, columns].sum())
     for row, column in zip(rows, columns):
-        if column >= len(new_remaining) or cost[row, column] >= config.unmatched_cost:
+        if column >= len(new_values) or cost[row, column] >= config.unmatched_cost:
             continue
         alternative = augmented.copy()
         alternative[row, column] = 1e6
@@ -225,9 +256,8 @@ def _assign_step(old_vectors, new_vectors, old_values, new_values, config, predi
         margin = float(alternative[alt_rows, alt_columns].sum() - best_total)
         if margin < config.assignment_margin:
             continue
-        old = old_remaining[row]
-        result[old] = new_remaining[column]
-        scores[old] = overlap[row, column]
+        result[row] = column
+        scores[row] = overlap[row, column]
     return result, scores
 
 
@@ -327,6 +357,7 @@ def _recover_crossing_subspaces(solvers, frequencies, centre, impedance, config)
                     assigned, _ = _assign_step(
                         old[:, members], new[:, columns], old_values,
                         np.asarray(solver.eigenvalues)[columns], config, old_values,
+                        mode_solver=getattr(solver, "mode_solver", "cpu"),
                     )
                     continuing = any(set(members) == set(g) for g in recovered_groups[previous])
                     if np.all(assigned >= 0) and not continuing:
@@ -478,7 +509,8 @@ def track_solver_bank(owner, frequencies, solvers, mode_count):
                     )
             new_values = np.asarray(solvers[current].eigenvalues)
             assigned, score = _assign_step(
-                old_vectors, vectors[current], old_values, new_values, config, prediction
+                old_vectors, vectors[current], old_values, new_values, config, prediction,
+                mode_solver=getattr(owner, "aperture_solver", "cpu"),
             )
             assigned[(assigned >= 0) & ~valid[current][np.maximum(assigned, 0)]] = -1
             if np.any(assigned < 0):
@@ -534,6 +566,7 @@ def track_solver_bank(owner, frequencies, solvers, mode_count):
         "group_assignment_policy": "projected_subgroups_v2",
         "subspace_recovery": recovery,
         "reference_anchor": int(centre),
+        "final_frequencies": np.asarray(frequencies, dtype=float),
         "candidate_indices": original_mapping,
         "overlaps": overlaps,
         "residuals": public_residuals,
@@ -597,6 +630,7 @@ def _refined_solver(solver, factor=2):
             fdtd_dt=solver.fdtd_dt,
             propagation_spacing=solver.propagation_spacing,
             pmc_edges=getattr(solver, "pmc_edges", ()),
+            mode_solver=solver.mode_solver,
             **values,
         )
         refined.retain_tracking_operator = True
@@ -624,6 +658,7 @@ def _refined_solver(solver, factor=2):
             guess=solver.guess,
             fdtd_dt=solver.fdtd_dt,
             propagation_spacing=solver.propagation_spacing,
+            mode_solver=solver.mode_solver,
             **values,
         )
     refined.calculate_diagnostics = True
@@ -725,6 +760,31 @@ def _physical_enclosure(solver):
     return bool(physical("pmc_a_mask")[0] and physical("pmc_a_mask")[-1])
 
 
+def matched_beta_drift(reference, trial, k0):
+    """Smallest worst relative error over one-to-one complex root matches."""
+    a, b = np.asarray(reference), np.asarray(trial)
+    if a.shape != b.shape or not a.size:
+        return np.inf
+    cost = abs(a[:, None] - b) / np.maximum(abs(a[:, None]), k0)
+    if not np.isfinite(cost).all():
+        return np.inf
+    if a.size == 1:
+        return float(cost[0, 0])
+    # Minimising the sum of distances can sacrifice one channel. Find
+    # the smallest threshold that admits a complete matching instead.
+    thresholds = np.unique(cost)
+    left, right = 0, len(thresholds) - 1
+    while left < right:
+        mid = (left + right) // 2
+        blocked = cost > thresholds[mid]
+        rows, cols = linear_sum_assignment(blocked)
+        if blocked[rows, cols].any():
+            left = mid + 1
+        else:
+            right = mid
+    return float(thresholds[left])
+
+
 def _verification_check(
     base,
     mode,
@@ -769,9 +829,9 @@ def _verification_check(
             scored.append((float(np.min(singular) ** 2), group))
         score, selected = max(scored, key=lambda item: item[0])
     residual = max(solver_mode_residual(variant, candidate) for candidate in selected)
-    base_beta = np.mean(np.asarray(base.beta)[list(base_group)])
-    variant_beta = np.mean(np.asarray(variant.beta)[list(selected)])
-    beta_drift = float(abs(variant_beta - base_beta) / max(abs(base_beta), base.k0))
+    beta_drift = matched_beta_drift(
+        np.asarray(base.beta)[list(base_group)], np.asarray(variant.beta)[list(selected)], base.k0
+    )
     passed = bool(
         np.isfinite(residual)
         and residual <= config.residual_tolerance
@@ -1083,14 +1143,19 @@ def normalize_polarizations(value, groups, normal_axis, invariant_axis=None, *, 
 def parse_port_options(tokens):
     """Remove explicit key=value options before parsing the legacy anchor tail."""
     positional, options = [], {}
+    guide_options = {
+        "length_cells": int, "pml_cells": int, "source_clearance_cells": int, "pml_profile": str
+    }
     for token in tokens:
         if "=" not in token:
             positional.append(token)
             continue
         key, value = token.split("=", 1)
         scalar_options = {
+            **guide_options,
             "tracking": str,
             "verification": str,
+            "mode_solver": str,
             "residual_tolerance": float,
             "beta_drift_tolerance": float,
             "verification_overlap": float,
@@ -1106,12 +1171,13 @@ def parse_port_options(tokens):
             "midpoint_tolerance": float,
             "max_solves": int,
         }
-        if key not in ("degenerate", "mode_polarizations", "midpoint_refinement", *scalar_options) or key in options:
+        boolean_options = ("midpoint_refinement", "matched")
+        if key not in ("degenerate", "mode_polarizations", *boolean_options, *scalar_options) or key in options:
             raise ValueError(f"Unknown or repeated eigenmode port option {key!r}.")
         try:
             if key in scalar_options:
                 options[key] = scalar_options[key](value)
-            elif key == "midpoint_refinement":
+            elif key in boolean_options:
                 value_lower = value.lower()
                 if value_lower not in ("true", "false"):
                     raise ValueError("Expected true or false.")
@@ -1137,6 +1203,13 @@ def parse_port_options(tokens):
                 options[key] = directions
         except (ValueError, TypeError) as exc:
             raise ValueError(f"Invalid eigenmode port {key}: {value!r}. {exc}") from exc
+    guide = {k: options.pop(k) for k in guide_options if k in options}
+    if guide:
+        if options.get("matched") is not True:
+            raise ValueError("Guide settings on #eigenmode_port require matched=true.")
+        if guide.get("pml_profile", "").lower() == "none":
+            guide["pml_profile"] = None
+        options["matched"] = guide
     return positional, options
 
 
@@ -1291,6 +1364,7 @@ def align_groups(owner, grid, frequencies, solvers, mode_indices, anchor_e, anch
     owner.transport_diagnostics = []
     owner.transport_attempts = []
     owner._degenerate_masks = {}
+    owner._degenerate_references = {}
     owner._degenerate_overlaps = {}
     owner._degenerate_guard_trimmed = {}
     for group in owner.degenerate:
@@ -1528,8 +1602,8 @@ def align_groups(owner, grid, frequencies, solvers, mode_indices, anchor_e, anch
                 break
         if not np.all(propagating[:, positions[0]]) and owner.mpi_coordinator:
             logger.warning(
-                f"{context}: excluding non-propagating anchors as a whole group "
-                "from excitation and physical modal references; inspect validity masks near cutoff."
+                f"{context}: non-propagating anchors carry no independent real power. "
+                "Inspect the reference and power masks near cutoff."
             )
         centre = owner.fallback_frequency
         if centre is None:
@@ -1566,6 +1640,7 @@ def align_groups(owner, grid, frequencies, solvers, mode_indices, anchor_e, anch
                 diagnostics[k]["electric_moments"] = _moments(owner, grid, e)
         for p in positions:
             owner._degenerate_masks[p] = active
+            owner._degenerate_references[p] = active.copy()
             owner._degenerate_overlaps[p] = overlaps
             owner._degenerate_guard_trimmed[p] = guard_trimmed
         owner.degenerate_diagnostics.append(
@@ -1587,6 +1662,41 @@ def align_groups(owner, grid, frequencies, solvers, mode_indices, anchor_e, anch
         if explicit_polarizations:
             _polarize_resolved_pairs(owner, grid, solvers, mode_indices, anchor_e, anchor_h,
                                     requested_polarizations)
+        _continue_group_references(owner, solvers, mode_indices, anchor_e, anchor_h, propagating)
+
+
+def _continue_group_references(owner, solvers, modes, electric, magnetic, propagating):
+    """Carry the final polarizations across cutoff without requiring real power."""
+    for group in owner.degenerate:
+        positions = [modes.index(label) for label in group]
+        active = np.flatnonzero(owner._degenerate_masks[positions[0]])
+        if len(active) == len(solvers):
+            continue
+
+        def fields(k):
+            return [electric[k][p] for p in positions], [magnetic[k][p] for p in positions]
+
+        for start, step in ((active[0], -1), (active[-1], 1)):
+            previous = _frame(*fields(start), owner._tracking_impedance)
+            for k in range(start + step, len(solvers) if step > 0 else -1, step):
+                # A trimmed guard or a rejected branch must stay excluded.
+                if propagating[k, positions].any() or not owner._auto_numerical_valid[k, positions].all():
+                    break
+                e, h = fields(k)
+                current = _frame(e, h, owner._tracking_impedance)
+                basis, transform = _orthonormal(current, transformation=True)
+                u, singular, vh = np.linalg.svd(basis.conj().T @ previous)
+                if singular[-1] <= singular[0] / _CONDITION_LIMIT:
+                    break
+                transform = transform @ (u @ vh)
+                defects = _residuals(solvers[k], group, transform)
+                if not np.all(defects <= owner.tracking_config.residual_tolerance):
+                    break
+                e, h = _mix(e, transform), _mix(h, transform)
+                for j, p in enumerate(positions):
+                    electric[k][p], magnetic[k][p] = e[j], h[j]
+                    owner._degenerate_references[p][k] = True
+                previous = current @ transform
 
 
 def _polarize_resolved_pairs(owner, grid, solvers, modes, electric, magnetic, requested):
@@ -1679,6 +1789,22 @@ def _polarize_resolved_pairs(owner, grid, solvers, modes, electric, magnetic, re
         electric[k][:], magnetic[k][:] = trial_e[k], trial_h[k]
     owner.degenerate_diagnostics = parents
     owner.polarization_diagnostics = records
+
+
+def write_anchor_diagnostics(root, config, requested, adaptive, final, residuals=None, tolerances=None):
+    """Common frequency axes and interpolation checks for Yee and DG mode files."""
+    for name, values in (
+        ("requested_frequencies", requested),
+        ("adaptive_frequencies", adaptive),
+        ("final_frequencies", final),
+    ):
+        root.create_dataset(name, data=np.asarray(values, dtype=float)).attrs["Units"] = "Hz"
+    if residuals is not None:
+        root["midpoint_residuals"] = residuals
+        if tolerances is not None:
+            root["midpoint_tolerances"] = tolerances
+        root.attrs["MidpointResidualTolerance"] = config.midpoint_tolerance
+        root.attrs["MidpointRefinementEnabled"] = config.midpoint_refinement
 
 
 def write_diagnostics(group, owner):
@@ -1808,16 +1934,14 @@ def write_diagnostics(group, owner):
             "field_residuals", diagnostics["residuals"]
         )
         root["numerical_valid"] = diagnostics["numerical_valid"].astype(np.uint8)
-        root["requested_frequencies"] = diagnostics.get(
-            "requested_frequencies", np.empty(0, dtype=float)
+        write_anchor_diagnostics(
+            root, owner.tracking_config,
+            diagnostics.get("requested_frequencies", ()),
+            diagnostics.get("adaptive_frequencies", ()),
+            diagnostics.get("final_frequencies", ()),
+            diagnostics.get("midpoint_residuals"),
+            diagnostics.get("midpoint_tolerances"),
         )
-        root["adaptive_frequencies"] = diagnostics.get(
-            "adaptive_frequencies", np.empty(0, dtype=float)
-        )
-        if "midpoint_residuals" in diagnostics:
-            root["midpoint_residuals"] = diagnostics["midpoint_residuals"]
-            root.attrs["MidpointResidualTolerance"] = owner.tracking_config.midpoint_tolerance
-            root.attrs["MidpointRefinementEnabled"] = owner.tracking_config.midpoint_refinement
         unresolved = diagnostics.get("unresolved_intervals", ())
         root["unresolved_interval_lower_frequency"] = np.asarray(
             [np.nan if item[0] is None else item[0] for item in unresolved], dtype=float

@@ -17,15 +17,105 @@ Getting Started
 What is gprMax?
 ===============
 
-`gprMax <https://www.gprmax.org>`_ is open-source computational
-electromagnetics software that solves Maxwell's equations using the
-finite-difference time-domain (FDTD) method. It supports two- and
-three-dimensional models through both a Python API and a text-based input-file
-interface.
+`gprMax <https://www.gprmax.org>`_ is open-source software for modelling
+electromagnetic waves in two and three dimensions. It solves Maxwell's
+equations using the **finite-difference time-domain
+(FDTD)** and **discontinuous Galerkin time-domain (DGTD)** methods.
+You can use either solver alone or couple them in one model.
+Applications include ground-penetrating radar, antenna and microwave
+design, scattering, dosimetry and radiometry.
+
+You can build models for both solvers with the Python API. FDTD also
+accepts text input files (``.in``). To run a first model, try the
+`2D radar example <https://docs.gprmax.com/en/latest/examples_simple_2D.html>`_
+or the `DGTD buried pipe example
+<https://docs.gprmax.com/en/latest/DGTD.html#dgtd-ascan>`_.
+
+gprMax architecture
+-------------------
+
+A scene brings together the geometry, materials, excitation and
+measurements. Use the built-in boxes, cylinders and spheres for simple
+shapes. The optional `CAD library <https://docs.gprmax.com/en/latest/CAD.html>`_
+uses OpenCASCADE to sketch, sweep, bend and combine solids or import a
+STEP assembly. You can mix the two geometry libraries in one scene.
+Both solvers use the same coordinates in metres.
+
+.. begin_architecture_figure
+
+.. image:: images_shared/gprMax_architecture.svg
+    :align: center
+    :width: 100%
+    :alt: Primitives and CAD feed one scene. FDTD uses a Yee grid and DGTD uses a fitted mesh. A DGTD subgrid can exchange fields with FDTD.
+
+.. end_architecture_figure
+
+Choosing a mesh
+---------------
+
+* **FDTD** places the electric and magnetic fields on a Cartesian Yee
+  grid. This suits layered ground and voxel data. Huygens subgridding
+  (HSG) adds a finer Yee grid around a small feature such as an antenna
+  feed. Dielectric smoothing and dispersive interface averaging account
+  for material changes within a cell. To absorb outgoing waves at the
+  outer boundaries, choose a higher-order or multipole recursive
+  integration perfectly matched layer (HORIPML or MRIPML).
+* **Standalone DGTD** uses Gmsh to fit triangles in 2D or tetrahedra in
+  3D to material interfaces. You can choose the polynomial order of the
+  fields (P1–P6) independently of the geometry order (Q1–Q3).
+  A mesh refinement pilot locates regions that need smaller elements.
+  Optional `joint hp refinement <https://docs.gprmax.com/en/latest/DGTD_refinement.html#dgtd-hp>`_
+  also tries larger elements at higher degree in smooth regions while
+  preserving the accepted time step. With local time stepping,
+  the finest elements can take up to eight steps for each step on the
+  coarsest level.
+* **FDTD with a DGTD subgrid** keeps the Yee grid outside a fitted
+  region. For example, you can mesh a curved pipe with DGTD and use FDTD
+  for the surrounding soil. The two regions exchange fields at their
+  common boundary. The subgrid supports P1–P4 fields.
+
+The `mesh comparison
+<https://docs.gprmax.com/en/latest/DGTD_migration.html#dgtd-migration>`_
+shows the same conducting cylinder in all three configurations.
+The `DGTD subgrid guide <https://docs.gprmax.com/en/latest/DGTD_subgrid.html>`_
+walks through a coupled simulation. The
+`DGTD API reference <https://docs.gprmax.com/en/latest/DGTD_API_reference.html#dgtd-api-reference>`_
+lists the commands and their defaults.
+
+From excitation to results
+--------------------------
+
+A radar model can use an electric dipole and a receiver to record a
+reflected pulse. In an antenna model, excite a lumped port or a
+waveguide mode, measure the input reflection and record fields on
+a closed surface to compute the far field. The `CAD antenna examples
+<https://docs.gprmax.com/en/latest/DGTD_antennas.html#dgtd-cad-antennas>`_
+show a line feed on a bent wire loop and a waveguide port on a
+microstrip-fed slot antenna.
+
+To study scattering, illuminate a target with a plane wave and compute
+its radar cross section. You can model lossy and anisotropic materials,
+specify Debye, Lorentz or Drude poles and apply surface impedance to
+conductors. For dosimetry and radiometry, tag individual objects and
+measure specific absorption rate (SAR) or absorbed power.
+
+Parallel execution
+------------------
+
+On CPUs, both solvers use Cython for compiled field updates and OpenMP
+to distribute work across threads. CUDA runs the updates on NVIDIA GPUs
+and Metal on Apple GPUs. MPI can partition a standalone FDTD or DGTD
+domain across processes. See the `solver guide
+<https://docs.gprmax.com/en/latest/DGTD.html#choosing-a-solver>`_ for
+supported configurations and the `acceleration guide
+<https://docs.gprmax.com/en/latest/accelerators.html>`_ for setup.
+
+Project history
+---------------
 
 The software originated in research on the forward problem of ground-penetrating
 radar in the 1990s. Antonis Giannopoulos created the original gprMax code and
-established its numerical foundations; this work is documented in his `1997
+documented its numerical foundations in his `1997
 D.Phil. thesis <https://etheses.whiterose.ac.uk/id/eprint/2443>`_. Ground
 Penetrating Radar (GPR) remains an important application and gives gprMax its
 name.
@@ -57,31 +147,8 @@ of Code contributors. The `full authors and contributors record
 <https://github.com/gprMax/gprMax/blob/master/AUTHORS.rst>`_ describes these
 contributions in more detail.
 
-After nearly three decades of development, the current version 4 codebase
-extends substantially beyond the capabilities described in the 2016 paper.
-Although GPR remains a core application, gprMax is now a `general-purpose
-research platform for time-domain computational electromagnetics`. Applications
-also include antenna and microwave modelling, electromagnetic scattering and
-radar cross section, bioelectromagnetics and dosimetry, and radiometry. A range
-of established and recent methods from the published literature complement
-gprMax's original formulations and existing core functionality. Some of the
-key features include:
-
-* geometrical modelling with dielectric smoothing, semantic object tags,
-  imported voxel geometries, fractal media and locally refined subgrids;
-* conductive, anisotropic, magnetic and multipole dispersive materials, with
-  reusable material databases and dispersive interface averaging;
-* dipole, voltage, transmission-line, magnetic-frill, plane-wave, rational
-  network and FDFD eigenmode-port excitation;
-* port quantities and multi-case studies, S-parameters, impedance, antenna
-  gain and directivity, radar cross section, near- and far-field transforms,
-  SAR and radiometric absorbed-power outputs; and
-* shared-memory CPU execution, NVIDIA CUDA, OpenCL, Apple Metal and MPI domain
-  decomposition, with common model-building and output interfaces.
-
-gprMax is currently released under the `GNU General Public License v3 or higher <http://www.gnu.org/copyleft/gpl.html>`_.
-
-gprMax is principally written in `Python <https://www.python.org>`_ 3 with performance-critical parts written in `Cython <http://cython.org>`_. It includes accelerators for CPU using `OpenMP <http://www.openmp.org>`_, CPU/GPU using `OpenCL <https://www.khronos.org/api/opencl>`_, GPU using `NVIDIA CUDA <https://developer.nvidia.com/cuda-zone>`_, and GPU using `Apple Metal <https://developer.apple.com/metal/>`_ on macOS with M-series chips. Additionally, MPI support (using `mpi4py <https://mpi4py.readthedocs.io/en/stable/>`_) enables larger scale (multi-node) simulations. There is more information about the different acceleration approaches in the performance section of the documentation.
+gprMax is released under the `GNU General Public License v3 or higher
+<https://www.gnu.org/licenses/gpl-3.0.html>`_.
 
 Using gprMax? Cite us
 ---------------------
@@ -163,7 +230,7 @@ Repository overview
 * ``CONTRIBUTING.md`` is a guide to contributing to gprMax.
 * ``AUTHORS.rst`` records the people and organisations that have created,
   developed, contributed to, and supported gprMax.
-* ``LICENSE`` contains information on the `GNU General Public License v3 or higher <http://www.gnu.org/copyleft/gpl.html>`_.
+* ``LICENSE`` contains the GNU General Public License.
 * ``MANIFEST.in`` consists of commands, one per line, instructing setuptools to add or remove files from the source distribution.
 * ``pyproject.toml`` contains build-system requirements and configuration for
   pytest, source formatting, and cross-platform binary-wheel builds.
@@ -188,17 +255,57 @@ Installation
 PyPI installation (recommended for running models)
 --------------------------------------------------
 
-For ordinary modelling and use of the toolboxes, install a released package
-from the Python Package Index (PyPI). You do not need a source checkout or the
-development environment. With a supported Python selected, the installation
-command is:
+Choose one of the following commands. Each installs gprMax into the
+selected Python environment. You can also add an extra to an existing
+installation. For an unpublished development version, see
+`Installing from source`_.
+
+**FDTD with built-in geometry**
 
 .. code-block:: console
 
     $ python -m pip install gprMax
 
-To install an unpublished development version, use `Installing from source`_
-instead.
+**DGTD and CAD**
+
+To run DGTD on a CAD assembly, install both the Gmsh mesher and the
+OpenCASCADE tools.
+
+.. code-block:: console
+
+    $ python -m pip install "gprMax[cad,dgtd]"
+
+For DGTD with built-in geometry, you need only the mesher.
+
+.. code-block:: console
+
+    $ python -m pip install "gprMax[dgtd]"
+
+For solid modelling, STEP exchange or voxelization for FDTD, install
+the `CAD tools <https://docs.gprmax.com/en/latest/CAD.html>`_ on their own.
+
+.. code-block:: console
+
+    $ python -m pip install "gprMax[cad]"
+
+Accelerators and MPI
+^^^^^^^^^^^^^^^^^^^^
+
+Install the bindings for your hardware in the same Python environment.
+
+.. code-block:: console
+
+    $ python -m pip install "gprMax[mpi]"
+    $ python -m pip install "gprMax[cuda]"
+    $ python -m pip install "gprMax[opencl]"
+    $ python -m pip install "gprMax[metal]"
+
+These extras require compatible hardware and system runtimes. See the
+`accelerator documentation
+<https://docs.gprmax.com/en/latest/accelerators.html>`_.
+
+Python and platform support
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 Python 3.11--3.13 is supported, with Python 3.12 recommended. Release wheels
 target 64-bit Linux x86-64, Windows x86-64, and Intel and Apple Silicon macOS.
@@ -208,6 +315,14 @@ pip installs the declared Python dependencies as well. If no compatible wheel
 is available, pip may attempt a source build, which needs the build tools
 described under `Installing from source`_. An optional accelerator binding
 can also require its own compiler or runtime even when gprMax uses a wheel.
+
+The optional ``gprMax[dgtd]`` extra installs Gmsh for meshing on x86-64
+Linux and Windows and on Intel and Apple Silicon Macs. For DGTD on
+other platforms, supply the Gmsh Python module (version 4.11 or later)
+separately. gprMax loads Gmsh when meshing a DGTD domain or subgrid.
+A standalone FDTD model runs independently of Gmsh. On a minimal Linux
+system, if Gmsh reports a missing ``libGLU.so.1``, install your
+distribution's GLU runtime.
 
 **A virtual environment is recommended but not required.** Choose one of the
 two routes below. Use a new environment if you want to retain a v3 installation.
@@ -333,25 +448,6 @@ the old checkout to ``PYTHONPATH``. A local package can shadow the installed
 one, even after changing environments. Select the same environment in your
 IDE or notebook kernel as in the terminal.
 
-Optional features
-^^^^^^^^^^^^^^^^^
-
-Install only the optional features you need, into the same selected Python:
-
-.. code-block:: console
-
-    $ python -m pip install "gprMax[mpi]"
-    $ python -m pip install "gprMax[cuda]"
-    $ python -m pip install "gprMax[opencl]"
-    $ python -m pip install "gprMax[metal]"
-    $ python -m pip install "gprMax[step]"
-
-The ``step`` extra installs OpenCascade for the STEPtoVoxel toolbox. The other
-extras install Python bindings only. MPI, CUDA, OpenCL, and Metal still
-require compatible system runtimes and hardware as described below and in
-the `accelerator documentation
-<https://docs.gprmax.com/en/latest/accelerators.html>`_.
-
 .. _installation-conda:
 
 Conda environments and coexistence with v3
@@ -435,7 +531,7 @@ Installing from source
 Build from source when developing gprMax, modifying its Cython extensions, or
 using a platform for which no wheel is published. The supplied
 ``conda_env.yml`` is development-focused: it includes notebooks, tests and
-optional geometry/visualisation packages such as pythonocc-core and PyVista.
+optional geometry/visualisation packages such as cadquery-ocp-novtk and PyVista.
 It is larger than the dependencies of a core PyPI installation and is not
 needed merely to run a released wheel. On HPC systems, use your site's
 compiler/MPI modules and consult the `HPC guide
@@ -662,6 +758,12 @@ source-build environment active:
 
     $ python -m pip install -e .
 
+To build this checkout with DGTD meshing and CAD, use
+
+.. code-block:: console
+
+    $ python -m pip install -e ".[cad,dgtd]"
+
 The ``.`` means this checkout, and ``-e`` makes the installation editable.
 Python changes are read from these files; changes to compiled Cython code
 require rebuilding with the same command. Do not delete or move the checkout
@@ -722,16 +824,6 @@ building an unavailable binding can prevent installation. The backend-specific
 system software described in the `accelerator documentation
 <https://docs.gprmax.com/en/latest/accelerators.html>`_ is still required.
 
-The interactive Marimo dashboards have their own optional dependencies:
-
-.. code-block:: console
-
-    $ python -m pip install -e ".[marimo]"
-
-See the `Marimo toolbox documentation
-<https://docs.gprmax.com/en/latest/inc_Marimo.html>`_ for the available
-A-scan, B-scan, progress, and introductory processing dashboards.
-
 **You are now ready to proceed to running gprMax.**
 
 Running gprMax
@@ -782,6 +874,56 @@ Existing scripts must change ``toolboxes.<name>`` to
 ``toolboxes`` compatibility package is installed, because that would retain
 the naming conflict. An isolated environment is recommended when upgrading
 an older development installation that installed the former namespace.
+
+Marimo dashboards
+^^^^^^^^^^^^^^^^^
+
+Use the interactive dashboards to view A-scans and B-scans, monitor a
+simulation or try basic signal processing. Install the optional dependencies
+with
+
+.. code-block:: console
+
+    $ python -m pip install "gprMax[marimo]"
+
+For an editable installation, run ``python -m pip install -e ".[marimo]"``
+from the root of your checkout instead. See the
+`Marimo toolbox documentation
+<https://docs.gprmax.com/en/latest/inc_Marimo.html>`_ for the available
+dashboards and launch commands.
+
+CST toolbox
+^^^^^^^^^^^
+
+The independent CST toolbox imports supported CST Studio Suite projects.
+gprMax's DGTD solver runs the entire simulation and exports the results
+for inspection in CST. The ``cst`` extra includes CAD and DGTD.
+
+.. code-block:: console
+
+    $ python -m pip install "gprMax[cst]"
+
+For an editable installation, run ``python -m pip install -e ".[cst]"``
+from the root of your checkout instead.
+
+Set up a supported frequency-domain project in CST, save it and close
+CST. From the project directory, replace ``antenna.cst`` with your file
+name and run
+
+.. code-block:: console
+
+    $ python -m gprMax.toolboxes.cst antenna.cst
+
+DGTD writes the results to a folder with the same base name as the
+project. Reopen the project in CST to inspect them. The
+`CST toolbox guide <https://docs.gprmax.com/en/latest/inc_CST.html>`_
+lists supported features. You still need a valid CST front-end licence
+to create and view projects in CST. Agreement between CST and DGTD
+results is not guaranteed.
+
+gprMax is neither affiliated with nor endorsed by Dassault Systèmes.
+CST and CST Studio Suite are trademarks of Dassault Systèmes or its
+subsidiaries. You must comply with your software licence agreements.
 
 Examples from a wheel installation
 ----------------------------------
@@ -855,7 +997,7 @@ Optional command line arguments
       - Model number to start/restart the simulation from. It would typically be used to restart a series of models from a specific model number, with the n argument, e.g. to restart from A-scan 45 when creating a B-scan with 60 traces.
     * - ``-t`` or ``--taskfarm``
       - flag
-      - Flag to use Message Passing Interface (MPI) taskfarm. This option is most usefully combined with ``-n`` to allow individual models to be farmed out using an MPI taskfarm, e.g. to create a B-scan with 60 traces and use MPI to farm out each trace: ``$ python -m gprMax examples/gpr/basic/cylinder_Bscan_2D.in -n 60 --taskfarm``. For further details see the
+      - Flag to use Message Passing Interface (MPI) taskfarm. This option is most usefully combined with ``-n`` to allow individual models to be farmed out using an MPI taskfarm, e.g. to create a B-scan with 60 traces and use MPI to farm out each trace: ``$ mpiexec -n 5 python -m gprMax examples/gpr/basic/cylinder_Bscan_2D.in -n 60 --taskfarm``. For further details see the
         `MPI task-farm section of the User Guide <https://docs.gprmax.com/en/latest/accelerators.html#task-farm>`_
     * - ``--mpi``
       - list
@@ -871,10 +1013,13 @@ Optional command line arguments
       - Flag to use Apple Metal GPU or list of Metal device ID(s) for specific compute device(s) (macOS with M-series chips).
     * - ``-cpu_precision``
       - string
-      - Precision for the CPU solver: ``single`` (default) or ``double``. This option is ignored when a GPU solver is used. Sub-gridding always uses double precision regardless of this setting.
+      - Select ``single`` (default) or ``double`` for Yee fields on the CPU. Refining HSG subgrids require double precision. The option has no effect on GPU runs.
     * - ``-gpu_precision``
       - string
-      - Precision for the CUDA, OpenCL, or Metal solver: ``single`` (default) or ``double``. Apple Metal currently supports single precision only. This option is ignored when the CPU solver or sub-gridding is used.
+      - CUDA and OpenCL use ``single`` (default) or ``double`` precision for Yee fields.
+        Apple Metal defaults to single precision. With ``-metal``, selecting
+        ``-gpu_precision double`` uses hybrid Metal/OpenMP execution for Yee fields.
+        The CPU solver ignores ``-gpu_precision``.
     * - ``--geometry-only``
       - flag
       - Build a model and produce any geometry views but do not run the simulation, e.g. to check
@@ -907,6 +1052,12 @@ Optional command line arguments
     * - ``-h`` or ``--help``
       - flag
       - Used to get help on command line options.
+
+In the Python API, native DGTD fields use double precision on CPU and
+CUDA, independently of the Yee host precision. For standalone DGTD,
+``DGTDSolver(precision="mixed")`` stores FP32 fields and evaluates
+the operators in FP64. Metal defaults to single precision and supports
+hybrid Metal/OpenMP execution with ``gpu_precision="double"``.
 
 Updating gprMax
 ===============

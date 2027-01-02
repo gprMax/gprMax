@@ -27,6 +27,7 @@ from typing_extensions import TypeVar
 
 from gprMax import config
 from gprMax.grid.axes import Dim, Dir
+from gprMax.grid.coordinates import domain_origin
 from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.subgrids.grid import SubGridBaseGrid
 
@@ -54,6 +55,9 @@ class UserInput(Generic[GridType]):
 
     def __init__(self, grid: GridType):
         self.grid = grid
+        # MainGridUserInput on a subgrid is the explicit local-coordinate
+        # mode. SubgridUserInput below accepts main-grid world coordinates.
+        self.origin = np.zeros(3) if isinstance(grid, SubGridBaseGrid) else domain_origin(grid)
 
     def point_within_bounds(self, p: npt.NDArray[np.int32], cmd_str: str, name: str = "") -> bool:
         try:
@@ -64,10 +68,11 @@ class UserInput(Generic[GridType]):
             dl = getattr(self.grid, f"d{err.args[0]}")
             # Incorrect index
             i = p[v.index(err.args[0])]
+            value = self.origin[v.index(err.args[0])] + i * dl
             if name:
-                s = f"\n'{cmd_str}' {err.args[0]} {name}-coordinate {i * dl:g} is not within the model domain"
+                s = f"\n'{cmd_str}' {err.args[0]} {name}-coordinate {value:g} is not within the model domain"
             else:
-                s = f"\n'{cmd_str}' {err.args[0]}-coordinate {i * dl:g} is not within the model domain"
+                s = f"\n'{cmd_str}' {err.args[0]}-coordinate {value:g} is not within the model domain"
             logger.exception(s)
             raise
 
@@ -94,11 +99,11 @@ class UserInput(Generic[GridType]):
 
         For a range endpoint (role="lower"/"upper"), resolution is
         purely positional and ignores sign: `inf` in a "lower" role
-        resolves to the axis origin (0.0); in an "upper" role it
+        resolves to the lower domain coordinate; in an "upper" role it
         resolves to the axis extent. This correctly spans the full
         invariant-axis thickness (TM's single cell or TE's two cells)
         with no special-casing needed, since "lower" and "upper" are
-        still genuinely distinct positions (0 and axis extent) there.
+        still distinct positions along the invariant axis.
         This also applies normally to non-invariant axes within an
         active 2D model (e.g. an edge's in-plane run axis) - the
         2D-only restriction is a model-level gate, not an axis-level one.
@@ -148,52 +153,44 @@ class UserInput(Generic[GridType]):
 
             if role is None and i == invariant_axis:
                 reference_index = 1 if "TE" in mode else 0
-                resolved[i] = reference_index * self.grid.dl[i]
+                resolved[i] = self.origin[i] + reference_index * self.grid.dl[i]
                 continue
 
             axis_size = self.grid.dl[i] * domain_cells[i]
             if role == "lower":
-                resolved[i] = 0.0
+                resolved[i] = self.origin[i]
             elif role == "upper":
-                resolved[i] = axis_size
+                resolved[i] = self.origin[i] + axis_size
             else:
-                resolved[i] = axis_size if v > 0 else 0.0
+                resolved[i] = self.origin[i] + (axis_size if v > 0 else 0.0)
 
         return tuple(resolved)
 
+    def discretise_vector(self, vector):
+        """Round a displacement or a spacing without applying a domain offset."""
+        return np.vectorize(round_int, otypes=[np.int32])(np.asarray(vector) / self.grid.dl)
+
     def discretise_static_point(self, point: Tuple[float, float, float]) -> npt.NDArray[np.int32]:
-        """Get the nearest grid index to a continuous static point.
+        """World coordinates to cell indices before MPI or HSG translation."""
+        if not np.any(self.origin):
+            return self.discretise_vector(point)
+        scaled = (np.asarray(point, dtype=float) - self.origin) / self.grid.dl
+        # Subtraction can move a half-cell tie across the rounding boundary.
+        # Snap only roundoff-sized errors, keeping round_int's tie convention.
+        half = np.rint(2 * scaled) * 0.5
+        tolerance = 8 * np.finfo(float).eps * np.maximum(
+            1.0, (np.abs(point) + np.abs(self.origin)) / self.grid.dl
+        )
+        scaled = np.where(abs(scaled - half) <= tolerance, half, scaled)
+        return np.vectorize(round_int, otypes=[np.int32])(scaled)
 
-        For a static point, the point of the origin of the grid is
-        ignored. I.e. it is assumed to be at (0, 0, 0). There are no
-        checks of the validity of the point such as bound checking.
+    def static_position(self, index):
+        """World position on the unpartitioned lattice, before MPI or HSG offsets."""
+        return self.origin + np.asarray(index) * self.grid.dl
 
-        Args:
-            point: x, y, z coordinates of the point in space.
-
-        Returns:
-            discretised_point: x, y, z indices of the point on the grid.
-        """
-        rv = np.vectorize(round_int, otypes=[np.int32])
-        return rv(point / self.grid.dl)
-
-    def round_to_grid_static_point(
-        self, point: Tuple[float, float, float]
-    ) -> npt.NDArray[np.float64]:
-        """Round a continuous static point to the nearest point on the grid.
-
-        For a static point, the point of the origin of the grid is
-        ignored. I.e. it is assumed to be at (0, 0, 0). There are no
-        checks of the validity of the point such as bound checking.
-
-        Args:
-            point: x, y, z coordinates of the point in space.
-
-        Returns:
-            rounded_point: x, y, z coordinates of the nearest continuous
-                point on the grid.
-        """
-        return self.discretise_static_point(point) * self.grid.dl
+    def round_to_grid_static_point(self, point):
+        """Snap a world position to the lattice and return it in world metres."""
+        return self.static_position(self.discretise_static_point(point))
 
     def discretise_point(self, point: Tuple[float, float, float]) -> npt.NDArray[np.int32]:
         """Get the nearest grid index to a continuous static point.
@@ -328,9 +325,9 @@ class MainGridUserInput(UserInput[GridType]):
         if thickness < 0:
             raise ValueError(f"'{cmd_str}' requires a non negative thickness")
 
-        if lower_extent < 0:
+        if dimension in ("x", "y", "z") and lower_extent < self.origin["xyz".index(dimension)]:
             raise ValueError(
-                f"'{cmd_str}' lower extent should be non negative in the {dimension} dimension"
+                f"'{cmd_str}' lower extent is below the domain minimum in the {dimension} dimension"
             )
 
         upper_extent = lower_extent + thickness
@@ -338,17 +335,17 @@ class MainGridUserInput(UserInput[GridType]):
         if dimension == "x":
             lower_point = self.discretise_point((lower_extent, 0, 0))
             upper_point = self.discretise_point((upper_extent, 0, 0))
-            thickness_point = self.discretise_static_point((thickness, 0, 0))
+            thickness_point = self.discretise_vector((thickness, 0, 0))
             index = 0
         elif dimension == "y":
             lower_point = self.discretise_point((0, lower_extent, 0))
             upper_point = self.discretise_point((0, upper_extent, 0))
-            thickness_point = self.discretise_static_point((0, thickness, 0))
+            thickness_point = self.discretise_vector((0, thickness, 0))
             index = 1
         elif dimension == "z":
             lower_point = self.discretise_point((0, 0, lower_extent))
             upper_point = self.discretise_point((0, 0, upper_extent))
-            thickness_point = self.discretise_static_point((0, 0, thickness))
+            thickness_point = self.discretise_vector((0, 0, thickness))
             index = 2
         else:
             raise ValueError("Dimension should have value x, y, or z")
@@ -481,6 +478,7 @@ class SubgridUserInput(MainGridUserInput[SubGridBaseGrid]):
     def __init__(self, grid):
         super().__init__(grid)
 
+        self.origin = domain_origin(grid)
         # Defines the region exposed to the user
         self.inner_bound = np.array(
             [grid.n_boundary_cells_x, grid.n_boundary_cells_y, grid.n_boundary_cells_z]

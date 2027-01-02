@@ -85,6 +85,13 @@ class TestGeometryObjectsRead:
         assert gor.kwargs["material_database"] == "tissues"
         assert gor.kwargs["averaging"] == "y"
 
+    def test_use_file_origin(self):
+        obj, = process_geometrycmds(["#geometry_objects_read: geo.h5 tissues y"])
+        assert "p1" not in obj.kwargs
+        assert obj.kwargs["geofile"] == "geo.h5"
+        assert obj.kwargs["material_database"] == "tissues"
+        assert obj.kwargs["averaging"] == "y"
+
     def test_invalid_averaging_flag_rejected(self):
         with pytest.raises(ValueError, match="averaging flag"):
             process_geometrycmds(["#geometry_objects_read: 0 0 0 geo.h5 tissues maybe"])

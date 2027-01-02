@@ -405,9 +405,13 @@ def test_cpu_check_requires_every_shard():
 
     gate = jobs["cpu-tests"]
     assert gate["name"] == "CPU tests"
-    assert gate["needs"] == "cpu-shards"
+    assert set(gate["needs"]) == {"cpu-shards", "dgtd-tests"}
+    assert "continue-on-error" not in jobs["dgtd-tests"]
     assert gate["if"] == "always()"
-    assert gate["steps"][0]["run"] == 'test "${{ needs.cpu-shards.result }}" = success'
+    assert gate["steps"][0]["run"].splitlines() == [
+        'test "${{ needs.cpu-shards.result }}" = success',
+        'test "${{ needs.dgtd-tests.result }}" = success',
+    ]
 
 
 def test_cpu_shards_keep_files_together_and_include_new_suites():

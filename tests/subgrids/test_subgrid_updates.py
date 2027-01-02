@@ -38,6 +38,7 @@ from gprMax.subgrids.precursor_nodes import (
     PrecursorNodesFiltered,
 )
 from gprMax.subgrids.updates import SubgridUpdater, SubgridUpdates, create_updates
+from gprMax.updates.cpu_updates import CPUUpdates
 
 
 @pytest.fixture
@@ -146,20 +147,20 @@ class TestSubgridUpdaterState:
 
     def test_electric_sources_advance_the_iteration(self, updater, monkeypatch):
         u, _ = updater
-        monkeypatch.setattr(type(u).__mro__[1], "update_electric_sources", lambda self, it: None)
+        monkeypatch.setattr(CPUUpdates, "update_electric_sources", lambda self, it: None)
         u.update_electric_sources()
         assert u.iteration == 1
 
     def test_magnetic_sources_do_not_advance_the_iteration(self, updater, monkeypatch):
         u, _ = updater
-        monkeypatch.setattr(type(u).__mro__[1], "update_magnetic_sources", lambda self, it: None)
+        monkeypatch.setattr(CPUUpdates, "update_magnetic_sources", lambda self, it: None)
         u.update_magnetic_sources()
         assert u.iteration == 0
 
     def test_magnetic_edge_devices_follow_all_fine_grid_writers(self, updater, monkeypatch):
         u, _ = updater
         calls = []
-        parent = type(u).__mro__[1]
+        parent = CPUUpdates
         stages = (
             "update_magnetic_sources",
             "update_eigenmode_sources_magnetic",
@@ -181,7 +182,7 @@ class TestSubgridUpdaterState:
 
     def test_store_outputs_does_not_advance_the_iteration(self, updater, monkeypatch):
         u, _ = updater
-        monkeypatch.setattr(type(u).__mro__[1], "store_outputs", lambda self, it: None)
+        monkeypatch.setattr(CPUUpdates, "store_outputs", lambda self, it: None)
         u.store_outputs()
         assert u.iteration == 0
 
@@ -189,7 +190,7 @@ class TestSubgridUpdaterState:
         u, c = updater
         c.sub.iterations = 4
         calls = []
-        parent = type(u).__mro__[1]
+        parent = CPUUpdates
         monkeypatch.setattr(parent, "store_outputs", lambda self, it: calls.append(("rx", it)))
         monkeypatch.setattr(
             parent, "store_snapshots", lambda self, it: calls.append(("snapshot", it))
@@ -207,7 +208,7 @@ class TestSubgridUpdaterState:
         u, c = updater
         c.sub.iterations = 4
         calls = []
-        parent = type(u).__mro__[1]
+        parent = CPUUpdates
         monkeypatch.setattr(parent, "store_outputs", lambda self, it: calls.append(it))
         monkeypatch.setattr(parent, "store_snapshots", lambda self, it: calls.append(it))
         monkeypatch.setattr(parent, "observe_sar_electric", lambda self, it: calls.append(it))
@@ -441,7 +442,7 @@ def test_transmission_line_samples_once_per_completed_fine_h_step(
 
     # Keep the actual magnetic source/sampler wrappers and the electric
     # iteration advance, but avoid unrelated field and coupling calculations.
-    monkeypatch.setattr(type(updater).__mro__[1], "update_electric_sources", lambda self, it: None)
+    monkeypatch.setattr(CPUUpdates, "update_electric_sources", lambda self, it: None)
     for name in (
         "store_outputs",
         "update_electric_a",

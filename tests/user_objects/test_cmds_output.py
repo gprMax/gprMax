@@ -117,7 +117,7 @@ class TestSnapshotBuildValidation:
         upper = np.array([10, 10, 10]) if upper is None else upper
         dl = np.array([1, 1, 1]) if dl is None else dl
         uip.check_output_object_bounds.return_value = (lower, upper)
-        uip.discretise_static_point.return_value = dl
+        uip.discretise_vector.return_value = dl
         uip.round_to_grid_static_point.return_value = (0.0, 0.0, 0.0)
         return uip
 
@@ -447,7 +447,7 @@ class TestGeometryView:
     def _patch_uip(self, dl=None):
         uip = MagicMock()
         uip.check_output_object_bounds.return_value = (np.array([0, 0, 0]), np.array([50, 50, 50]))
-        uip.discretise_static_point.return_value = np.array([1, 1, 1]) if dl is None else dl
+        uip.discretise_vector.return_value = np.array([1, 1, 1]) if dl is None else dl
         uip.round_to_grid_static_point.return_value = (0.0, 0.0, 0.0)
         return uip
 

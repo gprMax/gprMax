@@ -121,6 +121,13 @@ class TestDiscretisation:
 
 
 class TestDomain:
+    def test_six_coordinates_give_two_corners(self, singlecmds_template):
+        singlecmds_template["#domain"] = "-0.2 -0.4 0.5 0.3 -0.1 inf"
+        domain, = process_singlecmds(singlecmds_template)
+        assert domain.p1 == (-0.2, -0.4, 0.5)
+        assert domain.p2 == (0.3, -0.1, float("inf"))
+        assert domain.domain_size == pytest.approx((0.5, 0.3, float("inf")))
+
     def test_three_floats_become_tuple(self, singlecmds_template):
         singlecmds_template["#domain"] = "0.2 0.3 0.4"
         objs = process_singlecmds(singlecmds_template)

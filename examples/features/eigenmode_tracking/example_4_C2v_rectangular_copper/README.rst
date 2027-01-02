@@ -1,20 +1,29 @@
-Example 4: COPPER rectangular tracked modes
+Example 4: Copper rectangular tracked modes
 ===========================================
 
-Run from the repository root::
+With gprMax installed, run from the directory containing ``examples/``.
 
-   python examples/features/eigenmode_tracking/example_4_C2v_rectangular_copper/tracked_modes.py
+.. code-block:: console
 
-The script performs a geometry-only run, tracks at least sixteen modes, and
-writes native E/H fields, electric and magnetic galleries, and real/imaginary
-propagation curves. It automatically detects C2v. No excitation
-or time stepping is used. The default spacing is 0.25 mm. Use ``--spacing-mm``
-for mesh refinement, ``--modes`` for the requested channel count, or
-``--output`` for a fresh result directory. Internal partners can complete a
-persistent degenerate group.
+   python -m examples.features.eigenmode_tracking.example_4_C2v_rectangular_copper.tracked_modes
+
+This geometry-only run uses a 20 × 10 mm rectangular bore. By default it
+exports 16 modes at five frequencies from 39 to 41 GHz on a 0.25 mm mesh.
+It saves native E/H fields, plots of both field families at 40 GHz and the
+real and imaginary parts of the effective index.
+
+The rectangular geometry has C2v symmetry. The recorded run found no
+persistent degeneracy that needed symmetry resolution in this band.
+
+Use ``--modes`` to change the number of channels, ``--spacing-mm`` to refine
+the mesh and ``--output`` to select a fresh result directory.
 
 The bore is vacuum-filled. Copper uses the conductivity-based surface-
-impedance preset with a 16-pole ADE fit over 1–120 GHz.
+impedance preset with a 16-pole ADE fit over 1–120 GHz. The tracker flagged
+all 16 modes at all five anchors for artificial-edge participation. Use
+``--verification full`` to compare larger apertures. Check mesh sensitivity
+separately with ``--spacing-mm`` because automatic mesh refinement is
+unavailable for surface-impedance walls.
 
 Recorded geometry-only gallery
 ------------------------------
@@ -31,4 +40,5 @@ Recorded geometry-only gallery
    :width: 100%
    :alt: Magnetic fields for every tracked channel.
 
-Recorded plots were regenerated on 24 October 2026. See ``gallery/manifest.json`` for source hashes, run settings, numerical validity and confinement diagnostics.
+See ``gallery/manifest.json`` for source hashes, run settings, numerical
+validity and confinement diagnostics.

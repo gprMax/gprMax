@@ -4,8 +4,8 @@ import argparse
 from pathlib import Path
 import shutil
 
-from testing.eigenmode_support.profiles.waveguide_modal_profiles import run as rectangular
-from testing.eigenmode_support.profiles.cylindrical_modal_profiles import run as cylindrical
+from testing.eigenmode.profiles.waveguide_modal_profiles import run as rectangular
+from testing.eigenmode.profiles.cylindrical_modal_profiles import run as cylindrical
 from .plot_pec_comparison import run as plot
 
 

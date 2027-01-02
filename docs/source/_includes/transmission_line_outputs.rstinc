@@ -1,4 +1,14 @@
-.. rubric:: Port and outputs
+.. rubric:: FDTD port and outputs
+
+Use ``spectrum_limit=10`` for a ten-cell wavelength limit, or
+``spectrum_limit="nyquist"`` to retain all FFT bins with the mesh mask.
+
+The start and stop times gate the generator. The line loads the antenna
+throughout the run. It can receive signals before the generator starts,
+and waves already on the line keep propagating after the generator stops.
+For a passive receiving line, use a zero-amplitude waveform. The incident
+voltage and current remain zero while the total voltage and current
+record the received signal.
 
 The source automatically writes ``/tls/tlN`` in creation order, or
 ``/subgrids/<subgrid ID>/tls/tlN`` for a CPU or CUDA HSG source. ``Vinc`` and

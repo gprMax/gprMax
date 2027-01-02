@@ -24,6 +24,91 @@ import numpy as np
 from gprMax import config
 from gprMax.eigenmode_ports import DFT_PHASE_REANCHOR_INTERVAL, _dft_phase_at_time
 
+# Budget per driven source, including both the E and H quadratures.
+_ENVELOPE_BYTES = 8 << 20
+
+
+def _envelope_shape(values, dtype):
+    anchors, quadratures, samples = values.shape
+    row_bytes = 2 * anchors * quadratures * np.dtype(dtype).itemsize
+    rows = min(samples, max(1, _ENVELOPE_BYTES // row_bytes))
+    return rows, 2, quadratures, anchors
+
+
+class _EnvelopeBlocks:
+    """Contiguous pairs of E and H profile weights, shared by both Yee updates."""
+
+    def __init__(self, source, dtype):
+        values = source.broadband_e_envelopes
+        if values.shape != source.broadband_h_envelopes.shape or values.shape[1] != 2:
+            raise ValueError("Broadband eigenmode E and H envelopes must have matching I/Q rows")
+        self.steps = values.shape[2]
+        self.bases = 2 * values.shape[0]
+        shape = _envelope_shape(values, dtype)
+        self._allocate(shape, dtype)
+        self.rows = shape[0]
+        self.first = -self.rows
+        if self.rows == self.steps:
+            self._upload(source, 0)
+
+    def _pack(self, source, first, packed):
+        # Each launch walks quadrature first, then anchor, matching the order
+        # of eigenmode_source_profiles. Never transpose the entire long run.
+        stop = first + len(packed)
+        packed[:, 0] = source.broadband_e_envelopes[:, :, first:stop].transpose(2, 1, 0)
+        packed[:, 1] = source.broadband_h_envelopes[:, :, first:stop].transpose(2, 1, 0)
+        self.first = first
+
+    def weights(self, source, iteration, magnetic, dt):
+        if not 0 <= iteration < self.steps or not source._source_is_active(iteration * dt):
+            return None
+        if not self.first <= iteration < self.first + self.rows:
+            self._upload(source, iteration - iteration % self.rows)
+        # Magnetic updates use incident E. Electric updates and the modal
+        # surface-impedance correction use the same incident H row.
+        return self._address((2 * (iteration - self.first) + int(not magnetic)) * self.bases)
+
+
+class _CUDAEnvelopes(_EnvelopeBlocks):
+    def _allocate(self, shape, dtype):
+        from pycuda import gpuarray
+
+        self.device = gpuarray.empty(shape, dtype)
+
+    def _upload(self, source, first):
+        count = min(self.rows, self.steps - first)
+        block = self.device[:count]
+        packed = np.empty(block.shape, block.dtype)
+        self._pack(source, first, packed)
+        block.set(packed)
+
+    def _address(self, offset):
+        return int(self.device.gpudata) + offset * self.device.dtype.itemsize
+
+
+class _MetalEnvelopes(_EnvelopeBlocks):
+    """Write each packed block directly into Metal shared storage."""
+
+    def __init__(self, source, dtype, dev, queue):
+        self.dev, self.queue = dev, queue
+        super().__init__(source, dtype)
+
+    def _allocate(self, shape, dtype):
+        size = int(np.prod(shape)) * np.dtype(dtype).itemsize
+        self.device = self.dev.newBufferWithLength_options_(size, 0)
+        if self.device is None:
+            raise MemoryError(f"Cannot allocate {size} bytes for Metal eigenmode envelopes")
+        self.view = np.frombuffer(self.device.contents().as_buffer(size), dtype=dtype).reshape(shape)
+
+    def _upload(self, source, first):
+        # Pending Yee and wall kernels can still read the previous block.
+        if self.first >= 0:
+            self.queue.synchronise()
+        self._pack(source, first, self.view[: self.steps - first])
+
+    def _address(self, offset):
+        return np.int32(offset)
+
 
 def _padded_components(components, nu, nv, dtype):
     result = np.zeros((3, nu + 1, nv + 1), dtype=dtype)
@@ -123,6 +208,15 @@ def prepare_device_eigenmode_source(source, backend, *, queue=None, dev=None):
     )
     source.device_electric_profiles = uploaded["electric"]
     source.device_magnetic_profiles = uploaded["magnetic"]
+    if backend == "metal":
+        source.device_envelopes = (
+            _MetalEnvelopes(source, electric.dtype, dev, queue)
+            if source.broadband_e_envelopes is not None else None
+        )
+    elif backend == "cuda":
+        source.device_envelopes = (
+            _CUDAEnvelopes(source, electric.dtype) if source.broadband_e_envelopes is not None else None
+        )
 
 
 def prepare_device_eigenmode_monitor(monitor, backend, *, queue=None, dev=None):
@@ -140,6 +234,11 @@ def prepare_device_eigenmode_monitor(monitor, backend, *, queue=None, dev=None):
         "electric_dft": monitor.electric_dft,
         "magnetic_dft": monitor.magnetic_dft,
     }
+    if backend in ("cuda", "metal"):
+        # Independent frequency/mode blocks each own their phase accumulator.
+        # Sharing a writable phase across mode blocks would race.
+        for name in ("electric_phase", "magnetic_phase"):
+            complex_arrays[name] = np.repeat(complex_arrays[name], monitor.electric_dft.shape[1])
     if max(np.asarray(values).size for values in complex_arrays.values()) > np.iinfo(np.int32).max:
         raise ValueError("Eigenmode monitor arrays exceed the signed 32-bit index range.")
     arrays = {}
@@ -224,6 +323,10 @@ def reanchor_device_eigenmode_monitor(monitor, grid, backend):
         (monitor._next_iteration + 0.5) * grid.dt,
         monitor.magnetic_phase.dtype,
     )
+    if backend in ("cuda", "metal"):
+        modes = monitor.electric_dft.shape[1]
+        electric = np.repeat(electric, modes)
+        magnetic = np.repeat(magnetic, modes)
     arrays = monitor.device_arrays
     _replace_device_array(
         arrays["electric_phase_real"], np.asarray(electric.real, dtype=dtype), backend

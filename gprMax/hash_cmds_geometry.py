@@ -137,28 +137,26 @@ def process_geometrycmds(geometry):
         if tmp[0] == "#geometry_objects_read:":
             from .user_objects.cmds_geometry.geometry_objects_read import GeometryObjectsRead
 
-            if len(tmp) not in {6, 7}:
-                message = (
-                    "'"
-                    + " ".join(tmp)
-                    + "' requires five parameters and an optional y/n averaging flag"
+            if len(tmp) in {3, 4}:
+                position = {}
+                tail = tmp[1:]
+            elif len(tmp) in {6, 7}:
+                position = {"p1": tuple(map(float, tmp[1:4]))}
+                tail = tmp[4:]
+            else:
+                raise ValueError(
+                    f"'{' '.join(tmp)}' requires optional x y z coordinates, a geometry file, "
+                    "a material database and an optional y/n averaging flag"
                 )
-                logger.error(message)
-                raise ValueError(message)
-
-            p1 = (float(tmp[1]), float(tmp[2]), float(tmp[3]))
-
-            # The fifth parameter is a database name, without .json.
-            # GeometryObjectsRead gives migration instructions for old .txt inputs.
-            averaging = tmp[6].lower() if len(tmp) == 7 else "n"
+            averaging = tail[2].lower() if len(tail) == 3 else "n"
             if averaging not in {"y", "n"}:
                 raise ValueError(
                     "#geometry_objects_read optional averaging flag must be either y or n"
                 )
             gor = GeometryObjectsRead(
-                p1=p1,
-                geofile=tmp[4],
-                material_database=tmp[5],
+                **position,
+                geofile=tail[0],
+                material_database=tail[1],
                 averaging=averaging,
             )
             scene_objects.append(gor)

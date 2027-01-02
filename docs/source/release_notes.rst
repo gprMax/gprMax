@@ -7,7 +7,170 @@ Unreleased
 
 These changes reduce per-time-step host overhead in the Apple Metal backend
 and correct both homogeneous plane-wave launch and eigenmode ports cut by
-PMC symmetry planes.
+PMC symmetry planes. They also introduce a tetrahedral time-domain solver
+for geometry-conforming models.
+
+Switching solvers and stopping transients
+-----------------------------------------
+
+* Install ``gprMax[dgtd]`` for the Gmsh mesher on x86-64 Linux and
+  Windows and on Intel and Apple Silicon Macs. On ARM Linux, supply
+  Gmsh separately. FDTD runs without Gmsh.
+* FDTD and DGTD accept a size or two opposite domain corners. The
+  lower corner can be negative. Use ``Domain(lower, upper)`` or
+  ``DGTDDomain(lower, upper)``. FDTD output records the physical
+  origin, and ``GeometryObjectsRead`` uses the saved ``origin_xyz``
+  unless you set ``p1`` explicitly.
+* Choose ``Domain`` or ``DGTDDomain`` on a Python scene. The shared
+  declarations, solver-specific settings and STEP workflows are listed
+  in :ref:`dgtd-migration`. Preview the active settings with ``Scene.validate()``.
+  Runs warn when numerical controls are inactive or selected automatically.
+  Pass ``strict=True`` to reject inactive settings.
+* Standalone FDTD and DGTD accept ``scene.add(g.Convergence(...))``.
+  Both solvers and the CST toolbox use ``energy_db=-30`` for early stopping.
+  DFT checking is optional. Set ``dft_tolerance=0.01`` to require a 1% limit.
+  Replace the former ``energy_tolerance`` ratio with its value in dB.
+  For example, ``energy_tolerance=1e-6`` becomes ``energy_db=-60``.
+  The requested ``TimeWindow`` remains the upper bound.
+  See :ref:`shared-convergence` for supported excitations and outputs.
+* Both solvers accept ``rcs_incident_floor_db`` on frequency-domain NTFF
+  and KSIR transforms. This setting marks weakly excited bins invalid.
+  Existing thresholds are preserved when the option is omitted.
+
+Volume ports and CST projects
+-----------------------------
+
+* In 3D FDTD, ``VoltageSource``, ``TransmissionLine`` and ``NetworkTerminal``
+  accept :ref:`tagged voxel volumes <fdtd-volume-terminal>` through
+  ``gap`` and ``polarisation``. Points and endpoint pairs retain their
+  existing Yee-edge behaviour.
+* In 3D DGTD, ``VoltageSource``, ``TransmissionLine`` and ``NetworkTerminal``
+  use :ref:`finite-radius lines <dgtd-terminal-geometry>` for point and
+  endpoint placements. Set ``radius="auto"`` (default) or a positive
+  radius in metres. A warning gives the resolved radius. With one point
+  the assumed length is 1/10 of the design free-space wavelength. Two
+  endpoints set the length. A named gap supplies the physical geometry.
+  Existing point and line models can therefore give different impedances.
+* A :ref:`tagged Plate <dgtd-args-sheet>` defines a rectangular current sheet for 3D DGTD.
+  Standalone runs use the upwind electric flux including the imposed
+  magnetic jump. Subgrids use the central trace.
+* Eligible standalone LTS-AB3 runs automatically try local mesh refinement
+  beside feeds while preserving the requested field order and dimensions.
+
+Opaque sheets and diagonal contacts
+-----------------------------------
+
+* FDTD accepts scalar surface impedances on plates, flat triangles and
+  zero-thickness cylindrical sectors. Each side of the sheet reflects
+  independently. Oblique volumes may leave diagonally touching voxels.
+  Separate field samples keep disconnected regions isolated on CPU,
+  CUDA and Metal. See :doc:`impedance_surfaces` for placement limits.
+
+Matched eigenmode ports
+-----------------------
+
+* FDTD and DGTD now accept ``EigenmodePort(..., matched=True)`` for a
+  terminated guide, ``matched=False`` for a physical feed, or a dictionary
+  of guide settings. For ordinary volume materials the matched guide uses
+  the device-side cross-section. The physical feed can end at a material
+  change or at a standalone domain face. See :ref:`dgtd-migration` for placement
+  and boundary conditions.
+* The FDTD declarations ``VirtualWaveguide`` and ``#virtual_waveguide``
+  **will be removed in gprMax 5.0**. They currently
+  emit a ``FutureWarning`` and retain the original internal-plane and
+  two-sided material checks. DGTD rejects both legacy forms.
+  Remove the separate declaration and set ``matched=True`` on the same
+  ``EigenmodePort``, or ``matched=true`` on its ``#eigenmode_port`` line.
+  See :ref:`legacy-virtual-waveguide` for custom settings.
+
+DGTD and Yee–DGTD subgrids
+--------------------------
+
+* The :doc:`CST toolbox <inc_CST>` imports supported tetrahedral
+  frequency-domain projects. DGTD controls meshing and convergence.
+  For example, a run on ``antenna.cst`` stores results in
+  ``antenna/Result/`` and ``antenna/DGTD/``. Use ``--output`` to
+  create a separate project copy.
+  Edge ports use automatically sized lines. Rectangular face ports use
+  :ref:`fitted current sheets <dgtd-args-sheet>`. The toolbox reads the
+  saved port modes and excitation selection. CST can display active
+  S-parameters, directivity, gain, realized gain and both polarization
+  components. The importer reads diagonal
+  media, mass density, loss tangents, electric Debye, Lorentz and Drude
+  poles, general dispersion terms and opaque impedance walls. Inspect
+  passive fit errors for sampled data in ``--inspect`` or ``materials.json``.
+* :doc:`DGTD_plane_wave` describes the ``PlaneWave`` command. It accepts
+  angles, an axis or an integer normal. The existing FDTD commands select
+  the same source when placed in a DGTD domain or subgrid.
+* When an isolated waveguide mode crosses cutoff, the DGTD tracker uses
+  electric-field overlap to preserve its phase reference. This corrects
+  a phase error in broadband transmission through a straight guide.
+* :doc:`DGTD` solves Maxwell's equations on a Gmsh mesh with P1–P6 fields
+  (P2 by default) on Cython/OpenMP, CUDA or Metal. Standalone runs support
+  LTS-AB3 (default), AB3 and RK4. All three work with plane waves,
+  hard and resistive voltage sources, transmission lines, magnetic
+  frills, network loads and modal feeds.
+  Domain and port absorbers integrate their damping profiles over the
+  tetrahedra. The mesh reader accepts signed physical group tags returned
+  by Gmsh 4.11 for reversed surfaces.
+* Set ``mode_solver="cuda"`` or ``mode_solver="metal"`` on a 2D or 3D FDTD or
+  DGTD ``EigenmodePort`` for :ref:`GPU aperture solves <dgtd-cuda-modes>`.
+  Larger apertures use refined shift-and-invert Arnoldi. The port solver
+  defaults to CPU and can be selected independently of time stepping.
+  The DGTD mode search accounts for modes localised near strongly
+  reactive impedance walls.
+* CUDA and Metal combine broadband Yee modal sources at each aperture and
+  reduce convergence diagnostics on the device, including SIBC walls
+  and matched guides. Planar DGTD now evaluates port and plane-wave
+  loads, records spectra and scores P1 mesh refinement on both GPUs.
+  Both support layered plane waves and retarded-time KSIR and far fields.
+* Metal indirect command replay updates driven dipole and terminal
+  amplitudes at each step. This fixes stale point-source amplitudes in
+  small Yee-coupled tetrahedral regions.
+* Metal now supports HSG ports and matched auxiliary guides. Native Metal
+  uses FP32 fields. Select ``gpu_precision="double"`` for software binary64
+  on Metal with OpenMP, or ``DGTDSolver(precision="mixed")`` for standalone
+  mixed storage. See :doc:`accelerators` for performance considerations.
+* :ref:`Distributed DGTD <dgtd-mpi>` supports CUDA and Metal ranks with host-staged
+  trace exchange. The RK4 solver supports both triangular and affine
+  tetrahedral meshes.
+* :ref:`Joint mesh and field order refinement <dgtd-hp>` reuses the
+  mesh pilot to try larger elements at higher degree. Enable it with
+  ``DGTDMeshRefinement(hp_refinement=True)``. Trials preserve the
+  accepted sampling interval and fine step. The default ceiling is P4.
+  Standalone domains can request P5 or P6. The :ref:`HDF5 report
+  <dgtd-hp-report>` records the decision and any timing comparison.
+* Eligible affine tetrahedral runs support compact mixed-order storage
+  on OpenMP, CUDA and Metal. Rebuild the Cython extensions when updating
+  an existing source checkout to use high-order PML.
+* ``DGTDMesh(geometry_order="auto")`` fits generated geometry with linear
+  elements for P1 fields, quadratic elements for P2 and cubic elements
+  for P3 through P6. Select 1, 2 or 3 to set the geometry order independently.
+  Imported ``.msh`` files keep their stored order. The solver uses
+  separate affine and mapped kernels. On curved cells the solver
+  integrates the physical volume and surface operators, adjusts the
+  empirical :ref:`wave step estimate <dgtd-curved-cfl>` for changes in
+  the trace and gradient bounds, and accounts for geometry stretch in
+  the port ``mesh_valid`` check. See the :ref:`PEC sphere order study
+  <dgtd-sphere-orders>` for the standalone and subgrid comparisons.
+* :doc:`DGTD_subgrid` couples a triangular mesh in 2D or a tetrahedral
+  mesh in 3D to a Yee host. Subgrids support P1–P4 fields on CPU, CUDA
+  and Metal. The DG region supports conductivity,
+  Cartesian diagonal materials and multipole Debye, Lorentz or Drude
+  electric dispersion. Align the subgrid with the Yee grid and place the
+  exterior PML on the host. LTS-Verlet (default) and uniform Verlet
+  support all :ref:`interface matching profiles <dgtd-interface-matching>`.
+  Shared electric edges and adjacent Yee magnetic samples advance on
+  the finest DG step. Both methods support DG sources, ports, network
+  terminals and impedance walls. See
+  :ref:`dgtd-subgrid-ringdown` for closed-cavity energy measurements.
+* ``DGTDSolver(time_integrator="auto")`` selects LTS-AB3 for a standalone
+  domain and LTS-Verlet for a DGTD subgrid in a single process.
+  Both LTS methods accept ``lts_levels`` from 1 to 4 and
+  allow up to four step sizes by default. A standalone model records
+  one output interval per eight fine steps at four levels. Subgrid
+  output remains synchronised to the Yee host. Use ``TimeWindow(time=...)``
+  to compare runs of equal physical duration.
 
 Discrete plane waves
 --------------------
@@ -35,6 +198,12 @@ Rough surfaces
 Execution
 ---------
 
+* CUDA and Metal now support :doc:`impedance_surfaces` on 2D TE/TM and 3D main
+  grids, including direct eigenmode ports, matched guides and uniformly
+  extruded walls in longitudinal PML. The boundary update keeps each
+  wall's pole histories on the GPU. Existing CPU inputs work with
+  ``gpu=[0]`` on a supported CUDA device or ``metal=True`` on Apple silicon
+  in single precision.
 * In 2D models with MPI domain decomposition, ``inf`` now resolves to the
   global domain face on a partitioned in-plane axis. Previously, the local
   grid size could truncate geometry or output regions and misplace sources
@@ -60,6 +229,26 @@ Execution
 Eigenmode ports
 ---------------
 
+* DGTD eigenmode ports detect single mirrors and finite cyclic and dihedral
+  groups of the aperture and mesh. The default basis for a repeated root
+  can change to even/odd or angular channels. Both the field export and
+  the simulation output record the verified labels in ``modal_basis``.
+  DGTD ``mode_polarizations`` requires a verified transverse-vector
+  doublet with independent electric moments. For single-mirror apertures,
+  select the even or odd mode by index. See :doc:`DGTD_eigenmode` for the angle
+  and rotation conventions.
+
+* Driven and receiving Yee eigenmode ports now use ``tracking="auto"`` and
+  midpoint refinement by default. Additional cross-section solves can
+  increase setup time and change the modal basis and S-parameters. The
+  measurement frequencies stay fixed. Set ``tracking="legacy"`` to reproduce
+  the previous default. Existing manual ``degenerate`` groups retain legacy
+  tracking unless explicitly overridden.
+* Automatic Yee tracking uses an in-band midpoint residual limit of ``3e-4``
+  and ten times that limit outside the band. The per-interval limits are
+  saved in ``mode_tracking/midpoint_tolerances``. Set
+  ``tracking_config={"midpoint_refinement": False}`` to warn about
+  interpolation errors without refining them. See :doc:`eigenmode_tracking`.
 * Automatic mode tracking now defaults to ``verification="fast"``. Set
   ``verification="full"`` to retain the finer-mesh comparison and, for open
   waveguide ports, the larger-window checks.
@@ -84,17 +273,18 @@ Eigenmode ports
   a physical wall, so a closed guide reduced by symmetry is classified like the
   full guide instead of reporting insufficient exterior geometry.
 
-Transmission lines
-------------------
+Transmission lines and excitation files
+---------------------------------------
 
-* ``#transmission_line`` start and stop times now bound only the excitation
-  waveform. The line is present and coupled for the whole simulation, so it
-  can receive external fields before its start time and keeps advancing after
-  its stop time, where waves already on the line continue to propagate and
-  the line continues to load its antenna. Previously it was inactive before
-  the start and froze at the stop, leaving the recorded total voltage and
-  current flat and the post-stop S11, input impedance and admittance wrong.
-  A zero-amplitude waveform gives a passive receiving line.
+* In FDTD, the start and stop times of ``TransmissionLine`` and
+  ``#transmission_line`` now gate only the excitation. The line can receive
+  signals before the generator starts and continues to load the antenna
+  after it stops. Previously, the voltage and current froze at the stop
+  time, which distorted S11, input impedance and admittance. Use a
+  zero-amplitude waveform for a passive receiving line.
+* ``ExcitationFile`` and ``#excitation_file`` now accept UTF-8 tables with
+  a byte order mark. The first column retains its correct name, including
+  an optional leading ``time`` column.
 
 Geometry import
 ---------------
@@ -431,7 +621,7 @@ STLtoVoxel and geometry import
 
 * **STLtoVoxel cells now match the STL:** the converter fills the cells whose
   centres are inside each closed surface, on a grid whose lower corner is a
-  whole number of cells from the origin, using STEPtoVoxel's voxeliser.
+  whole number of cells from the origin, using the shared CAD voxelizer.
   Previously objects were 8--21 % too large and shifted by up to one cell
   (a 20 mm cube at 2 mm gave 1101 cells instead of 1000). Converted files
   therefore differ in cell count and grid shape; re-convert STL geometry used
@@ -459,9 +649,9 @@ STLtoVoxel and geometry import
   creating missing parent directories. The default remains beside the input
   STL. Voxelisation, placement and existing material-database contents are
   unchanged by the directory choice.
-* Imported-geometry grids from STLtoVoxel, STEPtoVoxel and GeometryImport no
+* Imported-geometry grids from STLtoVoxel, CAD and GeometryImport no
   longer gain an empty upper cell when a bound lies on a cell face.
-* **Faces on cell centres are voxelised consistently** (STEPtoVoxel and
+* **Faces on cell centres are voxelised consistently** (CAD and
   STLtoVoxel): a face lying on the plane of the cell centres, such as the top
   of 35 um copper on 70 um cells, was cut as its own triangles and could come
   out as wedges (an 8-element patch array lost 23 % of its copper, the
@@ -470,11 +660,10 @@ STLtoVoxel and geometry import
   a face square to an axis is now inside when the face is a lower side of the
   solid and outside when it is an upper side (a thin part left empty is kept by
   thin-feature preservation, as before), whatever the origin. Edges within
-  rounding of a cell centre are decided the same way. Geometry converted again
-  can therefore differ where a face or an edge lies on, or within rounding of,
-  a cell centre (``PROBE_FED`` at 0.1 mm: 394 of 263,000 cells). A sample
-  exactly on an oblique face can still be classified differently by different
-  sweep axes, as before.
+  rounding of a cell centre are decided the same way. For inclined faces,
+  the converter resolves ties in global coordinates before choosing the
+  sweep axis. Repeating a conversion can change cells whose centres lie
+  on an edge or face.
 * ``GeometryObjectsRead`` names both cell sizes when the file's resolution
   differs from the model's, and warns when ``p1`` is rounded to a cell corner.
 
@@ -489,7 +678,7 @@ Eigenmode tracking
   Additional native Yee-grid symmetry groups and mirror orientations are
   supported. This does not extend SIBC to unsupported execution backends.
 * Automatic tracking now resolves longitudinal families and symmetry subgroups
-  before selecting polarization within each eligible doublet. Crossing recovery
+  before selecting polarisation within each eligible doublet. Crossing recovery
   excludes spatially unresolved reference candidates, even when their
   eigenproblem residual is small.
 
@@ -527,23 +716,22 @@ Eigenmode tracking
   the other residual checks. The degeneracy and propagation-branch constraints
   still apply. See :doc:`eigenmode_tracking_theory`.
 
-STEPtoVoxel
------------
+CAD modelling and STEP exchange
+-------------------------------
 
-* STEP files can be read with OpenCascade installed by pip:
-  ``pip install "gprMax[step]"`` installs cadquery-ocp-novtk as an alternative to
-  conda's pythonocc-core. Both give the same components, names, colours and voxels.
-  See :doc:`inc_STEPtoVoxel`.
-
-* ``--rotate RX RY RZ``, ``--rotate-about`` and ``--rotate-order`` (and the
-  matching ``ConversionConfig`` fields) rotate the model before voxelisation.
-  ``convert`` also prints the ``GeometryObjectsRead`` position that keeps the
-  CAD coordinates.
-
-* Assembly parts that are not split into several solids keep their assembly
-  placement in the reported CAD bounding boxes, and in the voxels when the
-  model is rotated. With pythonocc-core, CAD colours are now read; every part
-  was previously reported grey.
+* The optional :doc:`CAD library <CAD>` supports sketches, solids, sheet
+  geometry, assemblies and file exchange. Install ``gprMax[cad]`` to
+  work with OpenCASCADE. Run the :doc:`examples <CAD_examples>` without
+  starting a solver.
+* Load STEP files with ``cad.read_step``. FDTD, DGTD and the command-line
+  converter use the same occurrence locations, rotation axes and pivots.
+  Rotations act about the global origin by default. Select ``"bbox"``
+  to rotate about the centre of the assembly bounds.
+* Use ``python -m gprMax.cad voxelize`` to write a reusable HDF5 grid or
+  add the assembly to a scene. :doc:`CAD_voxelization` describes the
+  material assignments and the coordinates of the imported port markers.
+* The CST reader exposes the resolved geometry as a CAD assembly. It can
+  read supported STEP operations embedded in saved project histories.
 
 Output processing and plotting
 ------------------------------
@@ -584,7 +772,7 @@ Execution and documentation
 ---------------------------
 
 * Metal submits command buffers without waiting after every dispatch and
-  sizes PML launches to their slabs, while retaining synchronization before
+  sizes PML launches to their slabs, while retaining synchronisation before
   host reads and required transfers. This reduces unnecessary host/device
   waiting; the speedup depends on the model and device.
 * Snapshot device allocation validates the selected backend before allocating
@@ -645,7 +833,7 @@ Corrections that can change model results
 .. important::
 
    Every modal port window has a PEC transverse rim. An SIBC wall exactly on
-   that rim is treated as PEC in the modal solve and virtual guide, removing
+   that rim is treated as PEC in the modal solve and matched guide, removing
    its modelled surface loss there. To retain its impedance, place the wall
    inside the window with at least one opaque voxel beyond it. Open structures
    also need enough transverse space that the artificial PEC rim does not
@@ -661,14 +849,14 @@ Eigenmode tracking and surface-impedance refinements
   automatic tracking. See :ref:`eigenmode-mode-tracking` and the new TE11 and
   mode-crossing examples in :doc:`examples_advanced`.
 
-* Degenerate-mode polarization controls accept a shared direction, two shared
+* Degenerate-mode polarisation controls accept a shared direction, two shared
   directions, or exact mode assignments. Exact mode mappings require
   ``tracking="legacy"`` and declared degenerate pairs; with automatic
   tracking, use shared directions instead. Invalid, non-transverse or
   insufficiently distinct directions are rejected. See :doc:`eigenmode_port`
   for the Python API and equivalent hash-command forms.
 
-* CPU SIBC/PML and virtual-guide coupling support uniformly extruded
+* CPU SIBC/PML and matched guide coupling support uniformly extruded
   heterogeneous, lossy and electrically dispersive retained hosts, subject
   to the documented material and geometry restrictions. SIBC remains
   unsupported on GPU backends, MPI and subgrids. See
@@ -717,7 +905,7 @@ Reliability, installation and toolboxes
   `PR #850 <https://github.com/gprMax/gprMax/pull/850>`_,
   `PR #854 <https://github.com/gprMax/gprMax/pull/854>`_)
 
-* Align retained development-only Python plane-wave initialization and curl
+* Align retained development-only Python plane-wave initialisation and curl
   coefficients with the corresponding Cython expressions. Normal solver
   execution continues to use the compiled, precomputed path; this does not
   enable a supported alternative Python solver.
@@ -725,7 +913,7 @@ Reliability, installation and toolboxes
   `PR #864 <https://github.com/gprMax/gprMax/pull/864>`_)
 
 * Repair hosted documentation builds, expand real-hardware Metal NTFF
-  qualification, and clean up duplicate kernel metadata, MPI initialization
+  qualification, and clean up duplicate kernel metadata, MPI initialisation
   and type annotations without introducing runtime circular imports.
   (`PR #839 <https://github.com/gprMax/gprMax/pull/839>`_,
   `PR #841 <https://github.com/gprMax/gprMax/pull/841>`_,

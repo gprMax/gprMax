@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 
 class SubGridBaseGrid(FDTDGrid, ABC):
+    is_subgrid = True
+
     def __init__(self, *args, **kwargs):
         super().__init__()
 
@@ -96,7 +98,7 @@ class SubGridBaseGrid(FDTDGrid, ABC):
         """
         boundary = np.array([self.n_boundary_cells_x, self.n_boundary_cells_y, self.n_boundary_cells_z])
         i0 = np.array([self.i0, self.j0, self.k0])
-        return (np.asarray(coord) - boundary + i0 * self.ratio) * self.dl
+        return self.domain_origin + (np.asarray(coord) - boundary + i0 * self.ratio) * self.dl
 
     @abstractmethod
     def update_magnetic_is(self, precursors):

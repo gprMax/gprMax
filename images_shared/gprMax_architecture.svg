@@ -1,0 +1,148 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1168" viewBox="0 0 1200 1168" role="img" aria-labelledby="title desc">
+  <title id="title">gprMax architecture</title>
+  <desc id="desc">Primitives and optional OpenCASCADE models share a scene. FDTD samples a Yee grid. DGTD uses triangles or tetrahedra from Gmsh. A DGTD subgrid can exchange fields with FDTD. Both solvers use Cython for compiled CPU kernels and OpenMP for threading. They also support CUDA and Metal. MPI can partition supported standalone models.</desc>
+  <rect width="1200" height="1168" fill="#ffffff"/>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#202942">
+    <!-- Geometry in world coordinates -->
+    <g fill="#f7f8fa" stroke="#d2d7e1" stroke-width="2">
+      <rect x="22" y="20" width="562" height="128" rx="14"/>
+      <rect x="616" y="20" width="562" height="128" rx="14"/>
+    </g>
+    <g transform="translate(53 33)" stroke="#46526b" stroke-width="2" stroke-linejoin="round">
+      <path d="M0 43 43 22 98 48 55 70Z" fill="#ecedf3"/>
+      <path d="M0 43 55 70V98L0 71Z" fill="#aebdd4"/>
+      <path d="M55 70 98 48V76L55 98Z" fill="#7f90af"/>
+      <path d="M21 14V45A26 11 0 0 0 73 45V14Z" fill="#aebdd4"/>
+      <ellipse cx="47" cy="14" rx="26" ry="11" fill="#e3e7ee"/>
+    </g>
+    <text x="180" y="77" font-size="32" font-weight="bold">gprMax primitives</text>
+    <text x="180" y="112" font-size="23" fill="#48546c">Boxes, cylinders and spheres</text>
+    <g transform="translate(644 29)" stroke="#46526b" stroke-width="2" stroke-linejoin="round">
+      <path d="M0 63V80A51 24 0 0 0 102 80V63Z" fill="#7f90af"/>
+      <ellipse cx="51" cy="63" rx="51" ry="24" fill="#e3e7ee"/>
+      <g fill="#53627c">
+        <ellipse cx="12" cy="63" rx="4.5" ry="2.5"/>
+        <ellipse cx="90" cy="63" rx="4.5" ry="2.5"/>
+        <ellipse cx="51" cy="81" rx="4.5" ry="2.5"/>
+      </g>
+      <path d="M24 20V60A27 12 0 0 0 78 60V20Z" fill="#aebdd4"/>
+      <ellipse cx="51" cy="20" rx="27" ry="12" fill="#e3e7ee"/>
+      <ellipse cx="51" cy="20" rx="15" ry="6" fill="#53627c"/>
+    </g>
+    <text x="772" y="77" font-size="32" font-weight="bold">Optional CAD</text>
+    <text x="772" y="112" font-size="23" fill="#48546c">OpenCASCADE and STEP import</text>
+
+    <!-- The same scene supplies both discretizations -->
+    <g fill="#68748b">
+      <path d="M301 148h4v24h7l-9 13-9-13h7Z M895 148h4v24h7l-9 13-9-13h7Z"/>
+    </g>
+    <rect x="22" y="188" width="1156" height="292" rx="14" fill="#f4f5f8"/>
+    <path d="M22 250v-48q0-14 14-14h1128q14 0 14 14v48Z" fill="#27334c"/>
+    <text x="600" y="229" font-size="31" font-weight="bold" text-anchor="middle" fill="white">gprMax scene</text>
+    <path d="M407 273v184M793 273v184" stroke="#ced4df" stroke-width="2"/>
+    <g text-anchor="middle" font-size="22">
+      <text x="215" y="292" font-size="27" font-weight="bold">Materials</text>
+      <text x="215" y="330">Dielectrics and conductors</text>
+      <text x="215" y="361">Magnetic and lossy media</text>
+      <text x="215" y="392">Anisotropic materials</text>
+      <text x="215" y="423">Debye, Lorentz and Drude</text>
+      <text x="215" y="454">PEC and impedance surfaces</text>
+      <text x="600" y="292" font-size="27" font-weight="bold">Sources and ports</text>
+      <text x="600" y="330">Electric and magnetic dipoles</text>
+      <text x="600" y="361">Plane waves</text>
+      <text x="600" y="392">Eigenmode ports</text>
+      <text x="600" y="423">Transmission-line ports</text>
+      <text x="600" y="454">Voltage and network sources</text>
+      <text x="985" y="292" font-size="27" font-weight="bold">Monitors and outputs</text>
+      <text x="985" y="330">Receivers and snapshots</text>
+      <text x="985" y="361">Frequency-domain fields</text>
+      <text x="985" y="392">S-parameters and impedance</text>
+      <text x="985" y="423">Near-to-far-field transform</text>
+      <text x="985" y="454">Gain, directivity and RCS</text>
+    </g>
+
+    <g transform="translate(0 214)">
+      <!-- Solver colours use the endpoints of the coolwarm colormap. -->
+      <!-- Discretize the same circular section in two ways -->
+      <path d="M301 266h4v24h7l-9 13-9-13h7Z M301 436h4v24h7l-9 13-9-13h7Z" fill="#3b4cc0"/>
+      <path d="M895 266h4v24h7l-9 13-9-13h7Z M895 436h4v24h7l-9 13-9-13h7Z" fill="#b40426"/>
+      <rect x="22" y="306" width="562" height="130" rx="14" fill="#f0f4ff" stroke="#9ebeff" stroke-width="2"/>
+      <rect x="616" y="306" width="562" height="130" rx="14" fill="#fff3ee" stroke="#f7ba9f" stroke-width="2"/>
+      <g transform="translate(54 323)">
+        <rect width="96" height="96" fill="white" stroke="#4961d2" stroke-width="1.5"/>
+        <path d="M36 12H60V24H72V36H84V60H72V72H60V84H36V72H24V60H12V36H24V24H36Z" fill="#9ebeff"/>
+        <path d="M12 0v96M24 0v96M36 0v96M48 0v96M60 0v96M72 0v96M84 0v96M0 12h96M0 24h96M0 36h96M0 48h96M0 60h96M0 72h96M0 84h96" stroke="#4961d2" stroke-width="1.3"/>
+        <circle cx="48" cy="48" r="35" fill="none" stroke="#243786" stroke-width="2.1" stroke-dasharray="4 3"/>
+      </g>
+      <text x="180" y="365" font-size="32" font-weight="bold" fill="#3b4cc0">Yee grid</text>
+      <text x="180" y="400" font-size="23">Voxelize on a Cartesian grid</text>
+      <g transform="translate(647 323)" stroke="#b40426" stroke-width="1.5" fill="none" stroke-linejoin="round">
+        <rect width="96" height="96" fill="white"/>
+        <path d="M48 13 65.5 17.7 78.3 30.5 83 48 78.3 65.5 65.5 78.3 48 83 30.5 78.3 17.7 65.5 13 48 17.7 30.5 30.5 17.7Z" fill="#f7a98b"/>
+        <path d="M0 0 30.5 17.7 48 0 65.5 17.7 96 0 78.3 30.5 96 48 78.3 65.5 96 96 65.5 78.3 48 96 30.5 78.3 0 96 17.7 65.5 0 48 17.7 30.5Z"/>
+        <path d="M48 0V13M96 48H83M48 96V83M0 48H13"/>
+        <path d="M30 38 13 48 30 58 30.5 78.3 48 68 65.5 78.3 66 58 83 48 66 38 65.5 17.7 48 28 30.5 17.7 30 38 17.7 30.5 M78.3 30.5 66 38 48 28 48 13 M66 38 66 58 48 68 30 58 30 38 48 28 M17.7 65.5 30 58 M48 83 48 68 M78.3 65.5 66 58"/>
+        <path d="M30 38 48 48 48 28 M66 38 48 48 66 58 M30 58 48 48 48 68"/>
+      </g>
+      <text x="772" y="365" font-size="32" font-weight="bold" fill="#b40426">Gmsh</text>
+      <text x="772" y="400" font-size="23">Triangles (2D) or tetrahedra (3D)</text>
+
+      <!-- Solver features and an optional fitted subgrid -->
+      <rect x="22" y="476" width="486" height="284" rx="14" fill="#f0f4ff"/>
+      <path d="M22 542v-52q0-14 14-14h458q14 0 14 14v52Z" fill="#3b4cc0"/>
+      <text x="265" y="521" font-size="34" font-weight="bold" fill="white" text-anchor="middle">FDTD</text>
+      <g font-size="24">
+        <circle cx="53" cy="571" r="4" fill="#3b4cc0"/><text x="73" y="579">Huygens subgridding (HSG)</text>
+        <circle cx="53" cy="610" r="4" fill="#3b4cc0"/><text x="73" y="618">Dielectric smoothing</text>
+        <circle cx="53" cy="649" r="4" fill="#3b4cc0"/><text x="73" y="657">Dispersive interface averaging</text>
+        <circle cx="53" cy="688" r="4" fill="#3b4cc0"/><text x="73" y="696">Higher-order RIPML (HORIPML)</text>
+        <circle cx="53" cy="727" r="4" fill="#3b4cc0"/><text x="73" y="735">Multipole RIPML (MRIPML)</text>
+      </g>
+      <rect x="692" y="476" width="486" height="284" rx="14" fill="#fff3ee"/>
+      <path d="M692 542v-52q0-14 14-14h458q14 0 14 14v52Z" fill="#b40426"/>
+      <text x="935" y="521" font-size="34" font-weight="bold" fill="white" text-anchor="middle">DGTD</text>
+      <g font-size="24">
+        <circle cx="723" cy="571" r="4" fill="#b40426"/><text x="743" y="579">Local time stepping (LTS, 1–4 levels)</text>
+        <circle cx="723" cy="610" r="4" fill="#b40426"/><text x="743" y="618">Automatic mesh refinement</text>
+        <circle cx="723" cy="649" r="4" fill="#b40426"/><text x="743" y="657">Local polynomial refinement</text>
+        <circle cx="723" cy="688" r="4" fill="#b40426"/><text x="743" y="696">Field order P1–P6 (standalone)</text>
+        <circle cx="723" cy="727" r="4" fill="#b40426"/><text x="743" y="735">Geometry order Q1–Q3</text>
+      </g>
+      <g text-anchor="middle">
+        <text x="600" y="499" font-size="21" font-weight="bold">Optional</text>
+        <path d="M520 516l14-8v6h132v-6l14 8-14 8v-6H534v6Z" fill="#56637d"/>
+        <g transform="translate(540 549)" stroke-width="1.6">
+          <rect width="120" height="120" fill="#f0f4ff" stroke="#3b4cc0"/>
+          <path d="M20 0v120M40 0v120M60 0v120M80 0v120M100 0v120M0 20h120M0 40h120M0 60h120M0 80h120M0 100h120" stroke="#4961d2"/>
+          <g transform="translate(20 20)" stroke="#b40426" stroke-linejoin="round">
+            <rect width="80" height="80" fill="#fff3ee"/>
+            <path d="M18 40 25 25 40 18 55 25 62 40 55 55 40 62 25 55Z" fill="#f7a98b"/>
+            <path d="M0 0 25 25 20 0 40 18 60 0 55 25 80 0 80 20 62 40 80 60 55 55 80 80 60 80 40 62 20 80 25 55 0 80 0 60 18 40 0 20 25 25 M40 0V18M55 25 80 20M62 40H80M55 55 60 80M40 62V80M25 55 0 60M0 40H18M40 18V62 M18 40H62M25 25 55 55M25 55 55 25" fill="none"/>
+          </g>
+        </g>
+        <text x="600" y="703" font-size="21" font-weight="bold">DGTD subgrid</text>
+        <text x="600" y="732" font-size="21">P1–P4 fields</text>
+      </g>
+    </g>
+    <g transform="translate(0 416)">
+    <!-- Time integration and distributed execution -->
+    <path d="M263 558h4v24h7l-9 13-9-13h7Z" fill="#3b4cc0"/>
+    <path d="M933 558h4v24h7l-9 13-9-13h7Z" fill="#b40426"/>
+    <rect x="22" y="598" width="1156" height="134" rx="14" fill="#f4f5f8"/>
+    <path d="M562 622v86M879 622v86" stroke="#ced4df" stroke-width="2"/>
+    <g text-anchor="middle" font-size="28" font-weight="bold">
+      <text x="157" y="658">Cython</text>
+      <text x="292" y="658" fill="#66758e">+</text>
+      <text x="427" y="658">OpenMP</text>
+      <text x="720" y="658">CUDA and Metal</text>
+      <text x="1028" y="658">MPI</text>
+    </g>
+    <g text-anchor="middle" font-size="22" fill="#48546c">
+      <text x="157" y="694">Compiled CPU kernels</text>
+      <text x="427" y="694">CPU threads</text>
+      <text x="720" y="694">NVIDIA and Apple GPUs</text>
+      <text x="1028" y="694">Standalone FDTD or DGTD</text>
+    </g>
+    </g>
+  </g>
+</svg>

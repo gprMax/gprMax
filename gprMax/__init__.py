@@ -24,139 +24,172 @@ Electromagnetic wave propagation simulation software.
 
 """
 
-import gprMax.config as config
-from .eigenmode_config import EigenmodeTrackingConfig
+from importlib import import_module as _import_module
 
 from ._version import __version__
-from .gprMax import run as run
-from .ntff import (
-    ExperimentalMask,
-    SymmetryCompletion,
-    evaluate_saved_surface_dft,
-    spherical_observation_points,
-)
-from .scene import Scene
-from .studies import (
-    ArrayCodebook,
-    ArrayFarFieldResult,
-    ArrayState,
-    ArrayStateResult,
-    EigenmodeStudy,
-    EigenmodeStudyResult,
-    EmbeddedFarFieldBank,
-    EmbeddedFarFieldSpec,
-    GPRStudy,
-    ModalWeight,
-    ObjectState,
-    PlaneWaveStudy,
-    PortStudy,
-    PortStudyResult,
-    SourceStudy,
-    Study,
-    StudyCase,
-    combine_embedded_modal_responses,
-    modal_array_weights,
-)
-from .subgrids.user_objects import SubGridHSG
-from .user_objects.cmds_geometry.add_grass import AddGrass
-from .user_objects.cmds_geometry.add_surface_roughness import AddSurfaceRoughness
-from .user_objects.cmds_geometry.add_surface_water import AddSurfaceWater
-from .user_objects.cmds_geometry.box import Box
-from .user_objects.cmds_geometry.cone import Cone
-from .user_objects.cmds_geometry.cylinder import Cylinder
-from .user_objects.cmds_geometry.cylindrical_sector import CylindricalSector
-from .user_objects.cmds_geometry.edge import Edge
-from .user_objects.cmds_geometry.ellipsoid import Ellipsoid
-from .user_objects.cmds_geometry.fractal_box import FractalBox
-from .user_objects.cmds_geometry.geometry_objects_read import GeometryObjectsRead
-from .user_objects.cmds_geometry.helix import Helix
-from .user_objects.cmds_geometry.magnetic_edge import MagneticEdge
-from .user_objects.cmds_geometry.plate import Plate
-from .user_objects.cmds_geometry.sphere import Sphere
-from .user_objects.cmds_geometry.thin_wire import ThinWire
-from .user_objects.cmds_geometry.triangle import Triangle
-from .user_objects.cmds_multiuse import (
-    PMLCFS,
-    AddDebyeDispersion,
-    AddDrudeDispersion,
-    AddLorentzDispersion,
-    DiscretePlaneWaveAngles,
-    DiscretePlaneWaveAxial,
-    DiscretePlaneWaveVector,
-    EigenmodeBand,
-    EigenmodeExcitation,
-    EigenmodePort,
-    ExcitationFile,
-    HertzianDipole,
-    MagneticDipole,
-    MagneticFrillSource,
-    Material,
-    MaterialCrim,
-    MaterialDensity,
-    MaterialFromDatabase,
-    MaterialList,
-    MaterialRange,
-    NetworkExcitation,
-    NetworkTerminal,
-    PMLSlab,
-    RationalNetwork,
-    Rx,
-    RxArray,
-    SoilPeplinski,
-    SurfaceImpedance,
-    SymmetryBoundary,
-    TransmissionLine,
-    VirtualWaveguide,
-    VoltageSource,
-    Waveform,
-)
-from .user_objects.cmds_output import (
-    EigenmodeFieldOutput,
-    SAR,
-    GeometryObjectsWrite,
-    GeometryView,
-    KSIRAntennaPorts,
-    KSIRFarField,
-    KSIRFarFieldArray,
-    KSIRFrequencyRx,
-    KSIRFrequencyRxArray,
-    KSIRFrequencyRxSpherical,
-    KSIRFrequencyTransform,
-    KSIRTimeRx,
-    KSIRTimeRxArray,
-    KSIRTimeRxSpherical,
-    NetworkPort,
-    NTFFAntennaPorts,
-    NTFFFarField,
-    NTFFFarFieldArray,
-    NTFFFrequencyTransform,
-    NTFFLayeredBackground,
-    NTFFLayeredFrequencyTransform,
-    NTFFLayeredTimeFarField,
-    NTFFLayeredTimeFarFieldArray,
-    NTFFLayeredTimeTransform,
-    NTFFSurface,
-    NTFFTimeFarField,
-    NTFFTimeFarFieldArray,
-    Radiometry,
-    Snapshot,
-)
-from .user_objects.cmds_singleuse import (
-    Discretisation,
-    DispersiveAveraging,
-    Domain,
-    DomainMode,
-    MagneticAveraging,
-    OMPThreads,
-    OutputDir,
-    PMLFormulation,
-    PMLProps,
-    PMLThickness,
-    RxSteps,
-    SrcSteps,
-    TimeStepStabilityFactor,
-    TimeWindow,
-    Title,
-)
 
-__name__ = "gprMax"
+
+# Standalone CAD and command-line tools should not initialize a simulation.
+# Keep the public names visible to dir(), help() and star imports.
+_MODULES = {
+    "config": ("config",),
+    "cad": ("cad", "CADGeometry"),
+    "convergence": ("Convergence",),
+    "dgtd.user_objects": (
+        "DGTDDomain",
+        "DGTDHPRefinement",
+        "DGTDMesh",
+        "DGTDMeshRefinement",
+        "DGTDSolver",
+        "GmshGeometry",
+        "SubGridDGTD",
+    ),
+    "eigenmode_config": ("EigenmodeTrackingConfig",),
+    "gprMax": ("run",),
+    "ntff": (
+        "ExperimentalMask",
+        "SymmetryCompletion",
+        "evaluate_saved_surface_dft",
+        "spherical_observation_points",
+    ),
+    "scene": ("Scene",),
+    "studies": (
+        "ArrayCodebook",
+        "ArrayFarFieldResult",
+        "ArrayState",
+        "ArrayStateResult",
+        "EigenmodeStudy",
+        "EigenmodeStudyResult",
+        "EmbeddedFarFieldBank",
+        "EmbeddedFarFieldSpec",
+        "GPRStudy",
+        "ModalWeight",
+        "ObjectState",
+        "PlaneWaveStudy",
+        "PortStudy",
+        "PortStudyResult",
+        "SourceStudy",
+        "Study",
+        "StudyCase",
+        "combine_embedded_modal_responses",
+        "modal_array_weights",
+    ),
+    "subgrids.user_objects": ("SubGridHSG",),
+    "user_objects.cmds_geometry.add_grass": ("AddGrass",),
+    "user_objects.cmds_geometry.add_surface_roughness": ("AddSurfaceRoughness",),
+    "user_objects.cmds_geometry.add_surface_water": ("AddSurfaceWater",),
+    "user_objects.cmds_geometry.box": ("Box",),
+    "user_objects.cmds_geometry.cone": ("Cone",),
+    "user_objects.cmds_geometry.cylinder": ("Cylinder",),
+    "user_objects.cmds_geometry.cylindrical_sector": ("CylindricalSector",),
+    "user_objects.cmds_geometry.edge": ("Edge",),
+    "user_objects.cmds_geometry.ellipsoid": ("Ellipsoid",),
+    "user_objects.cmds_geometry.fractal_box": ("FractalBox",),
+    "user_objects.cmds_geometry.geometry_objects_read": ("GeometryObjectsRead",),
+    "user_objects.cmds_geometry.helix": ("Helix",),
+    "user_objects.cmds_geometry.magnetic_edge": ("MagneticEdge",),
+    "user_objects.cmds_geometry.plate": ("Plate",),
+    "user_objects.cmds_geometry.sphere": ("Sphere",),
+    "user_objects.cmds_geometry.thin_wire": ("ThinWire",),
+    "user_objects.cmds_geometry.triangle": ("Triangle",),
+    "user_objects.cmds_multiuse": (
+        "PMLCFS",
+        "AddDebyeDispersion",
+        "AddDrudeDispersion",
+        "AddLorentzDispersion",
+        "DiscretePlaneWaveAngles",
+        "DiscretePlaneWaveAxial",
+        "DiscretePlaneWaveVector",
+        "EigenmodeBand",
+        "EigenmodeExcitation",
+        "EigenmodePort",
+        "ExcitationFile",
+        "HertzianDipole",
+        "MagneticDipole",
+        "MagneticFrillSource",
+        "Material",
+        "MaterialCrim",
+        "MaterialDensity",
+        "MaterialFromDatabase",
+        "MaterialList",
+        "MaterialRange",
+        "NetworkExcitation",
+        "NetworkTerminal",
+        "PMLSlab",
+        "PlaneWave",
+        "RationalNetwork",
+        "Rx",
+        "RxArray",
+        "SoilPeplinski",
+        "SurfaceImpedance",
+        "SymmetryBoundary",
+        "TransmissionLine",
+        "VirtualWaveguide",
+        "VoltageSource",
+        "Waveform",
+    ),
+    "user_objects.cmds_output": (
+        "SAR",
+        "DGTDVolumeDFT",
+        "EigenmodeFieldOutput",
+        "GeometryObjectsWrite",
+        "GeometryView",
+        "KSIRAntennaPorts",
+        "KSIRFarField",
+        "KSIRFarFieldArray",
+        "KSIRFrequencyRx",
+        "KSIRFrequencyRxArray",
+        "KSIRFrequencyRxSpherical",
+        "KSIRFrequencyTransform",
+        "KSIRTimeRx",
+        "KSIRTimeRxArray",
+        "KSIRTimeRxSpherical",
+        "NetworkPort",
+        "NTFFAntennaPorts",
+        "NTFFFarField",
+        "NTFFFarFieldArray",
+        "NTFFFrequencyTransform",
+        "NTFFLayeredBackground",
+        "NTFFLayeredFrequencyTransform",
+        "NTFFLayeredTimeFarField",
+        "NTFFLayeredTimeFarFieldArray",
+        "NTFFLayeredTimeTransform",
+        "NTFFSurface",
+        "NTFFTimeFarField",
+        "NTFFTimeFarFieldArray",
+        "Radiometry",
+        "Snapshot",
+    ),
+    "user_objects.cmds_singleuse": (
+        "Discretisation",
+        "DispersiveAveraging",
+        "Domain",
+        "DomainMode",
+        "MagneticAveraging",
+        "OMPThreads",
+        "OutputDir",
+        "PMLFormulation",
+        "PMLProps",
+        "PMLThickness",
+        "RxSteps",
+        "SrcSteps",
+        "TimeStepStabilityFactor",
+        "TimeWindow",
+        "Title",
+    ),
+}
+_EXPORTS = {name: module for module, names in _MODULES.items() for name in names}
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name):
+    if name not in _EXPORTS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module = _import_module(f".{_EXPORTS[name]}", __name__)
+    value = module if name in ("config", "cad") else getattr(module, name)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()).union(__all__))

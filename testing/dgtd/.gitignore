@@ -1,0 +1,10 @@
+__pycache__/
+**/__pycache__/
+**/_cache/
+*.h5
+*.npz
+!microstrip_patch/results/geometry.npz
+!mesh_refinement/results/comparison.npz
+*.log
+*.msh
+*.mph

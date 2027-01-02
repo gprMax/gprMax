@@ -46,9 +46,15 @@ def _is_example_file(path: Path) -> bool:
 def _example_source() -> Iterator[Path]:
     """Yield the installed example resource directory.
 
-    Editable source trees created before the resource package was installed
-    use the repository's top-level examples directory as a fallback.
+    A source checkout can share a Python environment with another editable
+    installation. Its import hook may redirect gprMax._examples to that
+    installation, so use the examples next to the running source first.
     """
+
+    root = Path(__file__).resolve().parents[1]
+    if (root / "packaging_config.py").is_file() and (root / "examples" / "README.rst").is_file():
+        yield root / "examples"
+        return
 
     with ExitStack() as stack:
         try:
@@ -66,10 +72,8 @@ def _example_source() -> Iterator[Path]:
                     ).parent
             else:
                 source = stack.enter_context(resources.path(EXAMPLES_PACKAGE, "README.rst")).parent
-        except (ModuleNotFoundError, FileNotFoundError):
-            source = Path(__file__).resolve().parents[1] / "examples"
-            if not source.is_dir():
-                raise RuntimeError("The installed gprMax examples could not be located") from None
+        except (ModuleNotFoundError, FileNotFoundError) as exc:
+            raise RuntimeError("The installed gprMax examples could not be located") from exc
 
         # Locate the examples before yielding so that errors raised by the caller are
         # not mistaken for a missing resource package.

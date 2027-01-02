@@ -21,7 +21,9 @@ from shutil import copyfile
 from typing import Literal, Optional, Union
 
 import h5py
+import numpy as np
 import reframe.utility.sanity as sn
+from reframe.core.exceptions import SanityError
 from reframe.core.runtime import runtime
 from reframe.utility import osext
 
@@ -78,6 +80,9 @@ class RegressionCheck:
         """
         return sn.path_isfile(self.reference_file)
 
+    def _comparison_options(self):
+        return self.options
+
     def run(self) -> Literal[True]:
         """Run the regression check.
 
@@ -94,7 +99,7 @@ class RegressionCheck:
         completed_process = osext.run_command(
             [
                 self.cmd,
-                *self.options,
+                *self._comparison_options(),
                 str(self.output_file.absolute()),
                 str(self.reference_file),
                 *self.objects,
@@ -133,6 +138,43 @@ class H5RegressionCheck(RegressionCheck):
             self.cmd = "/opt/cray/pe/hdf5/default/bin/h5diff"
         else:
             self.cmd = "h5diff"
+
+    @staticmethod
+    def _stable_attributes(group):
+        attrs = {group.name: dict(group.attrs)}
+        attrs[group.name].pop("time_loop_seconds", None)
+        # h5diff excludes attributes on descendants of a named group too.
+        if group.name == "/dgtd":
+
+            def collect(_, obj):
+                if obj.attrs:
+                    attrs[obj.name] = dict(obj.attrs)
+
+            group.visititems(collect)
+        return attrs
+
+    def _comparison_options(self):
+        """Ignore run durations without losing comparisons of other metadata."""
+        if self.objects or not self.output_file.is_file() or not self.reference_file.is_file():
+            return self.options
+        options = list(self.options)
+        with h5py.File(self.output_file) as output, h5py.File(self.reference_file) as reference:
+            for path in ("/", "/dgtd"):
+                if path not in output or path not in reference:
+                    continue
+                left, right = output[path], reference[path]
+                if "time_loop_seconds" in left.attrs or "time_loop_seconds" in right.attrs:
+                    try:
+                        np.testing.assert_equal(
+                            self._stable_attributes(left), self._stable_attributes(right)
+                        )
+                    except AssertionError as error:
+                        raise SanityError(f"Different HDF5 metadata under {path}: {error}") from error
+                    options.extend(["--exclude-attribute", path])
+            traces = "/trace_metadata/time_loop_seconds"
+            if traces in output or traces in reference:
+                options.extend(["--exclude-path", traces])
+        return options
 
 
 class ReceiverRegressionCheck(H5RegressionCheck):

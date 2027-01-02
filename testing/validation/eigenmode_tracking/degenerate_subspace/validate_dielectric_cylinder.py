@@ -14,8 +14,8 @@ from scipy.constants import c, epsilon_0, mu_0
 from scipy.optimize import linear_sum_assignment
 
 from gprMax.fdfd_eigenmode_solver.fdfd_2d_mode_solver import FDFD_2D_mode_solver
-from testing.eigenmode_support.identification.tracking_classification_edges import analyse
-from testing.eigenmode_support.validate_fdfd_eigenmodes import _configured_solver_constants
+from testing.eigenmode.identification.tracking_classification_edges import analyse
+from testing.eigenmode.validate_fdfd_eigenmodes import _configured_solver_constants
 from .dielectric_cylinder import modes, sampled_fields
 
 

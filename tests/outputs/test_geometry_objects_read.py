@@ -453,7 +453,7 @@ class TestReadRigidAndId:
 class TestClippedPlacement:
     """A placement whose bounding box leaves the model domain.
 
-    The toolboxes instruct exactly this: STLtoVoxel/STEPtoVoxel print the
+    The toolboxes instruct exactly this: STLtoVoxel/CAD voxelization print the
     file's origin as the suggested ``p1``, and that origin is negative for
     any model with negative coordinates. The part of the file outside the
     domain is dropped - matching the far-boundary truncation the voxel

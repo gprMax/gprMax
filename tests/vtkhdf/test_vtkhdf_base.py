@@ -517,7 +517,11 @@ class TestCellTypes:
         """
         from gprMax.vtkhdf_filehandlers.vtkhdf import VtkCellType
 
-        assert [member.value for member in VtkCellType] == list(range(17))
+        assert [member.value for member in VtkCellType] == [*range(17), 22, 24, 69, 71]
+        assert VtkCellType.QUADRATIC_TRIANGLE == 22
+        assert VtkCellType.QUADRATIC_TETRA == 24
+        assert VtkCellType.LAGRANGE_TRIANGLE == 69
+        assert VtkCellType.LAGRANGE_TETRAHEDRON == 71
 
     def test_the_members_are_unsigned_bytes(self):
         """The ``Types`` dataset is written as ``uint8``."""

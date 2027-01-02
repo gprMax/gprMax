@@ -43,15 +43,27 @@ SFCW/FMCW processing is described in :doc:`inc_SFCW` and :doc:`inc_FMCW`.
 Execution and reuse
 ===================
 
-Studies run sequential cases on the selected solver. CPU, CUDA, OpenCL and
-Metal may be used where the selected source, dimensionality and outputs are
-supported; a study does not extend a feature's backend support. MPI domain
-decomposition and task farming are unsupported for every study family.
+Studies run sequential cases on the selected solver. Choose a backend
+that supports the source, dimensionality and outputs for every case.
+Standalone DGTD supports MPI domain decomposition for ``GPRStudy`` and
+``PlaneWaveStudy`` under the :ref:`distributed solver limits <dgtd-mpi>`.
+Other study families and Yee studies use a single process. Task farming
+is unavailable for studies.
+
+All five study classes can load a case table directly. For example,
+``gprMax.GPRStudy.from_csv(path)`` and
+``gprMax.Study.from_csv("gpr", path)`` both return a ``GPRStudy`` with the
+original table text and resolved file path. The same convention applies
+to ``SourceStudy``, ``PortStudy``, ``EigenmodeStudy`` and ``PlaneWaveStudy``.
+If you pass a type to a subclass, it must match that class.
+
+The following ownership rules apply to Yee models. For standalone DGTD see
+:ref:`study-dgtd`.
 
 * GPRStudy, SourceStudy and PortStudy manage main-grid objects. GPR studies
   can use supported reduced 2-D point-source models; terminal ports need 3-D.
-* EigenmodeStudy can manage ports on the main grid or an owning CPU or CUDA HSG
-  subgrid. Ordinary dimensionality and virtual-guide restrictions still
+* EigenmodeStudy can manage ports on the main grid or one HSG subgrid
+  on CPU, CUDA or Metal. Ordinary dimensionality and matched guide restrictions still
   apply; see :doc:`eigenmode_port`.
 * PlaneWaveStudy uses a main-grid TFSF source and may enclose complete
   subgrids, but those subgrids cannot contain another excitation.
@@ -66,6 +78,83 @@ decomposition and task farming are unsupported for every study family.
   ``geometry_only``. Inspect a modal scene with ordinary
   ``geometry_only=True`` before attaching its study.
 
+.. _study-dgtd:
+
+Standalone DGTD studies
+-----------------------
+
+Pass one Python scene containing a ``DGTDDomain`` to ``gprMax.run``. The scene
+and the domain share a study namespace. Declare each object once. The
+solver reuses the first case's mesh, including any pilot refinement,
+and rebuilds fields, source histories and spectral accumulators for each
+case. Physical positions are in metres. The same schedule can be supplied
+via ``Study.from_csv``.
+
+* ``GPRStudy`` moves, switches and scales dipoles and controls individual
+  ``Rx`` probes in 3D, TM and TE. Omitted sources are inactive. A muted
+  receiver keeps its group, location and ``Recorded=False`` attribute.
+* ``PlaneWaveStudy`` changes the angle, axial direction or integer vector
+  of a single total-field/scattered-field source. Its box or contour stays
+  fixed. The ``resolved_case`` record includes the actual unit direction and
+  electric polarisation in global Cartesian coordinates.
+* ``SourceStudy`` switches 3D transmission lines, magnetic frills and
+  rational-network drives while keeping passive loads connected.
+  An inactive frill still terminates its aperture in the coax impedance.
+* ``PortStudy`` excites one finite-resistance voltage port per case and
+  assembles a power-normalised S matrix in declaration order. The physical
+  DG gap has zero numerical shunt correction. A converged short record is
+  zero-padded when computing the voltage-port spectra so all columns share
+  the requested frequency bins. The stored time traces keep their actual lengths.
+* ``EigenmodeStudy`` schedules drives on :ref:`DGTD eigenmode ports
+  <dgtd-eigenmode-port>`. In a coupled scene, use a Yee study for host
+  objects or a modal study for a port inside the DGTD subgrid. The
+  other study types cannot schedule objects inside that subgrid.
+
+For standalone DGTD, absolute case coordinates override ``SrcSteps`` and
+``RxSteps`` for study objects. In a 2D model, use ``inf`` on the invariant
+axis to select the model plane, including when its origin is translated.
+For :ref:`joint hp refinement <dgtd-hp>`, gprMax protects all planned
+dipole locations and each receiver position that records in at least
+one case. A muted position alone adds no receiver constraint. The
+resulting mesh and field orders stay fixed for the study. A field pilot
+uses the first active case by case ID. A modal study pilots the lowest
+port and mode pair and uses one tracked basis per aperture across the
+complete sweep.
+
+When receiver or terminal convergence frequencies are inferred from
+carriers, the monitoring band includes waveform overrides in active
+cases. Specify ``Convergence(frequencies=...)`` for sampled or impulse
+drives. Each case needs at least one recorded quantity to monitor.
+
+A standalone scene can also load a measured drive with
+``g.ExcitationFile("pulse.txt")``. The header names each waveform column.
+Use a leading ``time`` column in seconds for measured data. Without one the
+samples use the model output step. Specify ``DGTDMesh(max_frequency=...)``
+when the model has no other bandwidth declaration. For example, given a
+file with a ``time pulse`` header,
+
+.. code-block:: python
+
+    import gprMax as g
+
+    scene = g.Scene()
+    domain = g.DGTDDomain((0, 0, 0), (0.1, 0.1, 0.1))
+    domain.add(g.DGTDMesh(max_frequency=3e9))
+    domain.add(g.ExcitationFile("pulse.txt"))
+    source = g.HertzianDipole((0.03, 0.04, 0.05), "z", "pulse")
+    domain.add(source)
+    scene.add(domain)
+    scene.add(g.TimeWindow(time=2e-9))
+    scene.add(g.Rx((0.07, 0.04, 0.05), id="probe"))
+    study = g.GPRStudy([
+        g.StudyCase("first", [g.ObjectState(source)]),
+        g.StudyCase("next", [
+            g.ObjectState(source, position=(0.04, 0.04, 0.05), scale=0.5),
+            g.ObjectState("probe", position=(0.08, 0.04, 0.05)),
+        ]),
+    ])
+    g.run(scenes=[scene], study=study, outputfile="dipoles")
+
 Case IDs and restart
 --------------------
 
@@ -77,10 +166,20 @@ identify declarations, not receiver group numbers. Prefer explicit IDs where
 supported and keep them stable across files.
 
 Use Python ``i=N`` or command-line ``-i N`` to resume at one-based
-case N. Output numbering remains absolute. This is a restart at a case
-boundary, not a checkpoint within a time step. Port and eigenmode studies
-reuse compatible saved aggregate data; use a separate output prefix for a
-changed experiment.
+case N. Output numbering remains absolute. Each case starts with fresh
+fields. A restarted port or eigenmode study can reuse earlier columns
+from ``<prefix>_study.h5`` only when the saved ``StudyIdentity`` matches.
+This versioned digest covers the schedule, ordered terminals, modal
+reference planes, driving waveforms, observation requests, material
+coefficients and solver clocks. For DGTD it also covers the realised
+mesh, field orders and local time tiers.
+
+Reversing the endpoints of a terminal changes its voltage and current
+references, even if its resistance is unchanged. Use a new output prefix
+for this or any other change to the experiment. If a prior aggregate
+has no identity or fails the check, run all cases again from case 1.
+The aggregate is replaced only after the new file has been written
+successfully. Individual case files are written as each solve finishes.
 
 Read results by task
 --------------------
@@ -304,6 +403,17 @@ per-case files contain the raw source-plane column, and ``array_study.h5``
 contains both ``S_source`` and the corrected ``S`` matrix. Restarting with
 ``i=N`` reuses compatible columns already present in this aggregate file.
 
+For either solver, reload the aggregate file to inspect the same data as
+``results['study']`` without another simulation. Use the corresponding
+validity mask for each matrix, particularly after a partial restart.
+
+.. code-block:: python
+
+    ports = gprMax.PortStudyResult.from_hdf5('array_study.h5')
+    valid = ports.valid_s[:, 1, 0]
+    frequencies = ports.frequency[valid]
+    s21 = ports.s[valid, 1, 0]
+
 Source position and resistance are immutable because both affect the built
 electric-edge material. The permitted case parameters are ``active``,
 ``waveform_id``, ``start``, ``stop``, and ``scale``. Hard voltage sources are
@@ -321,7 +431,7 @@ An :class:`gprMax.EigenmodeStudy` constructs the complete modal S matrix by
 exciting one declared ``(port, mode)`` channel per case. The geometry, Yee
 arrays, FDFD modal solutions, phase-aligned anchor fields, and modal power
 normalisation are prepared once. Between cases gprMax clears the main and
-virtual-waveguide fields, PML histories, modal DFT accumulators, recursive DFT
+auxiliary guide fields, PML histories, modal DFT accumulators, recursive DFT
 phases, and derived S data before selecting the next cached modal basis.
 
 Every declared mode on every :class:`gprMax.EigenmodePort` must appear in
@@ -384,6 +494,9 @@ For the two channels above, ``cases.csv`` contains:
     p1m1,eigenmode_excitation_1,1,1
     p2m1,eigenmode_excitation_1,2,1
 
+Port and mode identifiers in Python, CSV and JSON must be positive
+integers. Boolean and fractional identifiers are invalid.
+
 The matrix convention is
 ``S[frequency, output_channel, input_channel]``. ``channel_ports`` and
 ``channel_modes`` define both channel axes. ``power_wave_valid_s`` and
@@ -421,9 +534,10 @@ equivalent-current far-field request, then define named states in an
     results = gprMax.run(scenes=[scene], study=study, outputfile='array')
     steered = results['study'].evaluate_array_state(codebook.states[1])
 
-The same versioned definition can be loaded from JSON with
-``ArrayCodebook.from_json`` and serialized again with ``to_json``. For
-hash-command models use
+For files, use ``codebook.write_json('array_states.json')`` and
+``ArrayCodebook.from_json('array_states.json')``. For an in-memory
+round trip, use ``ArrayCodebook.from_json_text(codebook.to_json())``.
+Both readers validate the same versioned schema. For hash-command models use
 ``#array_codebook: file.json`` alongside ``#study: eigenmode ...``. An
 existing aggregate can be reopened without another solve:
 
@@ -465,9 +579,9 @@ incident-matrix de-embedding. If :math:`F_{\mathrm{runs}}` contains the raw
 field from each case, gprMax solves
 :math:`F_{\mathrm{runs}}=F_{\mathrm{emb}}A` for the embedded modal basis.
 A retained full-sphere quadrature is treated in the same way, so
-radiated power, directivity, gain, realized gain, and efficiencies include
+radiated power, directivity, gain, realised gain, and efficiencies include
 the coherent cross terms. Only physical propagating power-wave bins marked by
-``power_wave_valid_S`` are used for these power metrics; generalized evanescent
+``power_wave_valid_S`` are used for these power metrics; generalised evanescent
 coefficients remain available in ``S`` but are not treated as watts.
 No embedded-field storage or full-sphere evaluation is performed unless a
 codebook explicitly selects a far-field output. With a selection, storage is
@@ -500,16 +614,14 @@ file, allowing array states to be evaluated without rerunning FDTD.
 Plane-wave and RCS studies
 ==========================
 
-A :class:`gprMax.PlaneWaveStudy` evaluates several incident plane waves while
-building the main Yee geometry only once. The Scene contains exactly one
-discrete-plane-wave object, which acts as the reusable template, and each case
-changes its direction, polarisation, timing, waveform, or amplitude. Other
-active source types are rejected so that scattered-field and RCS results have
-an unambiguous incident wave.
+A :class:`gprMax.PlaneWaveStudy` reuses one geometry for several incident
+waves. Define one ``PlaneWave`` and vary its direction, polarisation, timing,
+waveform or amplitude between cases. The source must be the only excitation
+so each radar cross section (RCS) has a single incident reference.
 
 .. code-block:: python
 
-    plane_wave = gprMax.DiscretePlaneWaveAngles(
+    plane_wave = gprMax.PlaneWave(
         p1=(0.03, 0.03, 0.03),
         p2=(0.07, 0.07, 0.07),
         theta=90,
@@ -530,43 +642,40 @@ an unambiguous incident wave.
 
     gprMax.run(scenes=[scene], study=study, outputfile='angular_rcs')
 
-The TFSF box, background material, and angular-approximation tolerance remain
-fixed because they define the reusable source topology. The parameters which
-may change depend on the template:
+Keep the TF/SF box, background material and direction convention fixed.
+For example, the two cases above vary ``phi``. A vector source can vary
+``m_vec`` and an axial source can vary ``axis``. All three forms accept
+per-case ``psi``, ``waveform_id``, ``start``, ``stop`` and nonzero dimensionless
+``scale``. The :ref:`equivalent FDTD commands <dgtd-scattering>` accept the
+same changes.
 
-* :class:`gprMax.DiscretePlaneWaveAngles`: ``theta``, ``phi``, and ``psi``;
-* :class:`gprMax.DiscretePlaneWaveVector`: ``m_vec`` and ``psi``;
-* :class:`gprMax.DiscretePlaneWaveAxial`: ``axis`` and ``psi``.
+**Standalone DGTD.** The solver evaluates the wave on the same mesh
+faces or edges for each case. It uses the specified angles directly.
+The ``resolved_case`` record under ``/study`` includes ``actual_angles``,
+the direction vector and the electric polarisation.
 
-All three forms also accept per-case ``waveform_id``, ``start``, ``stop``, and
-non-zero dimensionless ``scale``. The principal Yee arrays and material IDs
-are retained, but the small auxiliary one-dimensional DPW grid is rebuilt for
-each case. This is necessary because its length, rational integer mapping,
-field projections, material profile, and PML state depend on the propagation
-direction.
+**Yee grid.** FDTD retains the main field arrays, material IDs and angular
+tolerance. It rebuilds the auxiliary grid because the integer direction
+mapping, grid length, projections, material profile and PML state depend
+on the direction. The frequency transform's ``plane_wave`` group records the
+resolved parameters. The fixed TF/SF and NTFF surfaces can enclose an
+entire subgrid. Keep all other excitations off the host and the subgrid.
 
-Declarative NTFF transforms are also reconstructed for every case. Their
-surface geometry is reused, while all time/frequency accumulators and the
-incident-wave DFT are new. Consequently an RCS result cannot contain state
-from an earlier direction. Each numbered HDF5 file records the requested
-study case under ``/study`` and the actual rationalised plane-wave parameters
-under the frequency transform's ``plane_wave`` group. A complete subgrid may
-be enclosed by the fixed TFSF and NTFF surfaces, subject to the normal
-enclosure rules, but it cannot contain another excitation. Far-field
-observation directions are part of the fixed output definition rather than a
-case parameter. Request every direction needed by the study (for example a
-complete angular sweep), then select the appropriate monostatic or bistatic
-direction from each case file.
+Each case starts with new NTFF accumulators and a fresh incident-wave
+DFT. The numbered HDF5 files record the requested cases under ``/study``.
+The observation directions stay fixed. Request every direction needed
+by the study, then select the monostatic or bistatic direction from
+each file.
 
 
 
 
 .. note::
 
-    MPI/task-farm studies are not yet enabled. General GPR and SourceStudy
+    On Yee grids, GPR and SourceStudy
     objects remain main-grid only. Eigenmode studies support the owning main
-    grid or subgrid and reset direct and virtual-waveguide modal state
-    explicitly. Plane-wave studies use a main-grid TFSF source but may enclose
+    grid or subgrid and reset the modal state of both physical
+    and matched ports. Plane-wave studies use a main-grid TFSF source but may enclose
     complete subgrids.
 
 .. _study-worked-examples:
@@ -691,4 +800,4 @@ For complete hash and Python modal models, plots and array-state examples,
 use examples 4 and 5 in :doc:`eigenmode_port`. Keep modal coefficient
 masks separate from power-wave masks and use the aggregate result for a
 complete matrix. The same chapter explains geometry-only mode inspection,
-virtual-guide constraints, cutoff and degenerate-mode tracking.
+matched guide constraints, cutoff and degenerate-mode tracking.

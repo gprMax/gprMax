@@ -25,7 +25,7 @@ waveform = gprMax.Waveform(wave_type="gaussiandotnorm", amp=1, freq=9.42e9, id="
 hertzian_dipole = gprMax.HertzianDipole(
     polarisation="z", p1=(0.013, 0.013, 0.014), waveform_id="mypulse"
 )
-rx = gprMax.Rx(p1=(0.038, 0.114, 0.013))
+rx = gprMax.Rx(id="plate_corner", p1=(0.038, 0.114, 0.013))
 
 plate = gprMax.Plate(p1=(0.013, 0.013, 0.013), p2=(0.038, 0.113, 0.013), material_id="pec")
 
@@ -46,7 +46,7 @@ gv2 = gprMax.GeometryView(
 
 pmls = {
     "CFS-PML": {
-        "pml": gprMax.PMLProps(formulation="HORIPML", thickness=10),
+        "pml": gprMax.PMLFormulation(formulation="HORIPML"),
         # Parameters from http://dx.doi.org/10.1109/TAP.2018.2823864
         "pml_cfs": [
             gprMax.PMLCFS(
@@ -66,7 +66,7 @@ pmls = {
         ],
     },
     "HORIPML-1": {
-        "pml": gprMax.PMLProps(formulation="HORIPML", thickness=10),
+        "pml": gprMax.PMLFormulation(formulation="HORIPML"),
         # Parameters from http://dx.doi.org/10.1109/TAP.2011.2180344
         "pml_cfs": [
             gprMax.PMLCFS(
@@ -86,7 +86,7 @@ pmls = {
         ],
     },
     "HORIPML-2": {
-        "pml": gprMax.PMLProps(formulation="HORIPML", thickness=10),
+        "pml": gprMax.PMLFormulation(formulation="HORIPML"),
         # Parameters from http://dx.doi.org/10.1109/TAP.2018.2823864
         "pml_cfs": [
             gprMax.PMLCFS(
@@ -120,7 +120,7 @@ pmls = {
         ],
     },
     "MRIPML-1": {
-        "pml": gprMax.PMLProps(formulation="MRIPML", thickness=10),
+        "pml": gprMax.PMLFormulation(formulation="MRIPML"),
         # Parameters from Antonis' MATLAB script (M3Dparams.m)
         "pml_cfs": [
             gprMax.PMLCFS(
@@ -140,7 +140,7 @@ pmls = {
         ],
     },
     "MRIPML-2": {
-        "pml": gprMax.PMLProps(formulation="MRIPML", thickness=10),
+        "pml": gprMax.PMLFormulation(formulation="MRIPML"),
         # Parameters from http://dx.doi.org/10.1109/TAP.2018.2823864
         "pml_cfs": [
             gprMax.PMLCFS(
@@ -178,7 +178,7 @@ pmls = {
 scenes = []
 for k, v in pmls.items():
     scene = gprMax.Scene()
-    title = gprMax.Title(name=fn.with_suffix("").name + "_" + k)
+    title = gprMax.Title(name=fn.stem + "_" + k)
     scene.add(title)
     scene.add(domain)
     scene.add(dxdydz)
@@ -187,6 +187,8 @@ for k, v in pmls.items():
     scene.add(waveform)
     scene.add(hertzian_dipole)
     scene.add(rx)
+    scene.add(plate)
+    scene.add(gprMax.PMLThickness(thickness=10))
     # scene.add(gv1)
     # scene.add(gv2)
 
@@ -197,4 +199,9 @@ for k, v in pmls.items():
     scenes.append(scene)
 
 # Run model
-gprMax.run(scenes=scenes, n=len(pmls), geometry_only=False, outputfile=fn)
+gprMax.run(
+    scenes=scenes,
+    n=len(pmls),
+    outputfile=fn.with_suffix(""),
+    cpu_precision="double",
+)

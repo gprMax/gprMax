@@ -30,8 +30,59 @@ from packaging_config import EXCLUDED_PACKAGE_DATA, distribution_packages
 def test_example_categories_are_available():
     categories = dict(examples.list_examples())
 
-    assert {"gpr", "antennas", "features", "jupyter-notebooks", "rcs"} <= categories.keys()
+    assert {"gpr", "antennas", "cad", "features", "jupyter-notebooks", "rcs", "dgtd", "dgtd_subgrid"} <= categories.keys()
     assert all(count > 0 for count in categories.values())
+
+
+@pytest.mark.unit
+def test_example_source_uses_running_checkout_or_installed_resources(tmp_path, monkeypatch):
+    other = tmp_path / "installed" / "gprMax" / "_examples"
+    other.mkdir(parents=True)
+    monkeypatch.setattr(examples.resources, "files", lambda package: other, raising=False)
+
+    with examples._example_source() as source:
+        assert source == Path(__file__).resolve().parents[2] / "examples"
+
+    # A generic site-packages/examples directory may belong to another package.
+    unrelated = tmp_path / "installed" / "examples"
+    unrelated.mkdir()
+    (unrelated / "README.rst").touch()
+    monkeypatch.setattr(examples, "__file__", str(other.parent / "examples.py"))
+    with examples._example_source() as source:
+        assert source == other
+
+
+@pytest.mark.unit
+def test_gssi_native_input_matches_toolbox_antenna():
+    from gprMax import Box, Edge, Plate
+    from gprMax.hash_cmds_file import get_user_objects
+    from gprMax.toolboxes.GPRAntennaModels.GSSI import antenna_like_GSSI_1500
+
+    root = Path(__file__).resolve().parents[2] / "examples"
+    path = root / "gpr/antennas/gssi_1500/antenna_like_GSSI_1500_fs.in"
+    commands = path.read_text(encoding="utf-8").splitlines()
+    actual = get_user_objects([s for s in commands if s and not s.startswith("##")])
+    expected = antenna_like_GSSI_1500(0.125, 0.094, 0.100, resolution=0.001)
+
+    # The parser groups sources before geometry. Preserve the drawing order of
+    # the overlapping solids, plates, and edges when comparing the two models.
+    def antenna_objects(objects):
+        geometry = (Box, Plate, Edge)
+        types = {type(obj) for obj in expected}
+        other = [obj for obj in objects if type(obj) in types and not isinstance(obj, geometry)]
+        return sorted(other, key=lambda obj: obj.hash) + [
+            obj for obj in objects if isinstance(obj, geometry)
+        ]
+
+    parsed, reference = antenna_objects(actual), antenna_objects(expected)
+    assert len(parsed) == len(reference)
+    for obj, model in zip(parsed, reference):
+        assert type(obj) is type(model)
+        for key, value in model.kwargs.items():
+            if key in ("p1", "p2"):
+                assert obj.kwargs[key] == pytest.approx(value, abs=1e-12)
+            else:
+                assert obj.kwargs[key] == value
 
 
 @pytest.mark.unit
@@ -43,6 +94,8 @@ def test_copy_examples_uses_versioned_default_and_preserves_layout(tmp_path, mon
     assert workspace == tmp_path / f"gprMax-examples-{__version__}"
     assert (workspace / "examples" / "README.rst").is_file()
     assert (workspace / "examples" / "gpr" / "basic" / "cylinder_Ascan_2D.in").is_file()
+    assert (workspace / "examples" / "dgtd" / "buried_pipe" / "run.py").is_file()
+    assert (workspace / "examples" / "dgtd_subgrid" / "buried_targets" / "run.py").is_file()
     assert not list((workspace / "examples").rglob("__pycache__"))
     assert not list((workspace / "examples").rglob("*.pyc"))
 
@@ -122,12 +175,12 @@ def test_wheel_packages_exclude_developer_archives_but_keep_toolboxes_and_exampl
 def test_large_generated_toolbox_assets_are_excluded_from_wheels():
     package_exclusions = EXCLUDED_PACKAGE_DATA["gprMax"]
     cython_exclusions = EXCLUDED_PACKAGE_DATA["gprMax.cython"]
-    step_exclusions = EXCLUDED_PACKAGE_DATA["gprMax.toolboxes.STEPtoVoxel"]
+    step_exclusions = EXCLUDED_PACKAGE_DATA["gprMax._examples"]
     stl_exclusions = EXCLUDED_PACKAGE_DATA["gprMax.toolboxes.STLtoVoxel"]
 
     assert {"config.pxd", "*.pxd"} <= set(package_exclusions)
     assert {"*.c", "*.pyx", "*.pxd", "*.jinja"} <= set(cython_exclusions)
-    assert "examples/patch_antenna/output/*" in step_exclusions
+    assert "cad/patch_antenna/output/*" in step_exclusions
     assert "examples/stl/Trinity_Alps.stl" in stl_exclusions
     assert "examples/stl/Stanford_Bunny.h5" in stl_exclusions
     assert "examples/stl/Stanford_Bunny.stl" not in stl_exclusions
@@ -144,7 +197,7 @@ def test_source_distribution_uses_the_same_large_asset_exclusions():
 
     assert "prune testing" in directives
     assert "prune reframe_tests" in directives
-    assert "prune gprMax/toolboxes/STEPtoVoxel/examples/patch_antenna/output" in directives
+    assert "prune examples/cad/patch_antenna/output" in directives
     assert "prune gprMax/toolboxes/STLtoVoxel/examples/stl/point_cloud" in directives
     assert "global-exclude *.so *.pyd" in directives
 

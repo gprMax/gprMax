@@ -494,8 +494,15 @@ def test_hard_voltage_port_uses_time_aligned_loop_current(monkeypatch, voltage_o
     assert result.terminal_valid[0]
 
 
-@pytest.mark.parametrize("output_type", [TransmissionLinePortOutput, MagneticFrillPortOutput])
-def test_automatic_source_ports_use_their_terminal_wave_definitions(monkeypatch, output_type):
+@pytest.mark.parametrize(
+    "output_type, volume",
+    [
+        pytest.param(TransmissionLinePortOutput, False, id="line"),
+        pytest.param(TransmissionLinePortOutput, True, id="volume"),
+        pytest.param(MagneticFrillPortOutput, False, id="frill"),
+    ],
+)
+def test_automatic_source_ports_use_their_terminal_wave_definitions(monkeypatch, output_type, volume):
     dt = 1e-3
     nsamples = 32
     frequency = 1 / (nsamples * dt)
@@ -514,6 +521,12 @@ def test_automatic_source_ports_use_their_terminal_wave_definitions(monkeypatch,
     output.result = SimpleNamespace()
     output.reference_impedance = 50.0
     output.minimum_wavelength_cells = 10.0
+    if output_type is TransmissionLinePortOutput:
+        output.volume = volume
+        if volume:
+            output.nsamples = nsamples
+            source.Iinc = incident / output.reference_impedance
+            source.Itotal = current
     grid = SimpleNamespace(dt=dt)
     monkeypatch.setattr(
         ports,
@@ -522,14 +535,72 @@ def test_automatic_source_ports_use_their_terminal_wave_definitions(monkeypatch,
     )
 
     result = evaluate_port_power_spectrum(output, grid, [frequency])
-    expected_incident = engineering_dft(incident, [frequency], dt)
-    expected_terminal = engineering_dft(terminal, [frequency], dt)
-    if output_type is TransmissionLinePortOutput:
+    if volume:
+        # Volume feeds store currents half a step before the electric field.
+        # The first sample precedes the first update and has zero voltage.
+        terminal = np.r_[0, (terminal[1:] + terminal[:-1]) / 2]
+    offset = -dt / 2 if volume else 0
+    expected_incident = engineering_dft(incident, [frequency], dt, time_offset=offset)
+    expected_terminal = engineering_dft(terminal, [frequency], dt, time_offset=offset)
+    if output_type is TransmissionLinePortOutput and not volume:
         expected_current = (2 * expected_incident - expected_terminal) / 50.0
     else:
-        expected_current = engineering_dft(current, [frequency], dt)
+        expected_current = engineering_dft(current, [frequency], dt, time_offset=offset)
 
     assert_allclose(result.incident_voltage, expected_incident)
     assert_allclose(result.terminal_voltage, expected_terminal)
     assert_allclose(result.terminal_current, expected_current)
     assert result.terminal_valid[0]
+
+
+@pytest.mark.parametrize("muted", ["passive", "zero_generator"])
+def test_inactive_network_input_excludes_coupled_reference_wave(muted):
+    voltage = np.ones(16)
+    output, grid = _rational_network_port(voltage, voltage / 100, dt=.001)
+    output.terminal.excited = muted == "zero_generator"
+    output.spectrum_limit = "nyquist"
+    output.result.incident_voltage_spectrum = np.ones(9)
+    if output.terminal.excited:
+        output.result.generator_voltage = np.zeros_like(voltage)
+    result = evaluate_port_power_spectrum(output, grid, [0.])
+    assert result.incident_power[0] == 0
+    assert result.incident_power_peak == 0
+    assert result.terminal_valid[0]
+    assert result.accepted_power[0] == pytest.approx(-.5 * .016**2 / 100)
+
+
+@pytest.mark.parametrize("frequency", [1., 2.])
+def test_antenna_and_absorption_share_native_terminal_peak(frequency):
+    from gprMax.ntff.interface import combine_port_spectra
+    from gprMax.sar import AbsorptionReference
+
+    dt = 1 / 16
+    phase = 2 * np.pi * dt * np.arange(16)
+    generator = np.cos(phase) + .001 * np.cos(2 * phase)
+    output, grid = _voltage_port(generator / 2, generator, dt=dt)
+    output.spectrum_limit = "nyquist"
+    output.result.incident_spectrum = dt * np.fft.rfft(generator / 2)
+    spectrum = evaluate_port_power_spectrum(output, grid, [frequency])
+    assert spectrum.incident_power_peak == pytest.approx(.25**2 / 100)
+    metrics = combine_port_spectra([spectrum], np.float64, np.complex128)
+    monitor = SimpleNamespace(
+        frequencies=np.array([frequency]), normalisation="incident_power",
+        complex_dtype=np.complex128, real_dtype=np.float64, source_floor_db=-40.,
+        target_power=1., mesh_valid=np.ones(1, bool), _port_spectrum=lambda: spectrum,
+    )
+    _, db, source_valid, valid, *_ = AbsorptionReference._normalisation_data(monitor)
+    expected_db = 0 if frequency == 1 else -60
+    assert db[0] == pytest.approx(expected_db)
+    assert metrics.incident_relative_db[0] == pytest.approx(expected_db)
+    assert source_valid[0] == valid[0] == metrics.gain_valid[0] == (frequency == 1)
+
+
+def test_invalid_nyquist_reconstruction_does_not_set_peak():
+    voltage = np.ones(16)
+    output, grid = _rational_network_port(voltage, voltage / 100, dt=.001)
+    output.terminal.excited = True
+    output.spectrum_limit = "nyquist"
+    output.result.incident_voltage_spectrum = np.array([.01, 1.e5])
+    output.result.gap_correction_valid = np.array([True, False])
+    result = evaluate_port_power_spectrum(output, grid, [0.])
+    assert result.incident_power_peak == pytest.approx(.01**2 / 100)

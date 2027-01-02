@@ -76,6 +76,7 @@ class Model:
         self.dt_mod = 1.0  # Time step stability factor
 
         self.iteration = 0  # Current iteration number
+        self.time_loop_seconds = None
 
         self.G = self._create_grid()
         self.subgrids: List[SubGridBaseGrid] = []
@@ -453,6 +454,12 @@ class Model:
 
         # Positions are now final for this run
         for grid in grids:
+            if getattr(grid, "impedance_surfaces", None) is not None and (
+                any(grid.srcsteps) or config.sim_config.study is not None
+            ):
+                from gprMax.impedance_surfaces import validate_impedance_sources
+
+                validate_impedance_sources(grid)
             grid.refresh_stepped_labels()
 
         for grid in grids:
@@ -496,19 +503,76 @@ class Model:
                 prepare_transmission_line_ports(grid)
                 prepare_magnetic_frill_ports(grid)
 
-        # Source stepping is applied immediately above, so enclosure is
-        # checked against the positions actually used by this model run.
-        if self.G.ntff_monitors:
+        grid = self.G
+        if getattr(grid, "dgtd", None) is not None:
+            from gprMax.dgtd.diagnostics import coupled
+            from gprMax.dgtd.patches import contexts, prepare_regions, validate_clearance
+            from gprMax.dgtd.radiation_sources import has_yee_drive
+
+            grid.dgtd_hsg_driven = any(
+                has_yee_drive(sg, {w.ID: w for w in sg.waveforms}) for sg in self.subgrids
+            )
+
+            # Include the HSG coupling surfaces in the choice of interface width.
+            grid.dgtd_hsg_bounds = [
+                (
+                    np.array((sg.i0, sg.j0, sg.k0)) - sg.is_os_sep,
+                    np.array((sg.i1, sg.j1, sg.k1)) + sg.is_os_sep,
+                )
+                for sg in self.subgrids
+            ]
+            if getattr(grid, "dgtd_geometry", None) is None:
+                prepare_regions(grid)
+            else:
+                # Moving sources can change the available exterior on a reused mesh.
+                for context in contexts(grid):
+                    with context:
+                        if not grid.dgtd_geometry.link.can_reuse(grid):
+                            grid.dgtd_geometry.bind_interface(grid)
+                validate_clearance(grid)
+            for context in contexts(grid):
+                with context:
+                    if grid.dgtd_scan is not None:
+                        grid.dgtd_scan.record(grid.dgtd_geometry, config.sim_config.current_model)
+                    grid.dgtd_geometry.prepare_shot(grid)
+                    coupled(grid)
+        # Check the actual moved sources and the resolved DG mesh bounds.
+        if grid.ntff_monitors:
             from gprMax.ntff.interface import validate_ntff_source_enclosure
 
-            validate_ntff_source_enclosure(self, self.G)
+            from gprMax.dgtd.patches import contexts
 
+            for context in contexts(grid):
+                with context:
+                    validate_ntff_source_enclosure(self, grid)
         self._output_geometry()
 
     def _output_geometry(self):
+        dgtd_output = False
+        if (
+            config.sim_config.args.geometry_only
+            and getattr(self.G, "dgtd_geometry", None) is not None
+        ):
+            output = config.get_model_config().output_file_path
+            from gprMax.dgtd.patches import contexts, suffix
+
+            for context in contexts(self.G):
+                with context:
+                    path = output.with_name(f"{output.name}.dgtd{suffix(self.G)}.msh")
+                    preview = path.with_suffix(".vtkhdf")
+                    for view in self.geometryviews:
+                        view.set_filename()
+                        if view.filename.resolve() == preview.resolve():
+                            raise ValueError(
+                                f"Choose a distinct GeometryView filename for the Yee grid. {preview} is the DGTD mesh."
+                            )
+                    self.G.dgtd_geometry.mesh_output.write_preview(path, yee_grid=self.G)
+                    logger.info("Written DGTD geometry: %s and %s", path, preview)
+            dgtd_output = True
         if self.eigenmode_field_outputs:
-            from gprMax.eigenmode_field_output import write_eigenmode_fields
             from pathlib import Path
+
+            from gprMax.eigenmode_field_output import write_eigenmode_fields
 
             directory = Path(config.get_model_config().output_file_path).parent
             for filename, ports in self.eigenmode_field_outputs:
@@ -517,6 +581,7 @@ class Model:
         if (
             not self.geometryviews
             and not self.geometryobjects
+            and not dgtd_output
             and config.sim_config.args.geometry_only
         ):
             logger.warning(
@@ -635,8 +700,7 @@ class Model:
                 for grid in grids
             ):
                 raise ValueError(
-                    "EigenmodeBand, EigenmodePort, EigenmodeExcitation, and "
-                    "VirtualWaveguide cannot "
+                    "EigenmodeBand, EigenmodePort and EigenmodeExcitation cannot "
                     "be used with geometry_fixed when more "
                     "than one model is requested (n > 1) - their modal DFT "
                     "accumulators, recursive phase state, and derived "
@@ -751,8 +815,19 @@ class Model:
         grids = [self.G] + self.subgrids
         from gprMax.eigenmode_ports import finalise_eigenmode_ports
 
-        for grid in grids:
-            finalise_eigenmode_ports(grid)
+        if any(g.eigenmodeports for g in grids):
+            from gprMax.dgtd.radiation_sources import has_patch_drive, has_yee_drive
+
+            waveforms = [{w.ID: w for w in g.waveforms} for g in grids]
+            patch_drive = has_patch_drive(self.G, waveforms[0])
+            for grid in grids:
+                if grid.eigenmodeports:
+                    # The local modal channel count is handled by the port writer.
+                    extra = patch_drive or any(
+                        has_yee_drive(g, waves, include_modal=g is not grid)
+                        for g, waves in zip(grids, waveforms)
+                    )
+                    finalise_eigenmode_ports(grid, additional_drive=extra)
         for grid in grids:
             for port in getattr(grid, "port_monitors", ()):
                 port.finalise(grid)
@@ -794,7 +869,9 @@ class Model:
             or self.G.port_monitors
             or self.G.eigenmodeports
             or self.G.sar_monitors
+            or getattr(self.G, "convergence", None) is not None
             or any(grid.eigenmodeports for grid in self.subgrids)
+            or getattr(self.G, "dgtd_geometry", None) is not None
         ):
             write_hdf5_outputfile(config.get_model_config().output_file_path_ext, self.title, self)
 
@@ -816,7 +893,7 @@ class Model:
                 backend = "MPI+OpenMP"
                 layout = f"{np.prod(config.sim_config.mpi)} MPI rank(s) and {config.get_model_config().ompthreads} thread(s) per rank"
             else:
-                backend = "OpenMP"
+                backend = "Metal+OpenMP" if config.sim_config.general.get("metal_fp64") else "OpenMP"
                 layout = f"{config.get_model_config().ompthreads} thread(s)"
             logger.basic(
                 f"Model {config.sim_config.current_model + 1}/{config.sim_config.model_end} "
@@ -874,6 +951,7 @@ class Model:
 
         # Run solver
         solver.solve(iterator)
+        self.time_loop_seconds = solver.solvetime
 
         # Write output data, i.e. field data for receivers and snapshots to file(s)
         self.write_output_data()
@@ -884,7 +962,7 @@ class Model:
         if config.sim_config.general["solver"] == "cuda":
             mem_str = f" host + ~{humanize.naturalsize(solver.memused)} device"
         elif config.sim_config.general["solver"] == "opencl":
-            mem_str = f" host + unknown for device"
+            mem_str = " host + unknown for device"
 
         host_memory = _process_memory_bytes(self.p)
         host_memory_str = (
@@ -892,6 +970,6 @@ class Model:
         )
         logger.info(f"Memory used (estimated): {host_memory_str}{mem_str}")
         logger.info(
-            f"Time taken: "
+            "Time taken: "
             + f"{humanize.precisedelta(datetime.timedelta(seconds=solver.solvetime), format='%0.4f')}\n"
         )

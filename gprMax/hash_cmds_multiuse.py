@@ -100,6 +100,37 @@ logger = logging.getLogger(__name__)
 SNAPSHOT_FILENAME_SUFFIXES = (*SnapshotWriter.fileexts, ".vti", ".vtk")
 
 
+def _virtual_waveguides(commands):
+    """Parse separate legacy FDTD guides for passive-port coverage checks."""
+    guides = {}
+    for command in commands.get("#virtual_waveguide") or ():
+        if not commands.get("#eigenmode_port"):
+            raise ValueError("#virtual_waveguide requires at least one #eigenmode_port.")
+        args = command.split()
+        if not 1 <= len(args) <= 5:
+            raise ValueError(
+                "#virtual_waveguide requires port [length_cells] [pml_cells] "
+                "[source_clearance_cells] [pml_profile]."
+            )
+        try:
+            port, *counts = map(int, args[:4])
+        except ValueError as exc:
+            raise ValueError("#virtual_waveguide requires an integer port and integer cell counts.") from exc
+        if port in guides:
+            raise ValueError(f"Duplicate #virtual_waveguide for eigenmode port {port}.")
+        profile = args[4] if len(args) == 5 and args[4].lower() != "none" else None
+        guides[port] = VirtualWaveguide(port, *counts, pml_profile=profile)
+    return guides
+
+
+def _terminal_arguments(command):
+    """Strip an optional labelled endpoint after the legacy numeric suffixes."""
+    tokens = command.split()
+    if len(tokens) >= 10 and tokens[-4].lower() == "p2":
+        return tokens[:-4], tuple(float(value) for value in tokens[-3:])
+    return tokens, None
+
+
 def process_multicmds(multicmds):
     """Checks the validity of command parameters and creates instances of
         classes of parameters.
@@ -221,7 +252,7 @@ def process_multicmds(multicmds):
     cmdname = "#network_terminal"
     if multicmds[cmdname] is not None:
         for cmdinstance in multicmds[cmdname]:
-            tokens = cmdinstance.split()
+            tokens, p2 = _terminal_arguments(cmdinstance)
             if len(tokens) != 6:
                 raise ValueError(
                     f"'{cmdname}: {cmdinstance}' requires polarisation, three "
@@ -230,6 +261,7 @@ def process_multicmds(multicmds):
             scene_objects.append(
                 NetworkTerminal(
                     polarisation=tokens[0].lower(),
+                    p2=p2,
                     p1=tuple(float(value) for value in tokens[1:4]),
                     network_id=tokens[4],
                     id=tokens[5],
@@ -257,10 +289,11 @@ def process_multicmds(multicmds):
     cmdname = "#voltage_source"
     if multicmds[cmdname] is not None:
         for cmdinstance in multicmds[cmdname]:
-            tmp = cmdinstance.split()
+            tmp, p2 = _terminal_arguments(cmdinstance)
             if len(tmp) == 6:
                 voltage_source = VoltageSource(
                     polarisation=tmp[0].lower(),
+                    p2=p2,
                     p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
                     resistance=float(tmp[4]),
                     waveform_id=tmp[5],
@@ -273,6 +306,7 @@ def process_multicmds(multicmds):
                     spectrum_limit = "nyquist" if tmp[9].lower() == "nyquist" else float(tmp[9])
                 voltage_source = VoltageSource(
                     polarisation=tmp[0].lower(),
+                    p2=p2,
                     p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
                     resistance=float(tmp[4]),
                     waveform_id=tmp[5],
@@ -375,7 +409,7 @@ def process_multicmds(multicmds):
     cmdname = "#transmission_line"
     if multicmds[cmdname] is not None:
         for cmdinstance in multicmds[cmdname]:
-            tmp = cmdinstance.split()
+            tmp, p2 = _terminal_arguments(cmdinstance)
             if len(tmp) < 6:
                 message = (
                     "'" + cmdname + ": " + " ".join(tmp) + "'" + " requires at least six parameters"
@@ -383,9 +417,15 @@ def process_multicmds(multicmds):
                 logger.error(message)
                 raise ValueError(message)
 
+            limit = 10.0
+            if len(tmp) in (7, 9):
+                value = tmp.pop()
+                limit = "nyquist" if value.lower() == "nyquist" else float(value)
             if len(tmp) == 6:
                 tl = TransmissionLine(
                     polarisation=tmp[0],
+                    p2=p2,
+                    spectrum_limit=limit,
                     p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
                     resistance=float(tmp[4]),
                     waveform_id=tmp[5],
@@ -393,6 +433,8 @@ def process_multicmds(multicmds):
             elif len(tmp) == 8:
                 tl = TransmissionLine(
                     polarisation=tmp[0],
+                    p2=p2,
+                    spectrum_limit=limit,
                     p1=(float(tmp[1]), float(tmp[2]), float(tmp[3])),
                     resistance=float(tmp[4]),
                     waveform_id=tmp[5],
@@ -491,7 +533,7 @@ def process_multicmds(multicmds):
     eigenmode_band_cmds = multicmds.get("#eigenmode_band") or []
     eigenmode_port_cmds = multicmds.get("#eigenmode_port") or []
     eigenmode_excitation_cmds = multicmds.get("#eigenmode_excitation") or []
-    virtual_waveguide_cmds = multicmds.get("#virtual_waveguide") or []
+    legacy_guides = _virtual_waveguides(multicmds)
     if eigenmode_port_cmds and len(eigenmode_band_cmds) != 1:
         raise ValueError(
             "Eigenmode ports require exactly one #eigenmode_band command; "
@@ -499,19 +541,6 @@ def process_multicmds(multicmds):
         )
     if eigenmode_excitation_cmds and not eigenmode_port_cmds:
         raise ValueError("#eigenmode_excitation requires at least one #eigenmode_port.")
-    if virtual_waveguide_cmds and not eigenmode_port_cmds:
-        raise ValueError("#virtual_waveguide requires at least one #eigenmode_port.")
-    if eigenmode_port_cmds and not eigenmode_excitation_cmds:
-        port_numbers = {int(command.split()[0]) for command in eigenmode_port_cmds}
-        virtual_numbers = {int(command.split()[0]) for command in virtual_waveguide_cmds}
-        if port_numbers != virtual_numbers and not getattr(
-            config.sim_config, "geometry_only", False
-        ):
-            raise ValueError(
-                "Eigenmode ports require at least one #eigenmode_excitation, unless "
-                "every port has a passive #virtual_waveguide or the run is geometry-only."
-            )
-
     for cmdinstance in eigenmode_band_cmds:
         tmp = cmdinstance.split()
         if len(tmp) < 4:
@@ -526,6 +555,8 @@ def process_multicmds(multicmds):
             kwargs["frequencies"] = tuple(float(value) for value in tmp[4:])
         scene_objects.append(EigenmodeBand(**kwargs))
 
+    port_numbers = set()
+    matched_numbers = set(legacy_guides)
     for cmdinstance in eigenmode_port_cmds:
         tmp = cmdinstance.split()
         if len(tmp) < 10:
@@ -544,6 +575,15 @@ def process_multicmds(multicmds):
         from gprMax.eigenmode_tracking import parse_port_options
 
         tail, options = parse_port_options(tmp[9:])
+        port_numbers.add(port)
+        if "matched" in options:
+            if port in legacy_guides:
+                raise ValueError(
+                    f"Eigenmode port {port} cannot combine matched= with a separate "
+                    "#virtual_waveguide."
+                )
+            if options["matched"]:
+                matched_numbers.add(port)
         from gprMax.eigenmode_config import EigenmodeTrackingConfig
 
         tracking_config_keys = {
@@ -591,23 +631,13 @@ def process_multicmds(multicmds):
             )
         )
 
-    for cmdinstance in virtual_waveguide_cmds:
-        tmp = cmdinstance.split()
-        if len(tmp) not in (1, 2, 3, 4, 5):
+    if port_numbers and not eigenmode_excitation_cmds:
+        if port_numbers != matched_numbers and not getattr(config.sim_config, "geometry_only", False):
             raise ValueError(
-                "#virtual_waveguide requires port [length_cells] [pml_cells] "
-                "[source_clearance_cells] [pml_profile]."
+                "Eigenmode ports require at least one #eigenmode_excitation, unless "
+                "every port has a passive matched guide or the run is geometry-only."
             )
-        kwargs = {"port": int(tmp[0])}
-        if len(tmp) >= 2:
-            kwargs["length_cells"] = int(tmp[1])
-        if len(tmp) >= 3:
-            kwargs["pml_cells"] = int(tmp[2])
-        if len(tmp) >= 4:
-            kwargs["source_clearance_cells"] = int(tmp[3])
-        if len(tmp) == 5 and tmp[4].lower() != "none":
-            kwargs["pml_profile"] = tmp[4]
-        scene_objects.append(VirtualWaveguide(**kwargs))
+    scene_objects.extend(legacy_guides.values())
 
     for cmdinstance in eigenmode_excitation_cmds:
         tmp = cmdinstance.split()

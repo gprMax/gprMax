@@ -52,11 +52,11 @@ Unless otherwise specified, the SI system of units is used throughout gprMax:
 
 It is important to note that gprMax converts spatial and temporal parameters given in **metres** and **seconds** to integer values corresponding to **FDTD cell coordinates** and **iteration number** respectively. Therefore, rounding to the nearest integer number of the user defined values is performed.
 
-The fundamental spatial and temporal discretization steps are denoted as :math:`\Delta x` , :math:`\Delta y`, :math:`\Delta z` and :math:`\Delta t` respectively.
+The fundamental spatial and temporal discretisation steps are denoted as :math:`\Delta x` , :math:`\Delta y`, :math:`\Delta z` and :math:`\Delta t` respectively.
 
 The commands have been grouped into six categories:
 
-* **Essential** - required to run any model, such as the domain size and spatial discretization
+* **Essential** - required to run any model, such as the domain size and spatial discretisation
 * **General** - provide further control over the model
 * **Material** - used to introduce different materials into the model
 * **Object construction** - used to build geometric shapes with different constitutive parameters
@@ -73,17 +73,27 @@ The essential commands are:
 #domain:
 --------
 
-Allows you to specify the size of the model. The syntax of the command is:
+Give either three extents or the two opposite corners in metres.
 
 .. code-block:: none
 
-    #domain: f1 f2 f3
+    #domain: dx dy dz
+    #domain: xmin ymin zmin xmax ymax zmax
 
-where ``f1 f2 f3`` are the size of the model in the x, y, and z directions
-respectively. For example, to specify a 500 x 500 x 1000 mm model use
-``#domain: 0.5 0.5 1.0``.
+The three-value form starts at the origin. For example, ``#domain: 0.5 0.5 1.0``
+defines a 500 × 500 × 1000 mm box. To centre the same box on the origin,
+use the following command.
 
-For an explicitly declared 2D model, use ``inf`` for its invariant axis and
+.. code-block:: none
+
+    #domain: -0.25 -0.25 -0.5 0.25 0.25 0.5
+
+All geometry, sources and receivers use these coordinates. Specify lengths
+such as the grid spacing and movement increments as before. Each upper
+coordinate must be greater than its corresponding lower coordinate.
+
+For a 2D model, use ``inf`` for the extent or upper coordinate of the
+invariant axis and
 select the polarisation with ``#domain_mode``. gprMax resolves ``inf`` to the
 internal Yee-grid thickness required by the chosen mode; it does not create an
 infinite allocation. For example, the following specifies a model invariant in
@@ -150,13 +160,13 @@ the full model, not the boundaries between ranks.
 #dx_dy_dz:
 ----------
 
-Allows you to specify the discretization of space in the x , y and z directions respectively (i.e. :math:`\Delta x` , :math:`\Delta y`, :math:`\Delta z`). The syntax of the command is:
+Allows you to specify the discretisation of space in the x , y and z directions respectively (i.e. :math:`\Delta x` , :math:`\Delta y`, :math:`\Delta z`). The syntax of the command is:
 
 .. code-block:: none
 
     #dx_dy_dz: f1 f2 f3
 
-where ``f1`` is the spatial step in the x direction (:math:`\Delta x`), ``f2`` is the spatial step in the y direction (:math:`\Delta y`) and ``f3`` is the spatial step in the z direction (:math:`\Delta z`). The spatial discretization controls the maximum permissible time step :math:`\Delta t` with which the solution advances in time in order to reach the required simulated time window. The relation between :math:`\Delta t` and :math:`\Delta x` , :math:`\Delta y`, :math:`\Delta z` is:
+where ``f1`` is the spatial step in the x direction (:math:`\Delta x`), ``f2`` is the spatial step in the y direction (:math:`\Delta y`) and ``f3`` is the spatial step in the z direction (:math:`\Delta z`). The spatial discretisation controls the maximum permissible time step :math:`\Delta t` with which the solution advances in time in order to reach the required simulated time window. The relation between :math:`\Delta t` and :math:`\Delta x` , :math:`\Delta y`, :math:`\Delta z` is:
 
 .. math:: \Delta t \leq \frac{1}{c\sqrt{\frac{1}{(\Delta x)^2}+\frac{1}{(\Delta y)^2}+\frac{1}{(\Delta z)^2}}},
 
@@ -371,9 +381,8 @@ For example ``#material: 3 0.01 1 0 my_sand`` creates a material called ``my_san
 #surface_impedance:
 -------------------
 
-Defines a reusable scalar surface-impedance model for closed volumes that
-occupy mesh cells. This command defines the boundary response, not the
-volume geometry. Use its identifier directly as the geometry's sole
+Defines a reusable scalar surface-impedance model for opaque volumes
+and sheets. Use its identifier directly as the geometry's sole
 material identifier. The command accepts either a constant real resistance
 or a fitted microwave-metal target from a named preset or bulk conductivity:
 
@@ -442,18 +451,24 @@ See :doc:`impedance_surfaces` for model selection, geometry, and troubleshooting
 
 .. note::
 
-    SIBC supports the 3-D and 2-D TE/TM CPU solvers with cell-occupying
-    geometry. In 2-D, extrude geometry through the full invariant dimension.
-    Pass the ``#surface_impedance`` ID directly as
-    the sole material identifier of ``#box``, ``#sphere``, ``#ellipsoid``,
-    ``#cylinder``, ``#cone``, or a finite-thickness ``#triangle`` or
-    ``#cylindrical_sector``. Sheets, lines, zero-thickness patches, and
-    directional material assignments are rejected. The implementation does
-    not yet support MPI, subgrids, accelerator backends, or thin wires.
+    FDTD supports opaque volumes and sheets on the main grid in 3-D and
+    2-D TE/TM on CPU, CUDA and Metal. In 2-D, extrude geometry through
+    the full invariant dimension. Use the ``#surface_impedance`` ID as
+    the sole material identifier. Supported volumes include ``#box``,
+    ``#sphere``, ``#ellipsoid``, ``#cylinder``, ``#cone`` and finite-thickness
+    ``#triangle`` and ``#cylindrical_sector``. For a grid-aligned sheet, use ``#plate``,
+    a zero-thickness ``#triangle`` or a ``#cylindrical_sector`` with equal
+    extents. Keep a cell on both sides. Keep sheets and diagonal volume
+    contacts outside PML slabs and modal windows. Lines, directional
+    assignments, MPI domain decomposition, HSG subgrids, OpenCL and thin
+    wires are unsupported for FDTD impedance boundaries. For a fitted
+    wall in a DGTD subgrid, see :doc:`DGTD_subgrid`.
     PEC/PMC symmetry contacts and supported dispersive retained dielectrics
-    are described in :doc:`impedance_surfaces`. Axial discrete plane waves
-    are unsupported. A homogeneous vector/angle plane wave is allowed only
+    are described in :doc:`impedance_surfaces`. An axial discrete plane
+    wave cannot be used with a Yee impedance wall. A homogeneous
+    vector/angle plane wave is allowed only
     when the complete impedance boundary lies strictly inside its TFSF box.
+    In 2-D this clearance applies to the two in-plane axes.
     The common-metal presets describe thick, homogeneous bulk metal in the
     local good-conductor regime. They are not optical Drude--Lorentz data and
     are not valid for thin films, rough surfaces, nanoscale conductors, or
@@ -461,38 +476,37 @@ See :doc:`impedance_surfaces` for model selection, geometry, and troubleshooting
 
     Direct 3-D and 2-D TE/TM ``#eigenmode_port`` planes are supported when the impedance
     boundary is propagation-invariant through the modal plane and the modal
-    window contains its required boundary field components. Every modal
-    window has a PEC rim, with or without a virtual waveguide: tangential
-    electric fields there are zero, replacing any SIBC rows on the rim.
-    Extend the window at least one opaque voxel beyond a wall to retain its
-    surface impedance and loss. The FDFD operator uses the exact time-discrete
-    ADE response and clipped Yee Ampere rows for the retained interior walls.
-    Keep every eigenmode anchor and its trapezoidal bilinear-warped evaluation
-    frequency inside the surface model's declared fit band; extrapolation is
-    rejected. The bulk operator uses the Yee temporal and longitudinal
+    window contains its required boundary field components. The artificial
+    PEC rim sets tangential electric fields to zero and removes any SIBC
+    rows there. Extend the window at least one opaque voxel beyond a wall
+    to retain its surface impedance and loss. A direct 3-D port on a PMC
+    symmetry plane can retain live SIBC rows on that edge. The FDFD
+    operator uses the exact time-discrete ADE response and clipped Yee
+    Ampere rows for the retained interior walls.
+    Keep every modal anchor and its :ref:`discrete evaluation frequency
+    <impedance-frequency-mapping>` inside the surface model's fit band.
+    The bulk operator uses the Yee temporal and longitudinal
     difference symbols; dispersive bulk poles still use their analytic
     physical-frequency response. The surface ADE reduction uses its exact
     discrete response; see :doc:`eigenmode_port_theory`.
-    ``#virtual_waveguide`` supports passive SIBC walls, including fitted
-    metal models, uniformly extruded along the propagation direction. Its
-    transverse PEC boundary matches the modal solve. Opaque-voxel padding
-    keeps SIBC walls active inside the window along each physical transverse
-    axis (only one such axis in 2-D).
+    Use ``matched=true`` just as for a PEC guide. Passive SIBC walls can
+    end at the internal port plane. The :ref:`matched guide <virtual-waveguide>`
+    continues the device-side cross-section automatically. See
+    :ref:`sibc-port-aperture` for the transverse window.
     SIBC can continue through a longitudinal PML when its wall and every
     retained material are uniformly extruded along the absorption direction,
     including neighbouring stencil cells. At intersecting edges, retained
     materials may be heterogeneous, lossy, and electrically dispersive.
     Each must be isotropic, with positive finite high-frequency permittivity
     and permeability and finite nonnegative conductivities. The surface
-    model may also be dispersive. Domain PML and CPU virtual guides support
-    these hosts; SIBC coupling remains unavailable on MPI, subgrids, and
-    accelerator backends. See :ref:`sibc-pml` for the slab-coverage and
-    aperture requirements.
+    model may also be dispersive. Domain PML and matched ports support
+    these hosts on CPU, CUDA and Metal main grids. See :ref:`sibc-pml` for
+    the domain PML coverage requirements.
 
     ``#surface_impedance: wall resistance inf`` selects an exact PMC on the
     voxel face. It retains the clipped H circulation and electric dual area
     with zero surface admittance. This also supports longitudinal PML and
-    virtual waveguides under the same restrictions.
+    matched ports under the same restrictions.
 
 #material_from_database:
 ------------------------
@@ -790,34 +804,26 @@ Object construction commands
 Object construction commands are processed in the order they appear in the input file. Therefore space in the model allocated to a specific material using for example the ``#box`` command can be reallocated to another material using the same or any other object construction command. Space in the model can be regarded as a canvas in which objects are introduced and one can be overlaid on top of the other overwriting its properties in order to produce the desired geometry. The object construction commands can therefore be used to create complex shapes and configurations.
 
 A ``#surface_impedance`` ID can be used directly wherever these commands take
-one isotropic material identifier for a closed, cell-occupying volume. For
-example:
+one isotropic material identifier for a volume or sheet.
 
 .. code-block:: none
 
     #surface_impedance: resistive_wall resistance 50
     #box: 0.1 0.1 0.1 0.3 0.3 0.2 resistive_wall n
 
-Normal ordered overwrite semantics apply. Several objects with the same
-surface-impedance ID can form a union; a later ordinary material object can
-carve a cavity; and any later geometry can replace earlier cells. Plates,
-edges, zero-thickness triangles and cylindrical sectors, and boxes that
-occupy zero cells on any axis reject surface-impedance IDs. A scalar surface
-impedance also cannot be used as one member of a directional anisotropic
-material assignment. ``#fractal_box`` accepts a surface-impedance ID only as
-its sole material with one material bin and a roughness, grass, or water
-modifier; an unmodified one-material fractal box must use ``#box`` instead.
+    #plate: 0.4 0.1 0.1 0.4 0.3 0.2 resistive_wall
 
-The final rasterized geometry is checked after all ordered overwrites.
-Face-connected staircases are valid. Impedance cells that touch only
-diagonally across a Yee edge or only at a grid vertex are non-manifold and are
-rejected, including contacts between different surface-impedance IDs. Within
-each local ``2 x 2 x 2`` vertex neighbourhood, both the impedance and retained
-cell sets must be face-connected when non-empty. Connect the regions through a
-full voxel face, or separate them so they share neither an edge nor a vertex;
-mesh refinement, increased feature thickness, or a small position change can
-also repair the final voxel topology. See :doc:`impedance_surfaces` for the
-complete rule and troubleshooting guidance.
+Later volumes can replace earlier cells. A ``#plate``, zero-thickness
+``#triangle`` or zero-thickness ``#cylindrical_sector`` keeps the materials
+on either side and imposes an opaque wall on both sides. Later sheets
+replace earlier assignments on the same faces. Electric and magnetic
+edges, boxes collapsed to zero cells and directional material lists
+cannot specify an impedance. ``#fractal_box`` accepts a single impedance
+with one material bin and a roughness, grass or water modifier.
+
+Separate field samples handle diagonal voxel contacts and opaque sheets.
+Keep them outside PML slabs and modal windows. See :doc:`impedance_surfaces`
+for geometry and clearance rules.
 
 Anisotropy
 ----------
@@ -1407,7 +1413,7 @@ Allows you to add rough surfaces to a ``#fractal_box`` in the model. A fractal d
 * ``str1`` is an identifier for the ``#fractal_box`` that the rough surface should be applied to.
 * ``i1`` is an optional parameter which controls the seeding of the random number generator used to create the fractals. By default (if you don't specify this parameter) the random number generator will be seeded by trying to read data from ``/dev/urandom`` (or the Windows analogue) if available or from the clock otherwise.
 
-Up to six ``#add_rough_surface commands`` can be given for any ``#fractal_box`` corresponding to the six surfaces.
+Up to six ``#add_surface_roughness`` commands can be given for any ``#fractal_box`` corresponding to the six surfaces.
 
 The surface must discretise to at least 2 cells in size in at least one of its two in-plane directions. A footprint that is a single cell in both directions (including one that only rounds down to it, e.g. 1.4 x 1.4 cells) cannot express any roughness variation and is rejected with an error; a 1-cell-wide strip (e.g. 1 x N cells) still varies along its long direction and is accepted.
 
@@ -1430,7 +1436,7 @@ For example, to add surface water that is 5 mm deep to an existing ``#fractal_bo
 
 .. note::
 
-    * The water is modelled using a single-pole Debye formulation with properties :math:`\epsilon_{rs} = 80.1`, :math:`\epsilon_{\infty} = 4.9`, and a relaxation time of :math:`\tau = 9.231 \times 10^{-12}` seconds (http://dx.doi.org/10.1109/TGRS.2006.873208). If you prefer, gprMax will use your own definition for water as long as it is named ``water``.
+    * The water is modelled using a single-pole Debye formulation with properties :math:`\epsilon_{rs} = 80.1`, :math:`\epsilon_{\infty} = 4.9`, and a relaxation time of :math:`\tau = 9.231 \times 10^{-12}` seconds (http://dx.doi.org/10.1109/TGRS.2006.873208). A material named ``water`` overrides this default and may be non-dispersive.
 
 #add_grass:
 -----------
@@ -1454,7 +1460,7 @@ As with ``#add_surface_roughness``, the surface must discretise to at least 2 ce
 
 .. note::
 
-    * The grass is modelled using a single-pole Debye formulation with properties :math:`\epsilon_{rs} = 18.5087`, :math:`\epsilon_{\infty} = 12.7174`, and a relaxation time of :math:`\tau = 1.0793 \times 10^{-11}` seconds (http://dx.doi.org/10.1007/BF00902994). If you prefer, gprMax will use your own definition for grass if you use a material named ``grass``. The geometry of the blades of grass are defined by the parametric equations: :math:`x = x_c +s_x {\left( \frac{t}{b_x} \right)}^2`, :math:`y = y_c +s_y {\left( \frac{t}{b_y} \right)}^2`, and :math:`z=t`, where :math:`s_x` and :math:`s_y` can be -1 or 1 which are randomly chosen, and where the constants :math:`b_x` and :math:`b_y` are random numbers based on a Gaussian distribution.
+    * The grass is modelled using a single-pole Debye formulation with properties :math:`\epsilon_{rs} = 18.5087`, :math:`\epsilon_{\infty} = 12.7174`, and a relaxation time of :math:`\tau = 1.0793 \times 10^{-11}` seconds (http://dx.doi.org/10.1007/BF00902994). A material named ``grass`` overrides this default and may be non-dispersive. The geometry of the blades of grass are defined by the parametric equations: :math:`x = x_c +s_x {\left( \frac{t}{b_x} \right)}^2`, :math:`y = y_c +s_y {\left( \frac{t}{b_y} \right)}^2`, and :math:`z=t`, where :math:`s_x` and :math:`s_y` can be -1 or 1 which are randomly chosen, and where the constants :math:`b_x` and :math:`b_y` are random numbers based on a Gaussian distribution.
 
 #geometry_objects_read:
 -----------------------
@@ -1466,9 +1472,13 @@ database. The syntax of the command is:
 
 .. code-block:: none
 
-    #geometry_objects_read: f1 f2 f3 file1 file2 [y/n]
+    #geometry_objects_read: [f1 f2 f3] file1 file2 [y/n]
 
-* ``f1 f2 f3`` are the lower left (x,y,z) coordinates in the domain where the lower left corner of the geometry array should be placed.
+* ``f1 f2 f3`` locate the lower corner of the geometry array in metres.
+  Omit them to use the file's ``origin_xyz`` attribute. For example,
+  ``#geometry_objects_read: output/geometry.h5 materials`` keeps the
+  placement stored by the :doc:`CAD converter <CAD_voxelization>`. Supply
+  the three coordinates when the file has no origin or to relocate it.
 * ``file1`` is the path to and filename of the HDF5 file that contains an integer array which defines the geometry.
 * ``file2`` is the material database name without ``.json``. It is resolved beside ``file1``.
 * The optional ``y/n`` parameter controls dielectric interface averaging when
@@ -1495,7 +1505,10 @@ database. The syntax of the command is:
       objects without overwriting the surrounding cells.
     * The spatial resolution of the geometry objects must match the spatial resolution defined in the model.
     * The spatial resolution must be specified as a root attribute of the HDF5 file with the name ``dx_dy_dz`` equal to a tuple of floats, e.g. (0.002, 0.002, 0.002)
-    * The file may extend beyond the model domain: the part that lies outside is dropped (on every axis), the same way a file overhanging the domain's upper boundary always has been. A file that misses the domain entirely on any axis is rejected with an error. This is what makes the placement the toolboxes suggest usable: STLtoVoxel and STEPtoVoxel print the file's own origin as the suggested ``f1 f2 f3``, and that origin is negative whenever the source model has negative coordinates. Clipping a placement below the domain currently applies to serial runs only: under MPI such a placement still fails during the geometry view construction, which is separate follow-up work.
+    * The imported grid must overlap the domain on every axis. In a serial
+      run, cells outside the domain are clipped. For MPI, keep the lower
+      corner inside the domain. A negative coordinate is valid whenever
+      the coordinate lies inside the chosen domain.
     * Legacy ``.txt`` material files are not accepted by the simulator.
       First convert the original HDF5/text pair using the
       :ref:`legacy_geometry_conversion` utility, then supply the converted
@@ -1599,9 +1612,9 @@ or ``#excitation_file``; the built-in command has no bandwidth parameter.
 #excitation_file:
 -----------------
 
-Allows you to specify an ASCII file that contains amplitude values that specify custom waveform(s) that can be used with sources in the model.
-
-The first row of each column must begin with a identifier string that will be used as the name of each waveform. Subsequent rows should contain amplitude values for the custom waveform you want to use. You can import multiple different waveforms (as columns of amplitude data) in a single file.
+Read custom source waveforms from a text file. Save the table as ASCII
+or UTF-8, with or without a UTF-8 byte order mark. The first row names
+each column. Each subsequent row gives one sample of each waveform.
 
 Ideally, there should be the same number of amplitude values as number of iterations in your model. If there are less amplitude values than the number of iterations in the model, the end of the sequence of amplitude values will be padded with zero values up to the number of iterations. If extra amplitude values are specified than needed then they are ignored.
 
@@ -1720,7 +1733,7 @@ The syntax of the command is:
 
 .. include:: _includes/network_port_outputs.rstinc
 
-These commands connect a linear one-port network to one electric Yee edge.
+These commands connect a linear one-port network to a Yee terminal.
 The reusable network model is expressed as a rational driving-point
 admittance
 
@@ -1735,7 +1748,7 @@ syntax is
 .. code-block:: none
 
     #rational_network: str1 f1 f2 i1 [f3 f4 f5 f6 ...] [c1]
-    #network_terminal: c2 f7 f8 f9 str1 str2
+    #network_terminal: c2 f7 f8 f9 str1 str2 [p2 x2 y2 z2]
     #network_excitation: str2 str3 [f10 f11]
 
 * ``str1`` is the reusable network-model ID.
@@ -1749,6 +1762,8 @@ syntax is
   poles must be stable.
 * ``c2`` is the terminal polarisation ``x``, ``y``, or ``z``; ``f7 f8 f9``
   are its coordinates; and ``str2`` is its unique terminal ID.
+* Append ``p2 x2 y2 z2`` to ``#network_terminal`` to give the other end
+  in metres. See :ref:`terminal-geometry` for the placement rules.
 * ``str3`` is an existing waveform ID. The optional ``f10 f11`` pair gives
   its start and stop times. Omitting ``#network_excitation`` creates a
   passive load or receiving terminal.
@@ -1786,9 +1801,10 @@ This implementation supports 3-D models on the CPU, CUDA, OpenCL, and Metal
 solvers, including domain-decomposed MPI CPU models, and a nondispersive
 terminal edge; dispersive materials may exist elsewhere in the model. In an
 MPI model the sparse terminal state is advanced only by the rank that owns its
-electric edge, then gathered for final port processing. A terminal may be
-placed in a CPU or CUDA HSG subgrid through the Python API, where it uses the
-local spatial and temporal steps. On an accelerator the complete recurrence
+electric edge, then gathered for final port processing. Through the Python
+API, a terminal can use the local spatial and temporal steps of an
+:ref:`HSG subgrid <hsg-subgrid-api>` on CPU, CUDA or Metal.
+On a native GPU backend the complete recurrence
 and local field correction remain device-resident during time stepping.
 Several independent terminals may be used, but a coupled multiport
 admittance matrix is not yet supported. See [CHE2007]_ for the general PLRC
@@ -1807,15 +1823,19 @@ Allows you to introduce a voltage source at an electric field location. It can b
 
 .. code-block:: none
 
-    #voltage_source: c1 f1 f2 f3 f4 str1 [f5 f6 [f7 | str2 str3 [f7]]]
+    #voltage_source: c1 f1 f2 f3 f4 str1 [f5 f6 [f7 | str2 str3 [f7]]] [p2 x2 y2 z2]
 
 * ``c1`` is the polarisation of the source and can be ``x``, ``y``, or ``z``.
 * ``f1 f2 f3`` are the coordinates (x,y,z) of the source in the model.
-* ``f4`` is the internal resistance of the voltage source in Ohms. If ``f4`` is set to zero then the voltage source is a hard source. That means it prescribes the value of the electric field component. If the waveform becomes zero then the source is perfectly reflecting.
+* ``f4`` is the internal resistance of the voltage source in Ohms. Zero
+  creates a hard source that prescribes the total voltage across the gap.
+* Append the literal ``p2`` and three coordinates in metres after any
+  timing and port options to specify a :ref:`terminal segment <terminal-geometry>`.
+  The segment must follow the axis given by ``c1``.
 * ``f5 f6`` are optional parameters. ``f5`` is a time delay in starting the source. ``f6`` is a time to remove the source. If the time window is longer than the source removal time then the source will stop after the source removal time. If the source removal time is longer than the time window then the source will be active for the entire time window. If ``f5 f6`` are omitted the source will start at the beginning of time window and stop at the end of the time window.
 * ``str2`` is an optional port/output identifier. ``str3`` is then required
-  and is either the minimum cells per shortest material wavelength (default
-  10) or ``nyquist`` for every native non-negative FFT bin. Because hash-command
+  and sets the warning threshold in cells per shortest material wavelength
+  (default 10). Use ``nyquist`` to silence the warning. Because hash-command
   arguments are positional, ``f5`` and ``f6`` must be supplied before these
   port options. If omitted, ``port1``, ``port2``, and so on are assigned.
 * ``f7`` is the optional positive wave-reference impedance in Ohms for a hard
@@ -1837,7 +1857,8 @@ prescribe only the initial impulse and then release the edge, use
 ``f5=0`` and :math:`0<f6<\Delta t` (the source's local time step, if inside
 a subgrid). ``f6=\Delta t`` includes a second, zero-valued prescription.
 This initialisation occurs once per run, including geometry reuse, on CPU,
-CUDA, OpenCL, Metal, MPI CPU grids, and supported CPU or CUDA HSG subgrids.
+CUDA, OpenCL, Metal and MPI CPU grids. The same rule applies inside an
+:ref:`HSG subgrid <hsg-subgrid-api>` on CPU, CUDA or Metal.
 
 Every supported 3-D voltage port stores its terminal voltage and
 frequency-domain ``S11``, ``Zin``, and ``Yin``. No separate receiver-port
@@ -1847,6 +1868,7 @@ command is required. For example:
 
     #voltage_source: z 0.050 0.050 0.020 50 source_wave 0 10e-9 feed 10
     #voltage_source: z 0.060 0.050 0.020 0 source_wave 0 10e-9 ideal_feed nyquist 75
+    #voltage_source: z 0.040 0.040 0.030 50 source_wave p2 0.040 0.040 0.032
 
 For example, to specify a y directed voltage source with an internal resistance of 50 Ohms, an amplitude of five, and a 1.2 GHz centre frequency Gaussian waveform use: ``#waveform: gaussian 5 1.2e9 my_gauss_pulse`` and ``#voltage_source: y 0.05 0.05 0.05 50 my_gauss_pulse``.
 
@@ -1870,31 +1892,27 @@ Allows you to introduce a one-dimensional transmission line model [MAL1994]_ at 
 
 .. code-block:: none
 
-    #transmission_line: c1 f1 f2 f3 f4 str1 [f5 f6]
+    #transmission_line: c1 f1 f2 f3 f4 str1 [f5 f6] [limit] [p2 x2 y2 z2]
 
 * ``c1`` is the polarisation of the transmission line and can be ``x``, ``y``, or ``z``.
 * ``f1 f2 f3`` are the coordinates (x,y,z) of the transmission line in the model.
+* Append ``p2 x2 y2 z2`` to specify the second endpoint in metres.
+  See :ref:`terminal-geometry` for the placement rules.
 * ``f4`` is the characteristic resistance of the transmission line source in Ohms. It can be any value greater than zero and less than the impedance of free space (376.73 Ohms).
-* ``f5 f6`` are optional parameters. ``f5`` is the time (secs) at which the excitation of the transmission line starts, and ``f6`` is the time (secs) at which the excitation ends. The excitation is zero before ``f5`` and after ``f6``. If the time window is longer than ``f6`` the excitation stops at ``f6``. If ``f6`` is longer than the time window the excitation continues for the entire time window. If ``f5 f6`` are omitted the excitation starts at the beginning of the time window and ends at the end of the time window.
-* ``str1`` is the identifier of the waveform that should be used with the source.
-
-The transmission line is present and coupled to the FDTD grid for the whole
-simulation. ``f5`` and ``f6`` bound only its excitation: outside that window the
-line is still advanced and keeps loading the antenna, so a wave already
-travelling along it keeps propagating and an external field can drive it. A
-line with a start time in the future therefore receives signals before its
-start time instead of being disconnected, and a line whose excitation has
-ended continues to behave as a passive resistive termination. Using a
-zero-amplitude waveform gives a purely passive receiving transmission line;
-its incident voltage and current histories remain zero while its total
-voltage and current record the received signal.
+* ``str1`` is the waveform identifier.
+* ``f5 f6`` are the optional start and stop times of the excitation in
+  seconds. Supply both or omit both to drive the line for the full time
+  window. The generator output is zero before ``f5`` and after ``f6``.
+  The line remains connected to the grid throughout the simulation.
+* ``limit`` sets the warning threshold in cells per shortest wavelength
+  (default 10). Use ``nyquist`` to silence the warning. Both settings keep the full FFT.
 
 Time histories of incident and total voltage and current are saved to the
 output file. gprMax also calculates S11, input impedance, and input admittance
 automatically after the simulation. The line resistance is used as the S11
 reference impedance; ``Zin`` is derived from S11, while an independently
 de-embedded current result is saved as ``Zin_current`` for verification. The
-frequency axis, validity masks, and lambda/10 mesh limit are stored with the
+frequency axis, validity masks, and selected mesh limit are stored with the
 results. No separate receiver-port command is required for a transmission-line
 source. The complete schema and equations are documented in the
 :ref:`Simulation Output <output>` section.
@@ -1944,8 +1962,8 @@ field deposit is applied by its owning rank. The syntax is:
   waveform starts and a time at which that waveform stops. They gate only the
   incident wave; the coaxial terminal relation remains connected for the rest
   of the simulation so that late antenna reflections are treated correctly.
-* ``str2`` is an optional spectrum limit: either a numeric minimum number of
-  cells per shortest material wavelength or ``nyquist``. It may follow the
+* ``str2`` sets the warning threshold in cells per shortest material
+  wavelength. Use ``nyquist`` to silence the warning. It may follow the
   base command directly, or follow ``f5 f6`` when start and stop times are
   supplied. The default is 10.
 
@@ -2086,7 +2104,8 @@ ground plane at z = 0 by a 50 Ohm coax is:
 The hash command creates a main-grid source and remains valid in a model that
 also contains subgrids. To place the frill, its attached thin wire, and its
 ground plane inside a ``SubGridHSG``, use the Python API and add all four
-objects (including the waveform) to the same subgrid object.
+objects (including the waveform) to the same subgrid object. This
+configuration runs on CPU, CUDA or Metal.
 
 .. note::
 
@@ -2189,8 +2208,8 @@ Allows you to introduce a discrete plane wave source [TAN2010]_. Plane wave sour
     #plane_wave_axial: f1 f2 f3 f4 f5 f6 f7 c1 str1 [f10 f11]
 
 * ``f1 f2 f3`` are the lower left (x,y,z) coordinates of the total field, scattered field (TFSF) box, and ``f4 f5 f6`` are the upper right (x,y,z) coordinates of the total field, scattered field (TFSF) box.
-* ``c1`` is a character that specifies the axis along which the incident plane wave propagates and can be ``x``, ``y``, or ``z``. originating at the lower left corner of the TFSF box and propagating in the positive axis direction.
 * ``f7`` is psi which defines the polarisation angle (degrees) of the incident plane wave.
+* ``c1`` selects the propagation axis (``x``, ``y`` or ``z``). The wave travels in the positive direction from the lower left corner of the TFSF box.
 * ``str1`` is the identifier of the waveform that should be used with the source.
 * ``f10 f11`` are optional parameters. ``f10`` is a time delay in starting the excitation of the discrete plane wave. ``f11`` is a time to remove the excitation of the discrete plane wave. If the time window is longer than the excitation of the discrete plane wave removal time then the excitation of the discrete plane wave will stop after the excitation of the discrete plane wave removal time. If the excitation of the discrete plane wave removal time is longer than the time window then the excitation of the discrete plane wave will be active for the entire time window. If ``f10 f11`` are omitted the excitation of the discrete plane wave will start at the beginning of time window and stop at the end of the time window.
 
@@ -2199,7 +2218,7 @@ For example, to specify a discrete plane wave in a TFSF box (0.010, 0.010, 0.010
 
 .. note::
 
-    * For simulations that do not involve half-space setups it is recommended to use either the ``#plane_wave_angles`` or ``#plane_wave_vector`` commands instead as the formulations are more efficient and faster if the background medium of propagation for the plane wave is homogeneous.
+    * In a homogeneous background, ``#plane_wave_angles`` and ``#plane_wave_vector`` are more efficient. Use one of these commands for a Yee :doc:`impedance surface <impedance_surfaces>` and keep the entire surface strictly inside the TFSF box. The axial formulation cannot be used with these surfaces.
     * Plane waves support non-dispersive dielectric layers and multi-pole Debye, Lorentz, and Drude layers. They do not currently support ``user``-defined waveforms.
     * The TFSF box may span the model domain: faces that coincide with domain boundaries are allowed (unlike ``#plane_wave_angles`` and ``#plane_wave_vector``, which require the box strictly inside the domain).
     * The plane-wave command must be defined on the main grid. Its TFSF box may contain a complete subgrid, but must strictly enclose the subgrid's HSG outer coupling surface wherever the two regions overlap.
@@ -2244,7 +2263,7 @@ port/mode channels.
 
 .. code-block:: none
 
-    #eigenmode_port: i1 f1 f2 f3 f4 f5 f6 c1 i2[,i3 ...] str1|f7 [f8 ...] [c2] [degenerate=groups] [mode_polarizations=entries]
+    #eigenmode_port: i1 f1 f2 f3 f4 f5 f6 c1 i2[,i3 ...] str1|f7 [f8 ...] [c2] [mode_solver=cpu|cuda|metal] [tracking=auto|legacy] [midpoint_refinement=true|false] [matched=true|false] [length_cells=N] [pml_cells=N] [source_clearance_cells=N] [pml_profile=name] [degenerate=groups] [mode_polarizations=entries]
 
 * ``i1`` is the unique, one-based port number.
 * ``f1 f2 f3`` and ``f4 f5 f6`` are opposite port-plane points in metres.
@@ -2254,9 +2273,9 @@ port/mode channels.
 * ``c1`` is ``+`` or ``-`` and points into the device from the port.
 * ``i2[,i3 ...]`` is a comma-separated, strictly increasing list of positive
   one-based modes to monitor, for example ``1`` or ``1,2``.
-* ``str1`` can be ``auto``. One common automatic anchor list covers the
+* Set ``str1`` to ``auto`` to choose initial modal anchors covering the
   requested band and the significant sampled source spectrum, including its
-  transition regions, and is used by every automatic port.
+  transition regions.
 * Alternatively, ``f7 [f8 ...]`` are explicit, strictly increasing modal
   anchor frequencies. Multiple anchors must cover the required range or the
   model is rejected with suggested anchors. A single explicit anchor is
@@ -2265,6 +2284,24 @@ port/mode channels.
   always suppresses them. If omitted, geometry-only runs write the plots and
   normal runs do not.
 
+* ``tracking=auto`` follows field patterns between anchors and detects
+  degenerate groups. This is the default unless you declare ``degenerate``
+  without a tracking option. In that case ``tracking=legacy`` preserves the
+  manual groups. Explicit ``tracking=auto`` overrides manual groups.
+* Use ``mode_solver=cuda`` or ``mode_solver=metal`` for the
+  :ref:`GPU aperture solver <eigenmode-port-cuda>` at all anchors. The
+  default is ``cpu``. Select time stepping separately with ``-gpu`` or ``-metal``.
+* With automatic tracking and multiple anchors, ``midpoint_refinement=true``
+  (the default) can add anchors independently at each port. All ports
+  retain the measurement frequencies set by ``#eigenmode_band``. Set
+  ``midpoint_refinement=false`` to check interpolation without adding anchors.
+  See :doc:`eigenmode_tracking` for the error limits.
+* ``matched=true`` adds an auxiliary guide with a remote PML. The guide
+  continues the material cross-section behind the port and contains the
+  source if this port is excited. ``matched=false`` explicitly disables the
+  guide. See :ref:`hash-matched-port` for settings on the same line.
+  Omitting ``matched`` leaves a direct port unless the model uses the
+  :ref:`legacy FDTD declaration <hash-legacy-virtual-waveguide>`.
 * ``degenerate`` optionally declares one group (``1,2``) or disjoint groups
   separated by semicolons (``1,2;3,4``). Every member must be in the monitored
   mode list. Groups must be exactly or numerically unresolved degenerate;
@@ -2273,7 +2310,7 @@ port/mode channels.
   degenerate pair to that global transverse electric direction. The second
   follows the positive port-normal axis crossed with the first, independently
   of propagation sign. A real vector such as ``1,1,0`` is also accepted and
-  normalized. Omitting this option preserves the current automatic assignment
+  normalised. Omitting this option preserves the current automatic assignment
   (Python default ``None``). Physical selection requires a 3-D cross-section.
   Automatic tracking resolves subgroups before applying this single direction
   within each doublet; legacy tracking uses declared pairs. The deprecated
@@ -2293,20 +2330,21 @@ For a z-normal circular TE11 pair, for example:
 
     #eigenmode_port: 1 0 0 0.02 0.05 0.05 0.02 + 1,2 auto y degenerate=1,2 mode_polarizations=y
 
-Mode 1 then means global y electric polarization and mode 2 means global -x,
+Mode 1 then means global y electric polarisation and mode 2 means global -x,
 including in the standard modal plots. Excitation syntax is unchanged.
 See :doc:`eigenmode_port` for the runnable example.
 
-For example, these two rectangular-waveguide ports share one DFT band and one
-automatic anchor list:
+These two matched rectangular-waveguide ports share one DFT band and one
+automatic anchor list. Port 1 drives mode 1 and port 2 is passive.
 
 .. code-block:: none
 
     #eigenmode_band: wg_band 45e9 65e9 81
-    #eigenmode_port: 1 0.002 0.001 0.001 0.002 0.007 0.005 + 1 auto
-    #eigenmode_port: 2 0.011 0.001 0.001 0.011 0.007 0.005 - 1 auto
+    #eigenmode_port: 1 0.002 0.001 0.001 0.002 0.007 0.005 + 1 auto matched=true
+    #eigenmode_port: 2 0.011 0.001 0.001 0.011 0.007 0.005 - 1 auto matched=true
+    #eigenmode_excitation: 1 1 auto
 
-For independently tracked modes, consecutive anchors are checked using normalized modal-field overlap. If
+For independently tracked modes, consecutive anchors are checked using normalised modal-field overlap. If
 explicit multiple anchors show a severe mismatch, such as at a degeneracy or
 mode crossing, the run stops and recommends one explicit anchor. With
 ``auto``, a failure confined to a spectral guard outside the requested band
@@ -2321,6 +2359,73 @@ cutoff exclusion apply to whole groups; a failed group never falls back one
 member at a time. Physical directions remain aligned at every retained
 anchor. Resolved splitting, rank loss, or failed in-band group matching
 raises an error; see :ref:`eigenmode-degenerate-theory` for the safeguards.
+
+.. _hash-matched-port:
+
+Matched guide options
+^^^^^^^^^^^^^^^^^^^^^
+
+Add ``matched=true`` to ``#eigenmode_port`` for the default guide. To
+customise it, keep ``matched=true`` and supply any of the following
+settings on the same line.
+
+.. code-block:: none
+
+    #eigenmode_port: 1 0.002 0.001 0.001 0.002 0.007 0.005 + 1 auto matched=true length_cells=40 pml_cells=16 source_clearance_cells=6
+
+* ``length_cells`` sets the total auxiliary-guide length in cells (default 30).
+* ``pml_cells`` sets the remote PML thickness in cells (default 12, minimum 2).
+* ``source_clearance_cells`` sets the number of clear cells between the
+  active modal source and the PML (default 6, minimum 1).
+* ``pml_profile`` selects a reusable profile defined by named
+  ``#pml_formulation`` and ``#pml_cfs`` commands. Omit this option to use
+  the global PML settings.
+
+The guide direction and cross-section are inherited from the referenced port.
+The material and Yee-component cross-section at the port is repeated through
+the auxiliary grid. The normal H field and tangential E fields are coupled in
+both directions at the aperture, so reflected modes enter the guide and are
+absorbed by its remote PML.
+
+If the referenced port is selected by ``#eigenmode_excitation``, the modal
+source is placed inside the auxiliary guide. Otherwise the guide is passive.
+All ports may be passive when every ``#eigenmode_port`` is matched. The
+solver then saves raw incident and outgoing modal spectra. S-parameter
+normalisation requires an active port.
+
+The first device-side cell defines the matched guide. No uniform feed
+extension is needed behind the port. On the FDTD main grid a port clear
+of impedance walls may coincide with a domain face. Point ``+`` into the
+device at the lower face or ``-`` at the upper face, disable the main PML
+on that face, and leave the face free of symmetry conditions.
+
+The port must be at least two cells wide in each physical transverse
+direction. The minimum auxiliary guide length is
+``pml_cells + source_clearance_cells + 3`` cells.
+In 2D the full invariant storage dimension is included automatically.
+
+In 3D, internal and exterior matched ports support serial and MPI CPU runs,
+CUDA, OpenCL and Metal. All 2D TE/TM orientations support matched ports on
+CPU, CUDA and Metal without MPI. These three solvers also support dispersive
+bulk materials at the aperture without MPI. Passive constant or dispersive
+SIBC walls and ``resistance inf`` PMC walls require an internal plane on a
+CPU, CUDA or Metal main grid without MPI. The walls and guide filling
+can end exactly at the matched plane. Keep impedance sheets and diagonal
+impedance contacts outside the window. Extend the window into opaque
+metal to keep the wall loss at the :ref:`port rim <sibc-port-aperture>`.
+
+Through the Python API, a matched port on an HSG subgrid inherits the
+subgrid's fine material slice, spatial and temporal steps, and CPU,
+CUDA or Metal update cycle. Keep the entire Yee stencil inside the subgrid working
+region. HSG with MPI is unsupported. On an MPI main grid, each rank
+holds a copy of the compact auxiliary guide. One
+aperture-sized collective communicates the three required H sheets after each
+magnetic halo exchange.
+
+A matched guide places the modal source outside the main FDTD domain.
+A closed equivalent-current or KSIR NTFF surface may
+therefore enclose the antenna and its physical feed aperture without omitting
+a face. The integration surface must not intersect the matched port aperture.
 
 .. _hash-eigenmode-field-output:
 
@@ -2344,7 +2449,7 @@ integers; omitting them exports all prepared physical ports. For example,
 Repeat the command with distinct filenames for separate exports. Missing or
 unprepared ports raise an error. Export currently requires a serial 3D main
 grid; MPI and reduced 2D/subgrid requests are unsupported. The output retains
-the tracked basis, including any assigned degenerate-mode polarizations.
+the tracked basis, including any assigned degenerate-mode polarisations.
 
 #eigenmode_excitation:
 ----------------------
@@ -2353,8 +2458,8 @@ the tracked basis, including any assigned degenerate-mode polarizations.
 
 Selects one active port and mode after the band and ports have been defined.
 Repeat the command to drive several distinct port/mode channels. Omit it only
-when every port is a passive virtual guide; such a model writes raw modal
-spectra but no S matrix:
+when every port is matched. A passive model writes raw modal spectra and
+cannot normalise an S matrix.
 
 .. code-block:: none
 
@@ -2372,7 +2477,7 @@ spectra but no S matrix:
   spectrum is checked before any modal solve. Significant DC or Nyquist bins
   are discarded with a warning. More than one percent spectral power outside
   the requested band remains an error. Use a band-limited waveform, or select
-  ``auto`` to synthesize one automatically for a finite frequency band.
+  ``auto`` to synthesise one automatically for a finite frequency band.
 * ``f1`` is an optional non-zero amplitude scale. All simultaneous drives
   must use the same base waveform.
 * ``f2`` is an optional constant phase in degrees. It defaults to zero.
@@ -2396,10 +2501,12 @@ For a simultaneous two-port state, for example:
     #eigenmode_excitation: 1 1 auto 1 0 0 n
     #eigenmode_excitation: 2 1 auto 0.5 90 0 n
 
-Exactly one active channel produces an S-parameter column. With two or more
-active channels, gprMax stores the driven incident/outgoing modal waves and
-drive metadata but does not create ``S`` datasets or an S-parameter CSV. Use
-an eigenmode study for the independently excited complete S matrix.
+One active channel produces an S-parameter column. For simultaneous
+drives, gprMax stores incident and outgoing modal waves, drive metadata
+and active reflection coefficients in ``active_S`` and
+``<output>_active_sparameters.csv``. These coefficients depend on the
+drive weights. Use an eigenmode study to measure the complete S matrix
+with independent excitations.
 
 A single-frequency band cannot use the automatic finite-band pulse. Supply a
 matching continuous waveform and one explicit modal anchor instead.
@@ -2409,15 +2516,15 @@ cell-centred transverse fields onto their requested modes. gprMax writes
 ``<output>_sparameters.csv`` and the corresponding ``/eigenmode_ports`` HDF5
 groups. Source-port rows contain modal S11 results; other ports contain S21
 and modal-conversion results. See :doc:`eigenmode_port` for the phasor convention,
-FDFD formulation, power normalization, TF/SF injection, broadband synthesis,
+FDFD formulation, power normalisation, TF/SF injection, broadband synthesis,
 and output definitions.
 
 .. note::
 
     * Hash commands define eigenmode ports on the main grid, where the CPU,
       CUDA, OpenCL, and Metal solvers are supported. Direct eigenmode ports may
-      also be added to an HSG subgrid through the Python API; they then use the
-      local material slice, spatial step, time step, and CPU or CUDA update cycle.
+      also be added to an HSG subgrid through the Python API. They use the local
+      material slice, spatial step, time step and CPU, CUDA or Metal update cycle.
       The complete port stencil must remain strictly inside the subgrid working
       region. See :doc:`eigenmode_port`.
     * Domain-decomposed MPI CPU models are supported. Modal material slices
@@ -2425,57 +2532,39 @@ and output definitions.
       locally owned Yee components, and modal DFT projections are reduced at
       finalisation.
 
+.. _hash-legacy-virtual-waveguide:
+
 #virtual_waveguide:
 -------------------
 
-Replaces the continuation behind an eigenmode-port plane with a finite
-auxiliary FDTD waveguide terminated by a PML:
+.. warning::
+
+    ``#virtual_waveguide`` will be removed in **gprMax 5.0**. FDTD emits a
+    ``FutureWarning`` when using this legacy command. DGTD rejects separate
+    guide declarations.
+
+This command requires an existing port without a ``matched`` setting.
+Each port can have at most one guide.
 
 .. code-block:: none
 
     #virtual_waveguide: i1 [i2] [i3] [i4] [str1]
 
 * ``i1`` is the one-based number of an existing ``#eigenmode_port``.
-* ``i2`` is the total auxiliary-guide length in cells (default 30).
-* ``i3`` is the remote PML thickness in cells (default 12).
-* ``i4`` is the number of clear cells between an active modal source and the
-  PML (default 6).
-* ``str1`` optionally selects a reusable PML profile defined by named
-  ``#pml_formulation`` and ``#pml_cfs`` commands. Use ``None`` to retain the
-  global PML configuration while specifying all preceding positional values.
+* ``i2``, ``i3`` and ``i4`` set the total length, PML thickness and source
+  clearance in cells. Their defaults are 30, 12 and 6.
+* ``str1`` names a reusable PML profile. Omit it or use ``None`` for the
+  global profile.
 
-The guide direction and cross-section are inherited from the referenced port.
-The material and Yee-component cross-section at the port is repeated through
-the auxiliary grid. The normal H field and tangential E fields are coupled in
-both directions at the aperture, so reflected modes enter the guide and are
-absorbed by its remote PML.
+The legacy command requires an internal Yee plane. It checks that cell
+materials and interior Yee component IDs agree on the two adjacent slices.
+It keeps the component values at the port plane and samples the solid on
+the detached side.
 
-If the referenced port is selected by ``#eigenmode_excitation``, the modal
-source is placed inside the auxiliary guide. Otherwise the guide is passive.
-All ports may be passive when every ``#eigenmode_port`` has a
-``#virtual_waveguide``; raw incident and outgoing modal spectra are then saved,
-but no S-parameters can be normalized without an active port.
-
-The port plane must be internal, locally uniform along the guide axis, and at
-least two cells wide in each transverse direction. The minimum guide length
-is ``i3 + i4 + 3`` cells. In 2D, the two-cell width requirement applies only
-to the physical transverse axis; the full invariant storage dimension is
-included automatically. Main-grid virtual waveguides support all 2D TE/TM
-orientations on the CPU, including passive constant/dispersive SIBC and
-``resistance inf`` PMC walls. The 3D implementation supports
-non-dispersive guide cross-sections with the CPU, CUDA, OpenCL, and Metal
-solvers. Through the Python API, a virtual waveguide may instead be attached
-to an HSG-subgrid port; it then inherits that subgrid's fine material slice,
-spatial and temporal steps, and CPU or CUDA update cycle. Main-grid
-domain-decomposed MPI CPU models are also supported; HSG with MPI is not.
-The compact MPI auxiliary guide is replicated, while one
-aperture-sized collective communicates the three required H sheets after each
-magnetic halo exchange.
-
-Unlike a direct eigenmode source, a virtual-waveguide source lies outside the
-main FDTD domain. A closed equivalent-current or KSIR NTFF surface may
-therefore enclose the antenna and its physical feed aperture without omitting
-a face. The integration surface must not intersect the virtual aperture.
+To migrate, remove this line and add ``matched=true`` to the corresponding
+``#eigenmode_port``. Transfer any custom values using the
+:ref:`matched guide options <hash-matched-port>` on that line. This selects the device-side
+material sampling used for flush ports.
 
 #rx:
 ----
@@ -2557,11 +2646,13 @@ API criterion is lambda/10, and lambda/8 is requested by supplying ``8``.
 Every material in the selected final tagged cells must have a positive mass
 density. Tagged cells inside boundary or internal PML regions are excluded
 automatically. Three- and two-dimensional CPU, CUDA, OpenCL, and Metal
-main-grid models, MPI domain-decomposed CPU models, and three-dimensional CPU
-or CUDA HSG subgrids are supported. In 2-D, only invariant index zero for TM or
-index one for TE is sampled; tag mass and absorbed power are reported per unit
-invariant length. A ``#sar`` command inside a subgrid block samples the fine
-grid at its own timestep and writes
+main-grid models and MPI domain-decomposed CPU models are supported.
+In 2-D, only invariant index zero for TM or index one for TE is sampled.
+Tag mass and absorbed power are reported per unit invariant length.
+
+With the Python API, add ``SAR`` to a 3-D :ref:`HSG subgrid <hsg-subgrid-api>`
+on CPU, CUDA or Metal. The monitor samples the fine grid at its own
+time step and writes
 ``/subgrids/<subgrid ID>/sar/<output ID>``. Its normalising source may belong
 to the main grid or the subgrid. See :ref:`sar-output` for the formulation and
 datasets, and :ref:`sar-2d-cylinder-validation` for analytical TMz and TEz
@@ -2843,7 +2934,7 @@ Every mode on every ``#eigenmode_port`` must be selected exactly once:
 
 All port modal anchors are solved during the first geometry build, including
 source-grade spectral-guard anchors. Later cases reuse those bases, reset the
-modal DFT and any ``#virtual_waveguide`` fields/PML history, and switch the
+modal DFT and any matched guide's fields and PML history, and switch the
 active channel without another FDFD solve. The aggregate file stores
 ``S[frequency, output_channel, input_channel]`` together with ``channel_ports``
 and ``channel_modes``. It retains the full measured incident and outgoing
@@ -2915,7 +3006,12 @@ channel are stored.
 #snapshot:
 ----------
 
-Allows you to obtain information about the electromagnetic fields within a volume of the model at a given time instant. By default, the files use the open source `Visualization ToolKit (VTK) <http://www.vtk.org>`_ VTKHDF format and require ParaView 5.12 or newer for viewing. The syntax of this command is:
+Use ``#snapshot`` to save fields in a volume at one instant.
+For frequency-domain fields in a 3D DGTD region, use the Python API
+:ref:`DGTDVolumeDFT <dgtd-volume-dft>`. Its internal identifier
+``#dgtd_volume_dft`` is not an input-file command.
+
+By default, the files use the open source `Visualization ToolKit (VTK) <http://www.vtk.org>`_ VTKHDF format and require ParaView 5.12 or newer for viewing. The syntax of this command is:
 
 .. code-block:: none
 
@@ -3019,14 +3115,9 @@ The following conventions apply to every NTFF command:
   solvers. MPI uses the CPU field-update backend;
 * CPU collection uses the Cython/OpenMP implementation. Accelerator surface
   state and time-domain output storage remain on the device during FDTD
-  iterations and are transferred to the host once, after the solve. CUDA and
-  OpenCL are hardware-qualified on the development server. Metal has
-  source-generation and dispatch coverage, plus a homogeneous,
-  frequency-domain KSIR integration test for execution on Apple hardware.
-  This test does not qualify symmetry completion, time-domain transforms,
-  equivalent-current transforms, or layered media on Metal. Hosted CI does
-  not run Apple GPU tests. With MPI, every surface patch is sampled by the
-  rank which owns its inside Yee sample; the neighbouring outside sample is read from
+  iterations. The solver transfers them to the host after the solve. With MPI, the
+  rank that owns the inside Yee sample collects each surface patch.
+  It reads the neighbouring outside sample from
   the normal one-cell halo. There is therefore no additional NTFF
   communication inside the FDTD iteration. Compact time histories are reduced
   and frequency-domain surface phasors are assembled on the coordinator after
@@ -3252,7 +3343,7 @@ If
     \mathbf L=\oint_S\mathbf M_s
       e^{+jk\hat{\mathbf r}\cdot(\mathbf r'-\mathbf r_0)}\,\mathrm dS',
 
-the stored range-normalized electric far field is
+the stored range-normalised electric far field is
 
 .. math::
 
@@ -3405,7 +3496,7 @@ metadata, and accumulated far-field traces on the device until finalisation.
 --------------------
 
 Associates a complete set of physical antenna ports with a frequency
-transform so that accepted power, gain, realized gain, and efficiency can be
+transform so that accepted power, gain, realised gain, and efficiency can be
 calculated:
 
 .. code-block:: none
@@ -3426,7 +3517,7 @@ Every Ramahi/KSIR command requires a closed six-face ``#ntff_surface``; this
 rule is independent of whether an eigenmode source is present. Traditionally
 a real guide extends through the domain PML and the crossed Huygens face is
 omitted, so that open surface cannot be reused for KSIR. With
-``#virtual_waveguide`` the matched continuation and source are outside the
+``matched=true`` the continuation and source are outside the
 main domain, permitting a closed KSIR or equivalent-current surface around
 the physical antenna.
 
@@ -3524,7 +3615,7 @@ component names, and both the ID and any desired components must precede
 
 The spherical radius is explicit because these commands return the actual
 finite-distance field, including all ``1/R`` and ``1/R^2`` terms. It is not a
-normalization constant.
+normalisation constant.
 
 The output file stores both ``fully_supported_lengths`` and ``valid_lengths``.
 Use the former by default: it stops before retarded propagation causes any
@@ -3560,7 +3651,7 @@ equivalent-current NTFF:
     #ntff_time_far_field_array: theta1 theta2 dtheta phi1 phi2 dphi surface_id [output_id [output1 output2 ...]]
 
 The default outputs are ``Etheta Ephi``. Any Cartesian or spherical electric
-or magnetic component may be requested. These are range-normalized far-zone
+or magnetic component may be requested. These are range-normalised far-zone
 waveforms, not finite-distance receivers, so the commands deliberately have no
 radius. If :math:`\tau=t-r/c_b`, the electric result is
 
@@ -3605,7 +3696,7 @@ symmetry-completed surfaces.
 #ntff_layered_time_far_field: and #ntff_layered_time_far_field_array:
 ---------------------------------------------------------------------
 
-Request range-normalized transient far fields from a
+Request range-normalised transient far fields from a
 ``#ntff_layered_time`` transform:
 
 .. code-block:: none
@@ -3638,7 +3729,7 @@ previously declared transform:
 
 The Cartesian and spherical component defaults match their time-domain
 counterparts. These results retain the full outgoing Green function and are
-not range normalized. Their arrays have shape ``(nfrequencies, npoints)``;
+not range normalised. Their arrays have shape ``(nfrequencies, npoints)``;
 ``npoints`` is one for these two commands.
 
 .. code-block:: none
@@ -3661,7 +3752,7 @@ The inclusive bounds and zero-increment rule are the same as for
 #ksir_far_field:
 ----------------
 
-Requests a range-normalized far field in one spherical direction:
+Requests a range-normalised far field in one spherical direction:
 
 .. code-block:: none
 
@@ -3675,7 +3766,7 @@ magnetic components may be requested. The derived outputs are
 forms are separate outputs; gprMax does not silently convert one into the
 other.
 
-For the range-normalized electric field, radiation intensity is
+For the range-normalised electric field, radiation intensity is
 
 .. math::
 
@@ -3743,7 +3834,7 @@ simulation for an unambiguous RCS result. RCS and port-normalised gain belong
 to different excitation workflows and cannot be combined in one result.
 
 Unlike the exact spherical receiver commands, ``#ksir_far_field`` has no
-radius. Each field component is the range-normalized quantity
+radius. Each field component is the range-normalised quantity
 
 .. math::
 
@@ -3780,7 +3871,7 @@ can be converted using
 The requested :math:`(\theta,\phi)` specifies the observation direction. For
 monostatic RCS it must be opposite to the incident propagation direction. For
 example, a plane wave propagating along ``+x`` is observed in backscatter at
-``theta=90`` and ``phi=180`` degrees. The far-field normalization and
+``theta=90`` and ``phi=180`` degrees. The far-field normalisation and
 engineering phase convention are also written as HDF5 attributes.
 
 .. code-block:: none
@@ -3815,8 +3906,8 @@ Request conventional equivalent-current frequency-domain far fields:
 
 ``transform_id`` must refer to ``#ntff_frequency`` or
 ``#ntff_layered_frequency``. Angles, default field
-components, range and increment rules, range normalization, derived radiation
-quantities, RCS, and antenna-port normalization are identical to the
+components, range and increment rules, range normalisation, derived radiation
+quantities, RCS, and antenna-port normalisation are identical to the
 corresponding ``#ksir_far_field`` commands. Because the underlying surface
 integral is independent, requesting both formulations on the same
 ``#ntff_surface`` provides a useful numerical cross-check.
@@ -4007,8 +4098,8 @@ An automatically generated internal identifier is reported in the log. The
 hash command defines a slab on the main 3D grid. With the Python API a slab may
 instead be added to an HSG subgrid, provided the complete slab lies inside its
 working region and does not overlap the HSG coupling or auxiliary-PML regions.
-Subgrid slabs use the CPU or CUDA solver and the subgrid's local spatial and
-temporal discretisation. Main-grid domain-decomposed MPI CPU models are also
+Subgrid slabs use the CPU, CUDA or Metal solver with the subgrid's local
+spatial and temporal discretisation. Main-grid domain-decomposed MPI CPU models are also
 supported. A slab may cross any number of rank boundaries. Its CFS grading is
 evaluated over the complete global thickness and sliced consistently between
 ranks, while each rank allocates only the PML history arrays for its local part. Consequently,

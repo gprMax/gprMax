@@ -24,30 +24,23 @@ import h5py
 import numpy as np
 import pytest
 
-try:
-    pytest.importorskip("OCC")
-except pytest.skip.Exception:
-    pytest.importorskip(
-        "OCP", reason="OpenCascade bindings (pythonocc-core or cadquery-ocp) are not installed"
-    )
+pytest.importorskip("OCP", reason="requires gprMax[cad]")
 
 from gprMax.material_database import load_material_spec
-from gprMax.toolboxes.STEPtoVoxel import (
+from gprMax.cad.io import step_parser
+from gprMax.cad.voxelization import (
     ConversionConfig,
-    _occ,
     convert_step,
     inspect_step,
-    step_parser,
     write_material_template,
 )
 
-EXAMPLE = Path(__file__).parents[2] / "gprMax" / "toolboxes" / "STEPtoVoxel" / "examples"
+EXAMPLE = Path(__file__).parents[2] / "examples" / "cad"
 
 
 def _occ_class(module, name):
-    """Return an OpenCascade class from whichever binding the toolbox uses."""
-    root = "OCC.Core" if _occ.BACKEND == "pythonocc-core" else "OCP"
-    return getattr(importlib.import_module(f"{root}.{module}"), name)
+    """Return an OpenCASCADE class from OCP."""
+    return getattr(importlib.import_module(f"OCP.{module}"), name)
 
 
 def _static(cls, name):
@@ -99,8 +92,7 @@ def _write_step_assembly(path, parts):
         set_name(shapes.AddComponent(assembly, label, location), text(name))
     shapes.UpdateAssemblies()
 
-    # The STEP reader sets the session's length unit to metres; these shapes are
-    # in millimetres.
+    # Keep both the kernel and the STEP output in millimetres.
     set_value = _static(_occ_class("Interface", "Interface_Static"), "SetCVal")
     set_value("xstep.cascade.unit", "MM")
     set_value("write.step.unit", "MM")
@@ -261,7 +253,7 @@ def test_probe_fed_patch_fills_its_area_on_70_um_cells(tmp_path):
 
 
 def test_unsplit_part_keeps_its_assembly_placement(placed_assembly):
-    parts = step_parser.main(str(placed_assembly), step_parser.ParserConfig())
+    parts = inspect_step(placed_assembly)
 
     bboxes = _bboxes_mm(parts)
     assert sorted(bboxes) == ["box", "pair_S1", "pair_S2"]
@@ -274,10 +266,7 @@ def test_unsplit_part_keeps_its_assembly_placement(placed_assembly):
 
 @pytest.mark.integration
 def test_rotation_keeps_assembly_placements(placed_assembly):
-    config = step_parser.ParserConfig(
-        enable_global_rotation=True, rotate_deg=(0.0, 0.0, 90.0), rotate_about="origin"
-    )
-    parts = step_parser.main(str(placed_assembly), config)
+    parts = inspect_step(placed_assembly, ConversionConfig(rotate_deg=(0.0, 0.0, 90.0)))
 
     # A quarter turn about z through the origin maps (x, y) to (-y, x).
     bboxes = _bboxes_mm(parts)
@@ -288,7 +277,7 @@ def test_rotation_keeps_assembly_placements(placed_assembly):
 
 @pytest.mark.integration
 def test_step_colours_are_read(placed_assembly):
-    parts = step_parser.main(str(placed_assembly), step_parser.ParserConfig())
+    parts = inspect_step(placed_assembly)
 
     colours = {part.name: part.color for part in parts}
     assert colours["box"] == pytest.approx((0.1, 0.6, 0.2), abs=1e-6)
@@ -303,7 +292,7 @@ def test_rotated_box_voxelises_to_exact_cell_centres(tmp_path):
         tmp_path / "box.stp",
         [("box", [(tuple(centre - size / 2), tuple(size))], (0, 0, 0), None)],
     )
-    config = ConversionConfig(voxel_size=(2e-3, 2e-3, 2e-3), rotate_deg=(0.0, 0.0, 30.0))
+    config = ConversionConfig(voxel_size=(2e-3, 2e-3, 2e-3), rotate_deg=(0.0, 0.0, 30.0), rotate_about="bbox")
     materials_csv = write_material_template(step_file, tmp_path / "materials.csv", config)
     _fill_materials(materials_csv)
 
@@ -344,7 +333,7 @@ def test_step_entity_labels_ignore_label_like_text(tmp_path):
     trapped.write_text(text, encoding="utf-8")
 
     def labels(path):
-        parts = step_parser.load_step_with_hierarchy(str(path), step_parser.ParserConfig())
+        parts = step_parser.load_step_with_hierarchy(str(path))
         return [(part.name, part.step_entity_id, part.name_source) for part in parts]
 
     expected = labels(original)

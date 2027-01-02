@@ -7,6 +7,7 @@ import csv
 import json
 from pathlib import Path
 
+import h5py
 import matplotlib
 
 matplotlib.use("Agg")
@@ -20,18 +21,19 @@ from gprMax.studies import _deembed_modal_responses
 SPEED_OF_LIGHT = 299_792_458.0
 GUIDE_WIDTH = 0.010
 REFERENCE_PLANE_SPACING = 0.020
+CELL_SIZE = 0.5e-3
 
 
 def build_study():
     """Return a two-port matched-guide scene and its independent-run study."""
 
-    dl = 1e-3
+    wall = 1e-3
     scene = gprMax.Scene()
-    scene.add(gprMax.Discretisation(p1=(dl, dl, dl)))
+    scene.add(gprMax.Discretisation(p1=(CELL_SIZE,) * 3))
     scene.add(gprMax.Domain(p1=(0.06, 0.010, 0.012)))
     scene.add(gprMax.PMLThickness(thickness=0))
     scene.add(gprMax.TimeWindow(time=1.2e-9))
-    scene.add(gprMax.Box(p1=(0, 0, 0), p2=(0.06, dl, 0.012), material_id="pec"))
+    scene.add(gprMax.Box(p1=(0, 0, 0), p2=(0.06, wall, 0.012), material_id="pec"))
     scene.add(
         gprMax.Box(
             p1=(0, 0.009, 0),
@@ -39,7 +41,7 @@ def build_study():
             material_id="pec",
         )
     )
-    scene.add(gprMax.Box(p1=(0, 0, 0), p2=(0.06, 0.010, dl), material_id="pec"))
+    scene.add(gprMax.Box(p1=(0, 0, 0), p2=(0.06, 0.010, wall), material_id="pec"))
     scene.add(
         gprMax.Box(
             p1=(0, 0, 0.011),
@@ -52,20 +54,13 @@ def build_study():
         scene.add(
             gprMax.EigenmodePort(
                 port=port,
-                p1=(x, dl, dl),
+                p1=(x, wall, wall),
                 p2=(x, 0.009, 0.011),
                 direction=direction,
                 modes=(1,),
                 anchors=(16.9e9, 22e9, 27e9),
+                matched={"length_cells": 28, "pml_cells": 12, "source_clearance_cells": 6},
                 plot_fields=False,
-            )
-        )
-        scene.add(
-            gprMax.VirtualWaveguide(
-                port=port,
-                length_cells=14,
-                pml_cells=6,
-                source_clearance_cells=3,
             )
         )
     excitation = gprMax.EigenmodeExcitation(
@@ -95,6 +90,14 @@ def analytical_te10(frequency):
     if np.any(frequency <= cutoff):
         raise ValueError("This validation requires propagating TE10 frequencies")
     beta = np.sqrt(np.square(2 * np.pi * frequency / SPEED_OF_LIGHT) - np.square(np.pi / GUIDE_WIDTH))
+    return np.exp(-1j * beta * REFERENCE_PLANE_SPACING)
+
+
+def yee_te10(frequency, dx, dz, dt):
+    """TE10 propagation on the measured Yee grid, with the broad wall along z."""
+    k = 2 * np.sin(np.pi * frequency * dt) / (SPEED_OF_LIGHT * dt)
+    transverse = 2 * np.sin(np.pi * dz / (2 * GUIDE_WIDTH)) / dz
+    beta = 2 * np.arcsin(dx * np.sqrt(k**2 - transverse**2) / 2) / dx
     return np.exp(-1j * beta * REFERENCE_PLANE_SPACING)
 
 
@@ -140,7 +143,7 @@ def validate_exact_network(root: Path) -> dict[str, float]:
         raise ValueError("The prescribed analytical incident basis was rejected")
 
     with (root / "analytical_matrix_deembedding.csv").open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.writer(stream)
+        writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(
             (
                 "frequency_hz",
@@ -206,7 +209,8 @@ def validate(root: Path, *, reuse: bool = False) -> dict[str, float]:
     cache = root / "_cache"
     cache.mkdir(exist_ok=True)
     aggregate = cache / "rectangular_guide_study.h5"
-    if reuse and aggregate.exists():
+    first = cache / "rectangular_guide1.h5"
+    if reuse and aggregate.exists() and first.exists():
         result = gprMax.EigenmodeStudyResult.from_hdf5(aggregate)
     else:
         scene, study = build_study()
@@ -222,6 +226,22 @@ def validate(root: Path, *, reuse: bool = False) -> dict[str, float]:
 
     frequency = result.frequency
     analytical = analytical_te10(frequency)
+    with h5py.File(first) as case:
+        if not np.allclose(case.attrs["dx_dy_dz"], CELL_SIZE, rtol=1e-8, atol=0):
+            raise ValueError("This comparison requires the 0.5 mm grid. Rerun without --reuse.")
+        dx, _, dz = case.attrs["dx_dy_dz"]
+        discrete = yee_te10(frequency, dx, dz, case.attrs["dt"])
+        tracking = case.get("eigenmode_ports/port1/mode_tracking")
+        if (
+            tracking is None
+            or tracking.attrs.get("Tracking") != "auto"
+            or not tracking.attrs.get("MidpointRefinementEnabled")
+        ):
+            raise ValueError("This comparison requires current automatic tracking. Rerun without --reuse.")
+        requested = tracking["requested_frequencies"].size
+        adaptive = tracking["adaptive_frequencies"].size
+        if not adaptive or tracking["unresolved_interval_modes"].size:
+            raise ValueError("Expected resolved midpoint refinement for this two-port guide")
     full = result.s[:, 1, 0]
     diagonal = np.diagonal(result.incident_matrix, axis1=1, axis2=2)
     diagonal_approximation = result.outgoing_matrix / diagonal[:, np.newaxis, :]
@@ -229,6 +249,7 @@ def validate(root: Path, *, reuse: bool = False) -> dict[str, float]:
     full_magnitude_error = np.abs(np.abs(full) - 1)
     approximate_magnitude_error = np.abs(np.abs(approximate) - 1)
     full_phase_error = np.abs(np.rad2deg(np.angle(full / analytical)))
+    yee_phase_error = np.abs(np.rad2deg(np.angle(full / discrete)))
     approximate_phase_error = np.abs(np.rad2deg(np.angle(approximate / analytical)))
     exact_residual = np.linalg.norm(
         np.einsum("fij,fjk->fik", result.s, result.incident_matrix) - result.outgoing_matrix,
@@ -240,6 +261,9 @@ def validate(root: Path, *, reuse: bool = False) -> dict[str, float]:
     ) / np.linalg.norm(result.outgoing_matrix, axis=(1, 2))
 
     metrics = {
+        "source_requested_anchors": requested,
+        "source_adaptive_anchors": adaptive,
+        "maximum_full_yee_phase_error_deg": float(np.max(yee_phase_error)),
         "maximum_full_magnitude_error": float(np.max(full_magnitude_error)),
         "maximum_diagonal_magnitude_error": float(np.max(approximate_magnitude_error)),
         "maximum_full_phase_error_deg": float(np.max(full_phase_error)),
@@ -261,7 +285,7 @@ def validate(root: Path, *, reuse: bool = False) -> dict[str, float]:
     metrics.update(validate_exact_network(root))
 
     with (root / "rectangular_waveguide_deembedding.csv").open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.writer(stream)
+        writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(
             (
                 "frequency_hz",
@@ -276,6 +300,7 @@ def validate(root: Path, *, reuse: bool = False) -> dict[str, float]:
                 "full_B_minus_SA_relative_residual",
                 "diagonal_B_minus_SA_relative_residual",
                 "incident_condition_number",
+                "full_yee_phase_error_deg",
             )
         )
         for values in zip(
@@ -291,6 +316,7 @@ def validate(root: Path, *, reuse: bool = False) -> dict[str, float]:
             exact_residual,
             approximate_residual,
             result.deembedding_condition_number,
+            yee_phase_error,
         ):
             writer.writerow(values)
     (root / "summary.json").write_text(
@@ -350,10 +376,15 @@ def validate(root: Path, *, reuse: bool = False) -> dict[str, float]:
     figure.savefig(root / "rectangular_waveguide_deembedding.png", dpi=200)
     plt.close(figure)
 
+    if not np.isfinite(list(metrics.values())).all():
+        raise ValueError("Non-finite TE10 validation metric")
     if metrics["maximum_full_magnitude_error"] >= 2.5e-3:
         raise ValueError("Full de-embedded TE10 magnitude exceeded the validation tolerance")
     if metrics["maximum_full_phase_error_deg"] >= 1.5:
         raise ValueError("Full de-embedded TE10 phase exceeded the validation tolerance")
+    # Bound the residual due to the ports independently of Yee grid dispersion.
+    if metrics["maximum_full_yee_phase_error_deg"] >= 0.02:
+        raise ValueError("Full de-embedded TE10 phase differs from Yee propagation by at least 0.02 degrees")
     if metrics["maximum_full_B_minus_SA_relative_residual"] >= 1e-12:
         raise ValueError("Full de-embedding did not satisfy B = S A to numerical precision")
     return metrics

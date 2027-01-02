@@ -506,10 +506,8 @@ def antenna_like_GSSI_2000(x, y, z, resolution=0.001, *, spectrum_limit=10, rota
             emit a warning; all antenna dimensions and feed gaps are preserved.
         resolution (float): Spatial resolution of the antenna model. Only
             1 mm is supported.
-        spectrum_limit: Port-spectrum cells-per-wavelength limit (default
-            10), or explicit ``"nyquist"`` for research output. The legacy
-            highly conducting materials can leave no resolved positive
-            frequency bins under the default criterion.
+        spectrum_limit: Port warning threshold in cells per wavelength
+            (default 10). Use ``"nyquist"`` to silence the warning.
         rotation (int): Counterclockwise rotation in degrees viewed from +z
             towards the x-y plane: 0 (default), 90, 180 or 270. Rotates the
             whole antenna about its placement point, including both feeds

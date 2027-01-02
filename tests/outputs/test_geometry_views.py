@@ -364,6 +364,17 @@ class TestSourceAndReceiverComment:
         assert meta.source_ids == ["hd", "md", "vs", "tl", "frill", "network"]
         assert meta.source_types == ["_FakeSource"] * 6
 
+    def test_directed_terminal_covers_all_edges(self, make_metadata, make_view_grid):
+        grid = make_view_grid(dl=DL_ANISO)
+        source = _FakeSource("feed", coord=(1, 2, 3))
+        source.polarisation = "y"
+        source.span = -3
+        grid.voltagesources = [source]
+        meta = make_metadata(grid=grid)
+        assert meta.source_geometry_bounds[0][2:4] == pytest.approx(
+            [2 * DL_ANISO[1], 5 * DL_ANISO[1]]
+        )
+
     def test_point_sources_have_typed_box_geometry(self, make_metadata, make_view_grid):
         g = make_view_grid(dl=DL_ANISO)
         g.hertziandipoles = [_FakeSource("src", coord=(1, 2, 3))]

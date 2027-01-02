@@ -4,12 +4,9 @@
 Numerical comparisons
 *********************
 
-This section compares gprMax FDTD results with independent numerical solvers.
-These studies are not analytical validation: neither calculation is treated
-as ground truth, and differences include the effects of meshes, conductor
-representations, ports, and the underlying numerical methods. Exact and
-semi-analytical comparisons are kept separately in
-:ref:`Analytical comparisons <analytical-comparisons>`.
+The studies below compare gprMax FDTD with independent numerical solvers.
+See :ref:`Analytical comparisons <analytical-comparisons>` for tests against
+exact and semi-analytical solutions.
 
 MATLAB Antenna Toolbox suite
 ============================

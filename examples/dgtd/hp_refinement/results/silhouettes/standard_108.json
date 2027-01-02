@@ -1,0 +1,100 @@
+{
+  "targets": {
+    "mesh": {
+      "backend": "CUDA",
+      "triangles": 9666,
+      "orders": {
+        "free_space": {
+          "P2": 1430
+        },
+        "soil": {
+          "P2": 8236
+        }
+      },
+      "dt": 1.7815314572267495e-12,
+      "integration_dt": 2.2269143215334368e-13,
+      "samples": 60623,
+      "mesh": "1f55a2c778dc8f04a7f27751636e79397abdcdb62f85a5b710328c0fa0bfa97c",
+      "loop_s": 135.73355173319578,
+      "total_s": 144.6731792986393,
+      "refinement_s": 6.064723812043667
+    },
+    "joint": {
+      "backend": "CUDA",
+      "triangles": 2952,
+      "orders": {
+        "free_space": {
+          "P2": 669,
+          "P3": 191,
+          "P4": 10
+        },
+        "soil": {
+          "P2": 1060,
+          "P3": 686,
+          "P4": 322,
+          "P5": 14
+        }
+      },
+      "dt": 1.7815314572267495e-12,
+      "integration_dt": 2.2269143215334368e-13,
+      "samples": 60623,
+      "mesh": "6a4bf819fc6b4f9ffe070fc55ce50f85e83704976326727f7a23e7039d3bb605",
+      "loop_s": 48.75852543115616,
+      "total_s": 76.9707563444972,
+      "refinement_s": 23.859542172402143,
+      "decision": "accepted",
+      "reference": "1f55a2c778dc8f04a7f27751636e79397abdcdb62f85a5b710328c0fa0bfa97c",
+      "calibration": "measured",
+      "calibration_s": 2.814427435398102,
+      "selected_ceiling": 5,
+      "trial_orders": {
+        "P3": [
+          0,
+          1800,
+          2242
+        ],
+        "P4": [
+          0,
+          1724,
+          889,
+          371
+        ],
+        "P5": [
+          0,
+          1729,
+          877,
+          332,
+          14
+        ]
+      },
+      "hp_p3_eligible": 8714,
+      "hp_p3_reason": "feasible",
+      "hp_p3_work_ratio": 0.7585370471486448,
+      "hp_p4_eligible": 7931,
+      "hp_p4_reason": "feasible",
+      "hp_p4_time_ratio": 0.524842675795179,
+      "hp_p4_work_ratio": 0.6231704600197836,
+      "hp_p5_eligible": 3278,
+      "hp_p5_reason": "feasible",
+      "hp_p5_time_ratio": 0.5149005847953216,
+      "hp_p5_work_ratio": 0.6138748547648272,
+      "hp_p6_eligible": 0,
+      "hp_time_ratio": 0.5149005847953216,
+      "hp_work_ratio": 0.6138748547648272
+    },
+    "relative_l2": 0.00015430864607831086
+  },
+  "comparison": {
+    "threads": 2,
+    "max_order": 6,
+    "extended": false,
+    "domain_cm": [
+      120,
+      64
+    ],
+    "window_ns": 108.0,
+    "loop_s_saved_percent": 64.07776499726596,
+    "total_s_saved_percent": 46.79680316860145,
+    "estimated_break_even_ns": 23.93148067980661
+  }
+}

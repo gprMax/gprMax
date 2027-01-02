@@ -137,6 +137,7 @@ class KSIRComponentSurface:
     physical_lower: npt.NDArray[np.floating]
     physical_upper: npt.NDArray[np.floating]
     faces: Tuple[KSIRSurfaceFace, ...]
+    grid_origin: Tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     @property
     def centre(self) -> npt.NDArray[np.floating]:
@@ -198,6 +199,7 @@ def _build_face(
     upper: npt.NDArray[np.int64],
     spacing: npt.NDArray[np.floating],
     field_shape: Tuple[int, int, int],
+    grid_origin: npt.NDArray[np.floating],
 ) -> KSIRSurfaceFace:
     real_dtype = spacing.dtype
     offsets = np.asarray(COMPONENT_OFFSETS[component], dtype=real_dtype)
@@ -254,7 +256,7 @@ def _build_face(
         outside_indices=_readonly(outside_indices),
         inside_flat_indices=_readonly(inside_flat),
         outside_flat_indices=_readonly(outside_flat),
-        patch_positions=_readonly(patch_positions),
+        patch_positions=_readonly(patch_positions + grid_origin),
         area_weights=_readonly(area_weights),
         normal_spacing=float(spacing[normal_axis]),
         field_shape=field_shape,
@@ -269,6 +271,7 @@ def build_component_surface(
     field_shape: Sequence[int],
     *,
     excluded_faces: Sequence[str] = (),
+    grid_origin: Sequence[float] = (0.0, 0.0, 0.0),
     real_dtype=None,
 ) -> KSIRComponentSurface:
     """Build a KSIR surface for one Yee field component.
@@ -303,6 +306,9 @@ def build_component_surface(
     if real_dtype.kind != "f":
         raise ValueError("real_dtype must be a floating-point dtype")
     spacing = _triplet("grid_spacing", grid_spacing, real_dtype)
+    origin = _triplet("grid_origin", grid_origin, real_dtype)
+    if not np.isfinite(origin).all():
+        raise ValueError("grid_origin must contain three finite coordinates")
     shape_array = _index_triplet("field_shape", field_shape)
     if np.any(upper_array <= lower_array):
         raise ValueError("upper bounds must be greater than lower bounds on every axis")
@@ -315,7 +321,7 @@ def build_component_surface(
 
     shape_tuple = tuple(int(value) for value in shape_array)
     faces = tuple(
-        _build_face(component, face_id, lower_array, upper_array, spacing, shape_tuple)
+        _build_face(component, face_id, lower_array, upper_array, spacing, shape_tuple, origin)
         for face_id in FACES
         if face_id not in excluded
     )
@@ -331,8 +337,9 @@ def build_component_surface(
         upper=tuple(int(value) for value in upper_array),
         grid_spacing=tuple(float(value) for value in spacing),
         field_shape=shape_tuple,
-        physical_lower=_readonly(physical_lower),
-        physical_upper=_readonly(physical_upper),
+        grid_origin=tuple(float(value) for value in origin),
+        physical_lower=_readonly(physical_lower + origin),
+        physical_upper=_readonly(physical_upper + origin),
         faces=faces,
     )
 
@@ -344,6 +351,7 @@ def build_all_component_surfaces(
     field_shape: Sequence[int],
     *,
     excluded_faces: Sequence[str] = (),
+    grid_origin: Sequence[float] = (0.0, 0.0, 0.0),
     real_dtype=None,
 ) -> Mapping[str, KSIRComponentSurface]:
     """Build surfaces for all six Cartesian field components."""
@@ -357,6 +365,7 @@ def build_all_component_surfaces(
             grid_spacing,
             field_shape,
             excluded_faces=excluded_faces,
+            grid_origin=grid_origin,
             real_dtype=real_dtype,
         )
     return surfaces

@@ -51,10 +51,33 @@ def load_cst(path: Path) -> dict[float, tuple[np.ndarray, np.ndarray]]:
     return cuts
 
 
+def load_cst_references():
+    """Use the archived principal cuts when the two full CST exports are absent."""
+    if CST_FEM_PATH.exists() or CST_FIT_PATH.exists():
+        return load_cst(CST_FEM_PATH), load_cst(CST_FIT_PATH)
+
+    table = np.genfromtxt(CSV_PATH, delimiter=",", names=True)
+    theta = table["theta_deg"]
+    if not np.array_equal(theta, np.arange(181)):
+        raise ValueError(f"Expected CST angles from 0 to 180 degrees in {CSV_PATH}")
+
+    def cuts(solver):
+        result = {}
+        for phi in ALL_PHI_CUTS_DEG:
+            values = table[f"cst_{solver}_phi{phi:g}_directivity_dbi"]
+            if not np.isfinite(values).all():
+                raise ValueError(f"Invalid CST {solver} data for phi={phi:g} in {CSV_PATH}")
+            result[phi] = (theta, values)
+        return result
+
+    print(f"Read CST principal cuts from {CSV_PATH}")
+    return cuts("fem"), cuts("fit")
+
+
 def load_gprmax(
     path: Path = GPRMAX_PATH,
-) -> tuple[float, dict[float, tuple[np.ndarray, np.ndarray]]]:
-    """Return the nearest stored frequency and requested gprMax phi cuts."""
+) -> tuple[float, float | None, dict[float, tuple[np.ndarray, np.ndarray]]]:
+    """Read the frequency, radiation efficiency and principal cuts for the comparison."""
 
     band_path = "ntff/patch_surface/frequency/patch_farfield_band"
     with h5py.File(path, "r") as output:
@@ -69,6 +92,12 @@ def load_gprmax(
             )
 
         far_field = band["far_field/full_sphere"]
+        radiation_efficiency = far_field.get("fields/radiation_efficiency")
+        efficiency = (
+            float(radiation_efficiency[frequency_index])
+            if radiation_efficiency is not None
+            else None
+        )
         theta_all = np.asarray(far_field["theta"], dtype=np.float64)
         phi_all = np.asarray(far_field["phi"], dtype=np.float64)
         directivity_all = np.asarray(
@@ -81,7 +110,7 @@ def load_gprmax(
             directivity = directivity_all[selected]
             order = np.argsort(theta)
             cuts[phi] = (theta[order], directivity[order])
-    return frequency, cuts
+    return frequency, efficiency, cuts
 
 
 def cut_metrics(
@@ -121,7 +150,7 @@ def write_csv(
     gprmax_cuts: dict[float, tuple[np.ndarray, np.ndarray]],
 ) -> None:
     with CSV_PATH.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.writer(stream)
+        writer = csv.writer(stream, lineterminator="\n")
         header = ["theta_deg"]
         for phi in ALL_PHI_CUTS_DEG:
             label = f"phi{phi:g}"
@@ -356,9 +385,8 @@ def main() -> int:
         help="gprMax HDF5 output; defaults to the input model's output basename",
     )
     args = parser.parse_args()
-    cst_fem_cuts = load_cst(CST_FEM_PATH)
-    cst_fit_cuts = load_cst(CST_FIT_PATH)
-    stored_frequency, gprmax_cuts = load_gprmax(args.gprmax_output)
+    cst_fem_cuts, cst_fit_cuts = load_cst_references()
+    stored_frequency, efficiency, gprmax_cuts = load_gprmax(args.gprmax_output)
     print(f"Read gprMax output: {args.gprmax_output.resolve()}")
     reference_theta = cst_fem_cuts[PHI_CUTS_DEG[0]][0]
 
@@ -366,6 +394,7 @@ def main() -> int:
         "gprmax_output_file": args.gprmax_output.name,
         "requested_frequency_hz": FREQUENCY_HZ,
         "gprmax_stored_frequency_hz": stored_frequency,
+        "gprmax_radiation_efficiency": efficiency,
         "comparison_floor_dbi": COMPARISON_FLOOR_DBI,
         "main_beams": {"phi_cuts": {}, "full_planes": {}},
         "cuts": {},

@@ -27,16 +27,13 @@ correctly uses waveformvalues_wholedt for resistance == 0 (see the `if
 self.resistance != 0: ... else: Ex[...] = -1 * self.waveformvalues_wholedt[...]`
 branch there).
 
-Uses pycuda's gpuarray.to_gpu (monkeypatched to a no-op passthrough) so this
-exercises the actual "cuda" solver branch of htod_src_arrays() without
-requiring a live CUDA device/context - portable to machines without a GPU,
-while still covering the exact code path the bug was in (not just the
-CPU-only array-prep logic in isolation).
+The CPU test exercises the CUDA branch of htod_src_arrays(). A stand-in
+for the device transfer exposes the packed arrays without requiring PyCUDA.
 """
-import numpy as np
-import pytest
+import sys
+from types import ModuleType, SimpleNamespace
 
-pytest.importorskip("pycuda")
+import numpy as np
 
 import gprMax.config as config
 import gprMax.sources as sources_mod
@@ -74,14 +71,15 @@ class _PassthroughGPUArray:
 
 
 def test_voltage_source_uses_wholedt_for_hard_source_and_halfdt_for_soft_source(monkeypatch):
-    import pycuda.gpuarray as gpuarray
-
-    monkeypatch.setattr(gpuarray, "to_gpu", lambda ary: _PassthroughGPUArray(ary))
+    pycuda = ModuleType("pycuda")
+    pycuda.gpuarray = ModuleType("pycuda.gpuarray")
+    pycuda.gpuarray.to_gpu = _PassthroughGPUArray
+    monkeypatch.setitem(sys.modules, "pycuda", pycuda)
+    monkeypatch.setitem(sys.modules, "pycuda.gpuarray", pycuda.gpuarray)
     monkeypatch.setattr(
-        config, "sim_config", type("_SC", (), {})()
+        config, "sim_config",
+        SimpleNamespace(general={"solver": "cuda"}, dtypes={"float_or_double": np.float64}),
     )
-    config.sim_config.general = {"solver": "cuda"}
-    config.sim_config.dtypes = {"float_or_double": np.float64}
 
     hard = VoltageSource(resistance=0, halfdt=np.full(5, 111.0), wholedt=np.full(5, 222.0))
     soft = VoltageSource(resistance=75.0, halfdt=np.full(5, 333.0), wholedt=np.full(5, 444.0))

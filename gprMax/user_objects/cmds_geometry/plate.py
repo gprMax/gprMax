@@ -38,6 +38,8 @@ class Plate(GeometryUserObject):
         material_ids: two material identifiers for the plate's tangential
             directions: y/z for a yz-plane plate, x/z for an xz-plane plate,
             or x/y for an xy-plane plate.
+        tag: In 3D DGTD, name a rectangular terminal gap. Omit material_id
+            and material_ids so the plate inherits the surrounding medium.
     """
 
     @property
@@ -50,11 +52,18 @@ class Plate(GeometryUserObject):
             "material_ids",
             "p1",
             "p2",
+            "tag",
         }
     )
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
+
+    def declared_geometry_tags(self) -> tuple[str, ...]:
+        """Reject DGTD sheet tags before allocating a Yee volume tag map."""
+        if self.kwargs.get("tag") is not None:
+            raise ValueError("A tagged Plate requires a 3D DGTD region")
+        return ()
 
     def build(self, grid: FDTDGrid):
         try:
@@ -137,7 +146,6 @@ class Plate(GeometryUserObject):
             grid,
             materialsrequested,
             geometry=self.params_str(),
-            cell_volume=False,
             directional="material_id" not in self.kwargs,
             directional_count=2,
         )
@@ -145,7 +153,17 @@ class Plate(GeometryUserObject):
         occupied = 0
 
         # yz-plane plate
-        if xs == xf:
+        if hasattr(materials[0], "surface_impedance_id"):
+            from itertools import product
+
+            from gprMax.impedance_traces import register_sheet_faces
+
+            normal = next(i for i in range(3) if p1[i] == p2[i])
+            spans = (range(lo, max(hi, lo + 1)) for lo, hi in zip(p1, p2))
+            occupied = register_sheet_faces(
+                grid, materials[0].surface_impedance_id, ((normal, *cell) for cell in product(*spans))
+            )
+        elif xs == xf:
             # Isotropic case
             if len(materials) == 1:
                 numIDx = numIDy = numIDz = materials[0].numID

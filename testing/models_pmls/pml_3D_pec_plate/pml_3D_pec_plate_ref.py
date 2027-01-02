@@ -25,7 +25,7 @@ waveform = gprMax.Waveform(wave_type="gaussiandotnorm", amp=1, freq=9.42e9, id="
 hertzian_dipole = gprMax.HertzianDipole(
     polarisation="z", p1=(0.088, 0.088, 0.089), waveform_id="mypulse"
 )
-rx = gprMax.Rx(p1=(0.113, 0.189, 0.088))
+rx = gprMax.Rx(id="plate_corner", p1=(0.113, 0.189, 0.088))
 
 plate = gprMax.Plate(p1=(0.088, 0.088, 0.088), p2=(0.113, 0.188, 0.088), material_id="pec")
 
@@ -44,7 +44,7 @@ gv2 = gprMax.GeometryView(
     output_type="f",
 )
 
-pml = gprMax.PMLProps(formulation="HORIPML", thickness=10)
+pml = gprMax.PMLFormulation(formulation="HORIPML")
 
 # Parameters from http://dx.doi.org/10.1109/TAP.2018.2823864
 pml_cfs = gprMax.PMLCFS(
@@ -63,7 +63,7 @@ pml_cfs = gprMax.PMLCFS(
 )
 
 scene = gprMax.Scene()
-title = gprMax.Title(name=fn.with_suffix("").name + "_ref")
+title = gprMax.Title(name=fn.stem)
 scene.add(title)
 scene.add(domain)
 scene.add(dxdydz)
@@ -72,6 +72,8 @@ scene.add(tssf)
 scene.add(waveform)
 scene.add(hertzian_dipole)
 scene.add(rx)
+scene.add(plate)
+scene.add(gprMax.PMLThickness(thickness=10))
 # scene.add(gv1)
 # scene.add(gv2)
 
@@ -79,4 +81,4 @@ scene.add(pml)
 scene.add(pml_cfs)
 
 # Run model
-gprMax.run(scenes=[scene], geometry_only=False, outputfile=fn)
+gprMax.run(scenes=[scene], outputfile=fn.with_suffix(""), cpu_precision="double")

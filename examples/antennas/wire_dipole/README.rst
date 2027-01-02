@@ -6,8 +6,8 @@ This directory keeps alternative feeds for the same 150 mm wire dipole close
 together:
 
 ``antenna_wire_dipole_fs.in`` and ``antenna_wire_dipole_fs.py``
-    Equivalent input methods for a 50 Ohm, one-cell resistive voltage source
-    with a coincident receiver port. This is the recommended example. The HDF5
+    Both models use a 50 Ω resistive voltage source across a one-cell gap.
+    The source records its own terminal response. The HDF5
     ``/ports/feed`` group directly contains its frequency axis, corrected
     complex ``S11``, ``Zin``, and ``Yin``.
 

@@ -18,9 +18,11 @@
 """Configuration and smoke tests for the standalone benchmark modules."""
 
 import itertools
+import runpy
 from pathlib import Path
 from types import SimpleNamespace
 
+import gprMax
 from testing.benchmarking import bench_simple, benchmark_layered_ntff
 from testing.benchmarking import benchmark_metal as metal_benchmark
 
@@ -75,6 +77,21 @@ def test_simple_benchmark_builds_the_requested_matrix_without_running():
     assert len(scenes) == 4
     assert all(scene.single_use_objects for scene in scenes)
     assert all(scene.grid_objects for scene in scenes)
+
+
+def test_pml_comparison_includes_the_plate_in_every_model(monkeypatch):
+    folder = Path(__file__).parents[1] / "testing/models_pmls/pml_3D_pec_plate"
+    runs = []
+    monkeypatch.setattr(gprMax, "run", lambda **kwargs: runs.append(kwargs))
+    for suffix, count in (("", 5), ("_ref", 1)):
+        script = folder / f"pml_3D_pec_plate{suffix}.py"
+        model = runpy.run_path(str(script))
+        run = runs[-1]
+        assert run["outputfile"] == script.with_suffix("")
+        assert len(run["scenes"]) == count
+        assert all(model["plate"] in scene.geometry_objects for scene in run["scenes"])
+        # The expanded reference shifts the entire experiment by 75 mm.
+        assert model["rx"].id == "plate_corner"
 
 
 def test_metal_benchmark_uses_current_python_api_backend_options():

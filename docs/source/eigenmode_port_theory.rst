@@ -1,17 +1,22 @@
 .. _eigenmode-theory:
 
-*********************************************
-Eigenmode ports: theory and numerical methods
-*********************************************
+**********************
+Eigenmode port theory
+**********************
 
-A broadband port needs a field pattern for each channel at each frequency.
-During setup, a finite-difference frequency-domain (FDFD) solve gives the
-electric and magnetic fields on the same staggered grid as the time-domain
-model. Their relative magnitude and phase determine both the wave the port
-launches and how its monitor separates incident from outgoing waves.
+On a Yee grid, the source and monitor use the same transverse electric
+and magnetic fields. A finite-difference frequency-domain (FDFD) solve on the sampled
+cross-section gives those fields at each anchor. Their relative phase
+and magnitude determine both the launched waveform and the separation
+of incident and outgoing waves.
 
-The `published HTML guide <https://docs.gprmax.com/en/latest/eigenmode_port_theory.html>`_
-renders the equations and cross-references in full.
+Choose the scalar or vector eigenproblem for your model. For the signs
+of phase and attenuation, see :ref:`eigenmode-conventions`. For the
+power normalisation and scattering data in a run, compare
+:ref:`eigenmode-power` with :ref:`eigenmode-results`. The
+:doc:`eigenmode_port` guide includes complete Python models. For a
+:ref:`DGTD port <dgtd-eigenmode-port>`, see the finite-element aperture
+equations in :doc:`DGTD_theory`.
 
 .. contents:: On this page
    :local:
@@ -20,7 +25,7 @@ renders the equations and cross-references in full.
 Waveguide cross-section and frequency conventions
 =================================================
 
-gprMax uses two finite-difference frequency-domain eigenmode solvers:
+The dimension of the cross-section determines the eigenproblem.
 
 .. list-table::
    :class: api-parameters
@@ -30,10 +35,10 @@ gprMax uses two finite-difference frequency-domain eigenmode solvers:
      - Modal cross-section
      - Solver
    * - 2D TM or TE
-     - One physical transverse coordinate
+     - :ref:`One physical transverse coordinate <eigenmode-scalar-operator>`
      - ``FDFD_1D_mode_solver``
    * - 3D
-     - Two physical transverse coordinates
+     - :ref:`Two physical transverse coordinates <eigenmode-vector-operator>`
      - ``FDFD_2D_mode_solver``
 
 Both solvers operate directly on component-sampled Yee grids, accept complex
@@ -104,8 +109,10 @@ electric and magnetic conductivity, including static electric conductivity
 in dispersive media. Bulk material poles and their associated Drude or
 inclusive conductivity terms are still evaluated from their analytic
 physical-frequency response, rather than the exact FDTD ADE transfer.
-Dispersive materials therefore retain a time-discretization mismatch in
+Dispersive materials therefore retain a time-discretisation mismatch in
 their pole response that should be checked by convergence.
+
+.. _eigenmode-scalar-operator:
 
 Scalar eigenproblem for a 2D model
 ==================================
@@ -115,8 +122,8 @@ by eigenmode sources in gprMax 2D TM and TE domains.
 
 .. _eigenmode-1d-coordinates:
 
-1D Coordinates and Yee Shapes
------------------------------
+1D coordinates and Yee grid shapes
+----------------------------------
 
 The local basis is ``(t, a, w)``:
 
@@ -162,8 +169,8 @@ The TM reduction solves the node-sampled scalar field ``E_a`` and reconstructs
 ``H_a`` and reconstructs ``E_t`` and ``E_w``. No derivative is taken through
 gprMax's artificial one-cell TM or two-cell TE invariant-axis thickness.
 
-1D Inputs
----------
+1D solver inputs
+----------------
 
 The constructor signature is:
 
@@ -192,6 +199,7 @@ The constructor signature is:
        fdtd_dt=None,
        propagation_spacing=None,
        surface_boundary=None,
+       mode_solver="cpu",
    )
 
 ``frequency``
@@ -221,9 +229,15 @@ The constructor signature is:
     also interpreted as constraints.
 
 ``guess``
-    Optional ARPACK shift. If omitted, the solver derives a shift from the
+    Optional spectral shift. If omitted, the solver derives a shift from the
     largest finite bulk material magnitude, before SIBC adds surface
     admittance to the electric coefficients. SIBC remains in the eigenproblem.
+
+``mode_solver``
+    Use the CPU by default. The :ref:`CUDA and Metal solvers <eigenmode-port-cuda>`
+    use the same scalar operator and shift. For a constant mode exactly
+    at the bulk shift, all paths move the shift away from the pole
+    before inverse iteration.
 
 ``artificial_pec_masks``
     Three masks for the native electric components in local ``(t, a, w)``
@@ -244,30 +258,33 @@ The constructor signature is:
     metres. Enables conversion from the longitudinal difference symbol to
     the phase propagation constant. See :ref:`eigenmode-frequency-symbols`.
 
-1D Eigenproblem and Constraints
+1D eigenproblem and constraints
 -------------------------------
 
 The solver constructs a node-to-cell difference operator ``D_nc`` and its
-negative adjoint:
+negative adjoint. Both use the spatial step ``dt`` in metres and the
+:ref:`discrete wavenumber <eigenmode-frequency-symbols>` for normalization.
 
 .. code-block:: text
 
    D_nc : node fields -> cell fields
    D_cn = -D_nc.H : cell fields -> node fields
 
-Both operators are normalised by ``k0 * dt``. For TM, the scalar eigenproblem
-is assembled on the ``E_a`` nodes:
+Each ordinary difference is divided by ``operator_k0 * dt``. The Ampère
+operator ``D_AMPERE`` starts as a copy of ``D_cn``. On a surface-impedance
+wall it uses the clipped circulation, while Faraday's law retains
+``D_nc``. The TM eigenproblem acts on the ``E_a`` nodes.
 
 .. code-block:: text
 
-   A_TM = -mu_t [D_cn inv(mu_w) D_nc + eps_a]
+   A_TM = -mu_t [D_AMPERE inv(mu_w) D_nc + eps_a]
    A_TM E_a = lambda E_a
 
 For TE, it is assembled on the ``H_a`` cells:
 
 .. code-block:: text
 
-   A_TE = -eps_t [D_nc inv(eps_w) D_cn + mu_a]
+   A_TE = -eps_t [D_nc inv(eps_w) D_AMPERE + mu_a]
    A_TE H_a = lambda H_a
 
 In both cases:
@@ -276,11 +293,11 @@ In both cases:
 
    operator_neff = sqrt(-lambda)
 
-gprMax uses ``exp(+j*omega*t - j*beta*w)``. The square-root branch is
-therefore chosen with ``Re(operator_neff) >= 0``. For a passive mode
-``Im(operator_neff) <= 0``; a purely evanescent mode uses the negative-imaginary
-branch so that it decays in positive ``w``. The public ``complex_neff`` is
-then recovered as described in :ref:`eigenmode-frequency-symbols`.
+The solver selects the initial square root and checks the direction of
+real power after reconstructing the fields. A purely evanescent mode
+decays in positive ``w``. See :ref:`eigenmode-conventions` for the sign
+choice and :ref:`eigenmode-frequency-symbols` for the conversion to
+``complex_neff``.
 
 PEC constraints remove electric scalar degrees of freedom from the TM
 problem, while PMC constraints remove magnetic scalar degrees of freedom from
@@ -290,7 +307,7 @@ After the reduced sparse eigenproblem is solved, the eigenvectors are expanded
 back to their full node or cell arrays and every constrained field component
 is explicitly zeroed.
 
-1D Field Reconstruction
+1D field reconstruction
 -----------------------
 
 For TM, the selected ``E_a`` eigenvector gives:
@@ -305,13 +322,13 @@ For TE, the selected ``H_a`` eigenvector gives:
 .. code-block:: text
 
    E_t = eta0 operator_neff H_a / eps_t
-   E_w = -i eta0 inv(eps_w) D_cn H_a
+   E_w = -i eta0 inv(eps_w) D_AMPERE H_a
 
 The other three field components are identically zero for the selected 2D
-polarization. The reconstructed electric fields are in V/m and magnetic
+polarisation. The reconstructed electric fields are in V/m and magnetic
 fields are in A/m.
 
-1D Normalisation and Phase Alignment
+1D normalization and phase alignment
 ------------------------------------
 
 Each propagating mode is normalised to one watt per metre of invariant-axis
@@ -336,8 +353,8 @@ reconstructed before normalisation. Each complex mode is then phase-rotated
 to a deterministic real-profile convention used for tracking and, for a
 propagating source anchor, FDTD injection.
 
-1D gprMax Integration
----------------------
+Applying the 1D solution to a port
+----------------------------------
 
 ``EigenmodeSource`` samples component materials from the mode's live invariant
 layer, supplies the corresponding PEC/PMC masks, and maps the returned line
@@ -350,6 +367,8 @@ Modes are selected using the same shift-invert convention as the full-vector
 2D solver. ``plot_fields`` writes one row per computed mode with line plots of
 all three active fields, including their node- or cell-sampled locations.
 
+.. _eigenmode-vector-operator:
+
 Full-vector eigenproblem for a 3D model
 =======================================
 
@@ -359,8 +378,8 @@ coordinates.
 
 .. _eigenmode-2d-coordinates:
 
-2D Coordinates and Yee Shapes
------------------------------
+2D coordinates and Yee grid shapes
+----------------------------------
 
 The solver works in a local coordinate system rather than the global gprMax
 ``x``, ``y`` and ``z`` axes:
@@ -438,8 +457,8 @@ longitudinal fields ``E_w`` and ``H_w`` are still reconstructed because they
 are part of the full-vector mode solution, but the TF/SF correction kernels use
 only the tangential/transverse modal components.
 
-2D Inputs
----------
+2D solver inputs
+----------------
 
 The constructor signature is:
 
@@ -469,14 +488,15 @@ The constructor signature is:
        fdtd_dt=None,
        propagation_spacing=None,
        pmc_edges=(),
+       mode_solver="cpu",
    )
 
 ``frequency``
-    Source frequency in Hz.
+    Modal solve frequency in Hz.
 
 ``du``, ``dv``
-    Local transverse cell sizes in metres. The solver normalises finite-
-    difference operators by ``k0 * du`` and ``k0 * dv``.
+    Local transverse cell sizes in metres. The solver normalises finite
+    differences by ``operator_k0 * du`` and ``operator_k0 * dv``.
 
 ``mode_index``
     Zero-based modal index requested by the caller. The solver computes
@@ -498,9 +518,13 @@ The constructor signature is:
     interpreted as PMC.
 
 ``guess``
-    Optional ARPACK shift. If omitted, the solver chooses a conservative shift
+    Optional spectral shift. If omitted, the solver chooses a conservative shift
     from the largest finite bulk material magnitude, before SIBC adds surface
     admittance to the electric coefficients. SIBC remains in the eigenproblem.
+
+``mode_solver``
+    Select ``"cpu"``, ``"cuda"`` or ``"metal"`` for the aperture eigensolve. The
+    :ref:`time-stepping device <eigenmode-port-cuda>` is independent.
 
 ``surface_boundary``
     Optional compiled impedance-volume boundary. See :doc:`impedance_surfaces`
@@ -526,7 +550,7 @@ The constructor signature is:
     metres. Enables conversion from the longitudinal difference symbol to
     the phase propagation constant. See :ref:`eigenmode-frequency-symbols`.
 
-2D Array Ordering
+2D array ordering
 -----------------
 
 All component arrays are flattened with Fortran order:
@@ -592,7 +616,7 @@ The physics is carried by removed/constrained degrees of freedom, not by the
 placeholder value. Large finite values such as ``1e8`` or ``1e10`` are ordinary
 finite material values and are intentionally not treated as PEC.
 
-2D Eigenproblem
+2D eigenproblem
 ---------------
 
 The solver constructs rectangular sparse derivative matrices between true Yee
@@ -614,11 +638,8 @@ and their adjoint magnetic-grid counterparts:
    DHU_HW_TO_HU = -DEU_EV_TO_HW.H
    DHV_HW_TO_HV = -DEV_EU_TO_HW.H
 
-The transverse electric field vector is:
-
-.. code-block:: python
-
-   Euv = [E_u, E_v]^T
+Stack the transverse electric samples as a column vector
+:math:`E_{uv} = [E_u, E_v]^T`.
 
 The solver forms the standard full-vector FDFD ``P`` and ``Q`` matrices and
 solves:
@@ -638,19 +659,17 @@ Here :math:`P` maps transverse magnetic samples to electric rows and
 :math:`Q` maps electric samples to magnetic rows. Their product acts on
 the electric field. Restricting the product to the free electric unknowns
 gives the operator :math:`A` used in :ref:`tracking-anchor-residuals`.
-The branch follows ``exp(+j*omega*t - j*beta*w)``:
-``Re(operator_neff) >= 0`` and ``Im(operator_neff) <= 0`` for passive forward
-propagation. When the real part is zero, the negative-imaginary branch gives
-evanescent decay in positive ``w``. The public ``complex_neff`` is then
-recovered as described in :ref:`eigenmode-frequency-symbols`.
+The vector solver checks the same :ref:`phase and power conventions
+<eigenmode-conventions>` as the scalar solver. It recovers the public
+``complex_neff`` as described in :ref:`eigenmode-frequency-symbols`.
 
 A field concentrated near a conductor may be a physical wall mode.
 The checks in :ref:`tracking-anchor-residuals` evaluate its discrete field
 equations, and :doc:`eigenmode_tracking_theory` describes how mesh and window
 comparisons test its sensitivity to the port cross-section.
 
-2D Degree-of-Freedom Reduction
-------------------------------
+Eliminating constrained degrees of freedom
+------------------------------------------
 
 PEC constraints are applied by removing constrained transverse electric degrees
 of freedom from the eigenproblem:
@@ -661,7 +680,7 @@ of freedom from the eigenproblem:
 
 Removing electric samples does not, in general, justify setting their paired
 transverse magnetic samples to zero. Write :math:`s=i n_{\mathrm{op}}` and use
-the solver's normalized transverse magnetic vector :math:`h`, so that the
+the solver's normalised transverse magnetic vector :math:`h`, so that the
 unconstrained equations are :math:`s e=P h` and :math:`s h=Q e`. Split magnetic
 samples into :math:`a`, whose paired transverse electric update is live, and
 :math:`c`, whose paired electric sample is PEC. The latter have no live Ampere
@@ -684,7 +703,7 @@ electric operator is therefore
 
 For conventional voxel PEC walls the forcing :math:`P_{ca}Q_a` vanishes on the
 free electric columns, and the usual sparse product suffices. Otherwise the
-solver applies this Schur complement through a sparse factorization of
+solver applies this Schur complement through a sparse factorisation of
 :math:`P_{cc}`. With spectral shift :math:`\lambda_{\rm shift}`, shift-invert iteration factors the sparse block system
 
 .. math::
@@ -703,9 +722,20 @@ degrees of freedom.
 
 When the reduced matrix has only one more degree of freedom than the requested
 mode count, the solver uses a dense eigensolve because ARPACK requires
-``k < N - 1``. Larger systems use shift-invert ARPACK and retry with a
+``k < N - 1``. For larger systems the default CPU path uses shift-invert
+ARPACK and retries with a
 roundoff-scale shift perturbation if the original shift produces a singular
-factorisation. The reduced eigenvectors are then expanded back to the full
+factorisation.
+
+With ``mode_solver="cuda"`` or ``"metal"``, the block system above has an identity
+mass matrix on the free electric rows and zeros on the static rows.
+The :ref:`GPU solver <dgtd-cuda-modes>` iterates on the electric
+unknowns and recovers the static variables through the shifted solve.
+It selects the roots nearest the requested shift and checks both the
+mixed equations and the reduced Yee residual. A scalar line problem
+has no static block.
+
+The reduced eigenvectors are then expanded back to the full
 transverse field-vector size and constrained fields are explicitly zeroed.
 
 The inverse ``eps_r_ww`` and ``mu_r_ww`` operators are built only on free
@@ -713,7 +743,7 @@ longitudinal degrees of freedom. Constrained entries receive zero inverse
 values so that no division by ``np.inf`` or placeholder data affects the
 reconstructed fields.
 
-2D Field Reconstruction
+2D field reconstruction
 -----------------------
 
 After solving the eigenproblem, the solver reconstructs:
@@ -733,7 +763,7 @@ Magnetic fields are converted to physical A/m using ``eta0``:
 The solver then zeroes all constrained fields to ensure returned modal fields
 satisfy the enforced constraints exactly.
 
-2D Normalisation and Phase Alignment
+2D normalization and phase alignment
 ------------------------------------
 
 Propagating modes are normalised to carry one watt of time-average power.
@@ -754,8 +784,8 @@ phase-rotated to a deterministic real-profile convention. This makes plotted,
 tracked, and (for propagating source anchors) injected fields easier to
 compare.
 
-2D gprMax Integration
----------------------
+Applying the 2D solution to a port
+----------------------------------
 
 ``sources.py`` extracts complex material tensors from ``G.ID`` after the Yee
 grid has been built. This is the correct integration point because ``G.ID`` is
@@ -802,18 +832,20 @@ slots. The Cython injection kernels consume the transverse components with
 their native staggered shapes; longitudinal modal fields are stored but are not
 used for TF/SF source corrections.
 
+.. _eigenmode-source-theory:
+
 From solved fields to a broadband source
 ========================================
 
-This section connects the FDFD solvers described above to the complete
-eigenmode band/port/excitation workflow. It fixes the phasor and propagation signs,
-shows how a solved mode becomes real FDTD update terms, and describes the
-single-frequency, in-phase/quadrature (I/Q), and broadband synthesis paths.
+The source must turn the complex fields at the anchors into real
+tangential fields at staggered FDTD times and positions. The phasor
+convention fixes the signs used for propagation, attenuation and the
+in-phase and quadrature (I/Q) components of the incident wave.
 
 .. _eigenmode-conventions:
 
-Phasor, Fourier, and Propagation Conventions
---------------------------------------------
+Phasor, Fourier and propagation conventions
+-------------------------------------------
 
 gprMax advances real fields in time. Whenever a complex frequency-domain
 field is used, it follows the electrical-engineering convention
@@ -888,18 +920,14 @@ and therefore
    \exp(-j\beta w)
    =\exp(-j\beta_r w)\exp(-\alpha w).
 
-The selected propagation branch consequently satisfies
-
-.. math::
-
-   \operatorname{Re}(n_{\mathrm{eff}})&\geq 0,\\
-   \operatorname{Im}(n_{\mathrm{eff}})&\leq 0
-   \quad\text{for passive propagation}.
-
-If the real part is numerically zero, a purely evanescent mode uses
-``Im(n_eff) < 0`` so it decays in positive local ``w``. The imaginary part of
-the square root is never replaced by its absolute value; its sign contains
-the loss or gain information.
+For passive propagation, :math:`\operatorname{Im}(n_{\mathrm{eff}})\leq 0`.
+A purely evanescent mode uses ``Im(n_eff) < 0`` so it decays in positive
+local ``w``. In an ordinary propagating mode, phase and power both travel
+forward and ``Re(n_eff) > 0``. They can point in opposite directions in
+a backward-wave medium. If the initial branch carries negative real
+power and reversing it preserves passivity, the solver reverses the
+operator index and reconstructs the fields. The resulting mode carries
+power forward even though its phase travels backward.
 
 As a continuum example, at 5 GHz a homogeneous material with
 ``epsilon_r=9`` and ``sigma=2 S/m`` has
@@ -914,8 +942,8 @@ This gives :math:`\alpha=-k_0\operatorname{Im}(n)\simeq
 117.6\ \mathrm{m}^{-1}`. The field magnitude after 0.5 mm is approximately
 ``exp(-alpha * 0.5e-3) = 0.943``.
 
-Build-Time Workflow
--------------------
+Preparing the source
+--------------------
 
 The source is prepared after geometry construction, when material IDs already
 refer to their final Yee-component locations. The workflow is:
@@ -932,14 +960,14 @@ refer to their final Yee-component locations. The workflow is:
    2D FDTD model or the 2D full-vector problem for a 3D FDTD model, using the
    owning grid's time step and normal cell spacing.
 5. Reconstruct all modal E and H components, zero constrained degrees of
-   freedom, apply either real-power or balanced E/H normalization, and choose
+   freedom, apply either real-power or balanced E/H normalisation, and choose
    a consistent global phase.
 6. Map local modal arrays back to global x/y/z component slots. If the local
    coordinate mapping is left-handed, reverse H so that the Poynting direction
    remains correct.
 7. Assemble the modal bank. With automatic tracking, match fields across
    anchors, select a basis in each persistent degenerate group and test
-   interpolation at interval midpoints. The source and receiver share the
+   the projected fields between anchors. The source and receiver share the
    aligned fields. See :doc:`eigenmode_tracking_theory` for these steps.
 8. Select real-only, single-frequency I/Q, or multi-anchor broadband synthesis.
 9. During time stepping, apply the tangential incident fields as TF/SF
@@ -947,13 +975,12 @@ refer to their final Yee-component locations. The workflow is:
 
 The modal solution describes the cross-section at the source reference plane.
 Propagation away from that plane is performed by the FDTD grid itself. The
-explicit propagation constant is used in the broadband E/H staggering and in
-frequency interpolation, not to overwrite fields throughout the guide.
+explicit propagation constant sets the broadband E/H staggering at that plane.
 
 .. _eigenmode-power:
 
-Mode Selection, Fields, and Power
----------------------------------
+Mode selection, fields and power
+--------------------------------
 
 Port mode numbers are one-based. The sparse shift-invert solver targets
 eigenvalues near a material-derived guess and returns an ordered list at
@@ -978,17 +1005,17 @@ propagation-constant branch and reconstructs the dependent fields. A
 propagating mode is then scaled to one watt in 3D or one watt per metre in 2D.
 A non-propagating mode has no independent forward real power and instead
 receives a finite balanced E/H field scale for tracking and diagnostics; that
-scale is not a one-watt normalization.
+scale is not a one-watt normalisation.
 
-This normalization defines the scale of the modal profile at the source
+This normalisation defines the scale of the modal profile at the source
 plane. Multiplying the source waveform amplitude by a factor multiplies both
 incident E and H by that factor; for a monochromatic mode, time-average power
 therefore scales with the square of the waveform amplitude only where the
-mode has valid real-power normalization.
+mode has valid real-power normalisation.
 
-The one-watt propagating profiles form the source-synthesis and real-power
-bank. Modal monitoring also retains a second, tracked reference bank. Before
-a reference profile is used in a generalized-only bin, both its E and H
+The propagating profiles form the one-watt bank. A second bank includes
+tracked evanescent references. Before
+a reference profile is used in a generalised-only bin, both its E and H
 fields are multiplied by the same factor so that
 
 .. math::
@@ -997,18 +1024,17 @@ fields are multiplied by the same factor so that
    \left(|\mathbf E_t|^2+\eta_0^2|\mathbf H_t|^2\right)\,dA=1
 
 (or the corresponding 2D line integral). This positive balanced quantity is
-a field-scale convention, not transported real power. Applying it to both
-propagating and evanescent monitor references prevents their original solver
-scales from introducing an artificial coefficient-scale jump. It does not
-license interpolating through the cutoff singularity: propagating and
-evanescent references remain in separate interpolation branches.
+a measure of field amplitude. A decaying wave can have unit balanced norm
+and carry zero real power. The solver evaluates the fields at each
+frequency before choosing the appropriate normalisation.
+
 
 The solver returns the positive-local-``w`` mode. A source requested in the
 negative global direction retains the electric profile and reverses the
 magnetic orientation in the TF/SF updates, as required for the opposite
 Poynting vector.
 
-Global Phase and the Real-Only Test
+Global phase and the real-only test
 -----------------------------------
 
 An eigenvector has arbitrary complex phase. Before deciding how to inject a
@@ -1024,7 +1050,7 @@ by :math:`\eta_0`, the rotation is
 
 Only tangential components enter this test because longitudinal mode
 components can be intrinsically in quadrature while not participating in the
-TF/SF correction. After rotation, the normalized imaginary residual is
+TF/SF correction. After rotation, the normalised imaginary residual is
 
 .. math::
 
@@ -1039,7 +1065,7 @@ waveform. The H waveform is evaluated with its Yee half-time-step and
 half-normal-cell phase delay. This path avoids unnecessary FFT preparation for
 ordinary lossless fixed-profile modes.
 
-Why Complex Modes Need I/Q Injection
+Why complex modes need I/Q injection
 ------------------------------------
 
 A single real scalar waveform cannot reproduce a general complex spatial
@@ -1059,7 +1085,7 @@ The desired real field is
 
    \operatorname{Re}\{F C(\omega)\exp(j\omega t)\}.
 
-gprMax realizes this with two real bases:
+gprMax realises this with two real bases:
 
 .. math::
 
@@ -1077,8 +1103,8 @@ fixed-profile approximation: use multiple solve frequencies when the modal
 shape or propagation constant varies appreciably across the waveform
 bandwidth.
 
-Spectrum and Piecewise-Linear Modal Interpolation
--------------------------------------------------
+Spectrum and frequency-dependent profiles
+------------------------------------------
 
 For the automatic waveform, gprMax first forms the requested smooth spectral
 magnitude and finds the circular time support of its zero-phase analytic
@@ -1094,33 +1120,32 @@ bin :math:`m`, let its frequency and coefficient be :math:`f_m` and :math:`S_m`.
 Non-finite samples and a zero or non-finite spectrum are errors; gprMax does
 not replace the excitation with a zero-valued source.
 
-For source synthesis, piecewise-linear weights :math:`w_{k,m}` interpolate
-between surrounding propagating source anchors and satisfy
+With automatic tracking, the source evaluates a local Rayleigh--Ritz
+approximation at the FFT frequencies between anchors. The method uses
+the variational projection of Rayleigh [tracking-Rayleigh]_ and Ritz
+[tracking-Ritz]_ with a trial space of neighbouring eigenvectors
+[tracking-Frame]_. The :ref:`projection and residual test
+<tracking-ritz-projection>` use the material response at the bin
+frequency. A broadband pulse that spans cutoff can drive a decaying
+field below cutoff. This keeps the incident reference measurable there.
+A spectral gap would leave the monitor mainly sensitive to leakage from
+the finite time record. The source still requires a propagating mode
+somewhere in the band.
+
+At each bin the operator index gives the axial difference
+symbol :math:`K_m` and the propagation constant
 
 .. math::
 
-   \sum_k w_{k,m}=1.
+   K_m = \frac{\Omega(f_m)}{c} n_{\mathrm{op},m},
+   \qquad
+   \beta_m = \frac{2}{\Delta w}\sin^{-1}\left(\frac{K_m\Delta w}{2}\right).
 
-Below or above the anchor range, the nearest endpoint receives weight one.
-This avoids a hard spectral truncation. Significant waveform energy outside
-the anchor range is governed by the spectrum-coverage policy: the default is
-an error, while an explicit ``warn`` policy permits endpoint extrapolation
-with a warning. The source-interpolated fields and propagation constant are
-
-.. math::
-
-   \mathbf{E}_m &= \sum_k w_{k,m}\mathbf{E}_k,\\
-   \mathbf{H}_m &= \sum_k w_{k,m}\mathbf{H}_k,\\
-   n_{\mathrm{operator},m} &= \sum_k w_{k,m}n_{\mathrm{operator},k},\\
-   K_m &= \frac{\Omega(f_m)}{c}n_{\mathrm{operator},m},\\
-   \beta_m &= \frac{2}{\Delta w}\sin^{-1}\left(\frac{K_m\Delta w}{2}\right).
-
-The inverse spatial difference is evaluated at each FFT bin after operator
-index interpolation, including endpoint extrapolation. Single-frequency I/Q
-sources, banks with only one retained anchor, and downstream solvers without
-operator-index metadata retain the constant/legacy physical-index convention
-:math:`\beta_m=2\pi f_m n_m/c`. In particular, a single-frequency source holds
-its physical phase index constant across the pulse.
+An explicit single-frequency source holds the physical phase index fixed
+across the pulse. Outside the tracked frequency range, the source uses the
+nearest retained endpoint where the spectrum coverage policy permits it.
+The explicit ``tracking="legacy"`` option retains piecewise-linear
+interpolation of the propagating anchor fields and operator indices.
 
 Significant source energy in the longitudinal grid stop band is an error:
 refine the normal cell spacing or narrow the excitation bandwidth.
@@ -1128,8 +1153,16 @@ Sub-threshold tails in that stop band are discarded; the scalar waveform
 reconstruction error includes their removal. DC and Nyquist bins are excluded
 before this propagation calculation.
 
-Linear interpolation of individually normalized modes does not in general
-preserve unit power. gprMax constructs the cross-power matrix
+To avoid storing a separate spatial profile for every time sample, the
+source factors the reconstructed fields into spatial basis pairs
+:math:`(\mathbf E_k,\mathbf H_k)` and complex coefficients :math:`w_{k,m}`,
+
+.. math::
+
+   (\mathbf E_m,\mathbf H_m)=\sum_k w_{k,m}(\mathbf E_k,\mathbf H_k).
+
+The same coefficients multiply both fields. Their power depends on the
+cross terms between basis functions. Define
 
 .. math::
 
@@ -1137,21 +1170,25 @@ preserve unit power. gprMax constructs the cross-power matrix
    \left(\mathbf{E}_k\times\mathbf{H}_l^*\right)
    \cdot\hat{\mathbf{w}}\,dA
 
-(or the corresponding 2D line integral), and calculates
+with the corresponding line integral in 2D. The complex power of the
+reconstructed profile and the source scale are
 
 .. math::
 
-   p_m=\operatorname{Re}
-   \left\{\sum_{k,l}w_{k,m}P_{kl}w_{l,m}\right\},
-   \qquad a_m=\frac{1}{\sqrt{p_m}}.
+   P_m=\sum_{k,l} w_{k,m}P_{kl}w_{l,m}^*,
+   \qquad
+   a_m=\begin{cases}
+       (\operatorname{Re}P_m)^{-1/2} & \text{propagating},\\
+       |P_m|^{-1/2} & \text{evanescent}.
+   \end{cases}
 
-Here :math:`k,l` index the solved anchors, :math:`p_m` is the real power
-of the interpolated profile in frequency bin :math:`m`, and :math:`a_m`
-is the amplitude factor that restores unit power. Invalid or nearly
-zero interpolated power is an error because a finite fallback would no longer
-represent the requested one-watt incident wave.
+An evanescent wave in a lossless guide has reactive power. The second
+scale sets the magnitude of that complex power to unity. Its real part
+remains zero. The monitor reports generalised coefficients in these bins
+and excludes them from real-power ratios. At exact cutoff the source
+omits the zero root because neither scale is defined.
 
-Yee Time and Space Staggering
+Yee time and space staggering
 -----------------------------
 
 Electric and magnetic fields are offset by half a time step and their
@@ -1178,16 +1215,16 @@ growth in the forward direction. Forward propagation over a positive distance
 ``d`` is always tested by ``exp(-j*beta*d)``, whose magnitude is below one for
 a passive mode.
 
-The spectral coefficients assigned to anchor ``k`` are therefore
+The spectral coefficients assigned to spatial basis pair ``k`` are therefore
 
 .. math::
 
    C^E_{k,m} &= w_{k,m}S_m a_m,\\
    C^H_{k,m} &= w_{k,m}S_m a_m M_m.
 
-Each anchor field is split into real and imaginary arrays, and each coefficient
+Each basis field is split into real and imaginary arrays, and each coefficient
 set is inverse-transformed both normally and after multiplication by ``j``.
-The FDTD source update then sums the two I/Q bases over all anchors.
+The FDTD source update then sums the two I/Q contributions over all spatial basis pairs.
 
 DC and, for an even transform length, the Nyquist bin are self-conjugate. They
 cannot carry a general complex modal coefficient while preserving a real time
@@ -1196,7 +1233,7 @@ produces a warning that the requested excitation has been changed. Use a
 band-limited waveform; for a finite frequency band,
 ``EigenmodeExcitation(..., waveform='auto')`` synthesizes one automatically.
 
-TF/SF Injection into the FDTD Updates
+TF/SF injection into the FDTD updates
 -------------------------------------
 
 The source plane is a total-field/scattered-field interface. In continuous
@@ -1225,7 +1262,7 @@ this page. This preserves PEC/PMC constraints, tangential staggering, and the
 mode solver's discrete curl relationships.
 
 For real-only sources, one real modal array per component is multiplied by the
-waveform value. For I/Q and broadband sources, each update sums all anchor and
+waveform value. For I/Q and broadband sources, each update sums all spatial and
 quadrature contributions prepared by the inverse FFT. In both cases, source
 activation is clipped to the configured waveform start and stop times.
 
@@ -1251,23 +1288,36 @@ the two derivatives need not be negative adjoints at a clipped wall.
 
 In a reduced 2D guide the modal window spans the invariant storage
 dimension. Its artificial PEC constraint applies only at the two physical
-transverse ends. If an SIBC wall lies on an artificial edge, or its magnetic
-stencil extends outside the window, the complete affected row takes the PEC
-condition. Opaque padding beyond the wall retains the SIBC equation.
+transverse ends. An SIBC electric row on an artificial edge takes the PEC
+condition. Include at least one opaque cell beyond the wall to retain its
+surface admittance. For an interior row, gprMax rejects a window that
+omits a magnetic sample needed by the clipped circulation.
 
-CPU virtual guides support all 2D TE/TM orientations. The wall and retained
-host must continue uniformly through the aperture and PML. Both direct and
-virtual sources apply the modal forcing and ADE correction to the surface
-rows. See :ref:`sibc-pml` for setup and :ref:`impedance-pml-theory` for the
-coupled update.
+CPU, CUDA and Metal matched guides support all 2D TE/TM orientations.
+At an internal matched aperture the auxiliary guide continues the
+device-side wall and retained medium uniformly through its own PML.
+Both direct and matched-port sources apply the modal forcing and ADE
+correction to the surface rows. See :ref:`sibc-port-aperture` for setup and
+:ref:`impedance-pml-theory` for the coupled update.
 
 .. _eigenmode-virtual-coupling:
 
-Virtual-guide aperture coupling
+Matched-guide aperture coupling
 -------------------------------
 
-For a virtual guide the TF/SF incident-mode correction is applied on an
-internal plane of the auxiliary grid rather than the main grid. Let
+For ``EigenmodePort(..., matched=True)`` the guide continues the device
+material into an auxiliary grid. At Yee plane :math:`p`, the device cell
+is :math:`p` for a positive direction and :math:`p-1` for a negative
+direction. The normal E and transverse H material samples come from this
+cell. The transverse E and normal H samples use a one-sided material
+stencil at the aperture, retaining transverse averaging. This allows a
+material change behind the port. A surface-impedance wall can end at an
+internal aperture, as described in :ref:`impedance-pml-theory`. A port
+clear of such walls can also sit on a domain face. The :ref:`legacy FDTD
+declaration <legacy-virtual-waveguide>` requires a uniform internal cut.
+
+The TF/SF incident-mode correction acts on an internal plane of the
+auxiliary grid. Let
 :math:`w` be the port-normal coordinate and :math:`u,v` the transverse
 coordinates. Let :math:`\Gamma` denote the aperture where the main grid
 meets the auxiliary grid. The grids share the normal magnetic sample there,
@@ -1297,15 +1347,16 @@ The aperture update is
       - C_u\,\Delta_u H_w.
 
 The signs reverse consistently for the opposite port direction. The updated
-tangential E samples are shared with the main-grid aperture, while the
-duplicate main-grid continuation behind the aperture is disconnected. The
+tangential E samples are shared with the main-grid aperture. At an internal
+cut the duplicate main-grid continuation behind the aperture is disconnected.
+At an exterior face the rear normal E sample belongs to the auxiliary grid. The
 3D axis/direction variants use compiled Cython kernels. Reduced 2D coupling
-uses vectorized operations on the live field layer, preserving its native
+uses vectorised operations on the live field layer, preserving its native
 staggering without introducing invariant-axis side walls.
 
-On the non-distributed CPU solver, bulk electric dispersion is supported in
-both 3D and reduced TE/TM virtual guides. Conductivity and instantaneous
-polarization storage are included in the electric update coefficients. For
+On CPU, CUDA and Metal without MPI, bulk electric dispersion is supported in
+both 3D and reduced TE/TM matched guides. Conductivity and instantaneous
+polarisation storage are included in the electric update coefficients. For
 each dispersive aperture sample, the curl result above is completed by
 
 .. math::
@@ -1326,29 +1377,27 @@ kernels omit tangential E on its outer plane. The final corrected field is
 shared with the main grid. For SIBC contact rows, the auxiliary guide instead
 copies the complete sparse constitutive equation, including every retained
 bulk pole and independent Foster history, and uses the coupled sparse solve.
-This also applies inside its longitudinal PML. Dispersive aperture coupling
-on accelerator and MPI backends remains unsupported.
+This also applies inside its longitudinal PML. OpenCL and MPI do not
+support dispersive aperture coupling.
 
 .. _eigenmode-measurement-theory:
 
 Modal reception and scattering coefficients
 ===========================================
 
-Exactly one global band and zero or more distinct port/mode excitations may
-exist whenever modal ports are used. During FDTD time stepping, excitation may be omitted only when every
-port is a passive virtual guide; that form writes raw modal spectra but no S
-matrix. Every ``EigenmodePort`` owns one monitor at its reference plane; each
-selected excitation additionally applies a TF/SF source. Port indices are
-one-based and unique, and each port carries an explicit tuple of monitored
-mode indices. Every excitation selects one of the modes listed by its port.
-All ports accumulate the common DFT bins from ``EigenmodeBand``. Exactly one
-active channel permits S-parameter normalization; a simultaneous driven state
-writes the decomposed waves and active reflection ratios for the driven
-channels. A complete S matrix requires independent excitations.
-Automatic ports share one candidate-frequency list, but tracking, retained
-source/reference masks, and fallback policies are resolved independently for
-each port and mode. Ports with explicit anchors retain their individually
-requested candidate frequencies.
+Each port measures the Fourier components of the fields at its
+reference plane. All ports sample the output frequencies of one
+``EigenmodeBand``. Automatic ports share candidate frequencies, while
+ports with explicit anchors retain their own lists. Each port resolves
+the tracked modes, validity masks and any fallback independently.
+
+A single driven channel supplies the incident reference for one
+column of the S matrix. Simultaneous drives give active reflection
+ratios for that combined state. To recover the complete matrix, use
+:ref:`independent excitations <eigenmode-study>`. A passive FDTD run
+requires a matched guide at every modal port and writes the raw spectra
+without an S matrix.
+
 For each requested frequency :math:`f_q`, let :math:`x_n` be a sampled
 field component at step :math:`n` and :math:`X_q^{(n)}` the complex
 Fourier sum accumulated before that sample. The recursive update is
@@ -1371,30 +1420,18 @@ half a cell downstream so that both fields are on the total-field side. The
 final decomposition corrects either offset using each mode's propagation
 constant.
 
-The DFT-bin monitor basis is selected independently from source synthesis. A
-power-wave-valid bin uses the interpolated one-watt propagating bank. A
-generalized-only bin uses ``anchor_mode_reference_valid`` instead. It first
-selects the applicable contiguous evanescent reference run inside the solved
-candidate range; interpolation never crosses cutoff or spans disconnected
-evanescent runs. Outside that range, it uses the nearest tracked reference
-endpoint. Every selected anchor E/H pair is divided by the square root of its
-``anchor_balanced_power``, then E, H, and the operator index are
-interpolated with identical branch-local weights. The propagation constant is
-mapped at each DFT frequency using the same discrete symbols as source
-synthesis; branches retaining only one anchor keep their physical phase
-index constant. The interpolated
-cell-centred E/H pair is balanced once more before its Gram matrices are
-formed. Keeping all three quantities on the same tracked branch is essential
-below cutoff, where modal admittance becomes reactive; interpolating only the
-propagation constant while retaining a propagating endpoint E/H pair would
-not correctly separate forward and backward amplitudes at one plane.
+The monitor uses the same local projection at its DFT frequencies as
+the source uses at its FFT frequencies. The two grids need not coincide.
+At an anchor the monitor takes the solved profile directly. Between
+tracked anchors it reconstructs E, H and the propagation constant from
+the same projected root. A tracked evanescent mode supplies a balanced
+reference for generalised coefficients. At exact cutoff the forward and
+backward waves coincide, so their coefficients are undefined.
 
-A bin that enters the numerical spatial stop band after interpolation loses
-power-wave validity. It retains its selected propagating-bank weights,
-fields, and propagation constant, with final cell-centred balanced
-normalization for generalized coefficients. It does not select a different
-physical-cutoff branch. Existing conditioning and separation checks still
-determine whether those coefficients can be reported.
+Beyond the tracked range the monitor uses the nearest available endpoint.
+A mode in the numerical spatial stop band loses power-wave validity.
+The conditioning and separation checks determine whether the monitor can
+still report generalised coefficients.
 
 The HDF5 port group preserves ``anchor_complex_neff`` as the physical phase
 index. When available, ``anchor_operator_neff`` stores the corresponding
@@ -1438,13 +1475,13 @@ at receiving port :math:`j`,
 
 Consequently the explicitly numbered source port gives S11 and a downstream
 multimode port gives one S21 result for every requested destination mode.
-These are generalized modal-amplitude ratios. ``reference_basis_valid`` records
+These are generalised modal-amplitude ratios. ``reference_basis_valid`` records
 only pre-solve reference eligibility. ``coefficient_valid`` then marks each
 coefficient that survives both the electric and magnetic conditioned solves,
 finite half-cell phase reconstruction, and finite-value checks.
 ``coefficient_valid_S`` additionally requires a usable source coefficient and
 a -60 dB incident-spectrum floor evaluated separately for power-wave and
-generalized-only source bins. Bins remain present in the arrays, but unusable
+generalised-only source bins. Bins remain present in the arrays, but unusable
 S entries are NaN. ``power_wave_valid`` further requires destination-mode
 power-wave support and a valid destination power matrix. ``power_wave_valid_S`` includes
 those destination gates and additionally requires the launched source mode and
@@ -1466,13 +1503,13 @@ Here :math:`s_i` is a singular value and :math:`p_{\rm mach}` is the gap
 between 1 and the next larger representable number in the stored field precision. If all
 singular values pass, gprMax solves the complete system directly. If not, a
 truncated full-system SVD fallback is considered only when the active set
-contains both power-wave and generalized-only coordinates. The discarded
+contains both power-wave and generalised-only coordinates. The discarded
 right-singular subspace must have Frobenius projection no larger than
 :math:`10^{-3}` onto the power-wave coordinates; otherwise the complete solve
 is rejected. Among accepted fallbacks, only coordinates whose ambiguity in
 the discarded subspace is no larger than :math:`10^{-3}` in *both* the
 electric and magnetic solves become ``coefficient_valid``. This can preserve a
-power-wave coordinate when only a generalized-only coordinate is singular,
+power-wave coordinate when only a generalised-only coordinate is singular,
 but it rejects a nullspace that mixes physical modes.
 
 ``condition_number`` reports the larger electric/magnetic full-system
@@ -1499,7 +1536,7 @@ The same Gram matrices define the Hermitian forward-wave power form
    W=\frac{1}{2}\left(G^E+G^H\right),\qquad
    P(c)=\operatorname{Re}\{c^\mathrm{H}Wc\}.
 
-The implementation symmetrizes :math:`W` against round-off and checks that it
+The implementation symmetrises :math:`W` against round-off and checks that it
 is finite and positive semidefinite. Keeping the off-diagonal terms is
 essential for degenerate, nearly degenerate, or merely non-orthogonal
 finite-grid profiles. Individual coefficient magnitudes therefore are not
@@ -1524,7 +1561,7 @@ interference term which must be retained.
 
 At each frequency this quadratic form is evaluated on the valid propagating
 mode subspace. All off-diagonal terms within that subspace are retained, but
-generalized-only rows and columns are excluded. An invalid propagating mode
+generalised-only rows and columns are excluded. An invalid propagating mode
 invalidates the accepted-power result rather than being silently omitted.
 
 For active port :math:`p`, let :math:`D_p` select its explicitly driven modes.
@@ -1541,16 +1578,17 @@ Thus a one-channel run retains the previous single-mode definition, while a
 simultaneous multimode run keeps the cross terms between non-orthogonal driven
 modes on the same physical port. Passive modal receivers have zero generator
 incident power, but their signed accepted power remains in the multiport
-balance used for gain. This distinction makes realized gain use launched
+balance used for gain. This distinction makes realised gain use launched
 source power while gain uses the net power accepted by the radiating
-structure. The power adapter applies the power-normalization and power-matrix
-masks, so generalized below-cutoff coefficients do not enter gain,
-accepted-power, or energy-balance normalization.
+structure. The power adapter applies the power-normalisation and power-matrix
+masks, so generalised below-cutoff coefficients do not enter gain,
+accepted-power, or energy-balance normalisation.
 
-Understanding Lossy-Mode Results
---------------------------------
+Interpreting a lossy mode
+-------------------------
 
-For a passive lossy mode, users should expect:
+For a passive lossy mode with phase and power travelling in the same
+direction, check the following properties.
 
 * positive ``Re(n_eff)`` for the selected forward phase branch;
 * negative ``Im(n_eff)``;
@@ -1570,12 +1608,11 @@ not validate a lossy mode: sign-sensitive validation must also check
 Interpolation and discretisation errors
 ---------------------------------------
 
-Material dispersion is sampled at each anchor. Between anchors the port
-interpolates the aligned fields and operator index. The midpoint residual
-tests this approximation against the discrete Maxwell equations at an
-unsolved frequency. A large value calls for closer anchor spacing even if
-the tracked profiles at the two ends have high overlap. See
-:ref:`tracking-midpoint-theory` for the test and its refinement policy.
+The projected solution uses the material response at the target frequency.
+Its residual tests how well the span of the neighbouring eigenvectors
+represents that solution. A large residual calls for closer spacing even
+if the endpoint fields have high overlap. See :ref:`tracking-midpoint-theory`
+for the test and its refinement policy.
 
 Spatial and temporal discretisation also affect a measurement. For example,
 the bulk pole model uses the physical-frequency material response, whereas
@@ -1615,7 +1652,7 @@ into :math:`A(f)` and :math:`B(f)`. The complete matrix satisfies
 Solving this system accounts for measured incident waves at nominally passive
 channels. A missing or ill-conditioned incident basis invalidates the affected
 matrix bins. For reciprocal linear, time-invariant materials and consistent
-modal normalization, phase conventions, and reference planes,
+modal normalisation, phase conventions, and reference planes,
 :math:`S_{ij}=S_{ji}`. Reciprocity alone does not require
 :math:`S_{11}=S_{22}`; that equality in example 4 additionally follows from
 the device's symmetry.
@@ -1664,9 +1701,9 @@ accepted power :math:`P_{\mathrm{acc}}`, and externally driven incident power
 
 The power adapter uses the physical power-wave subspace and its full power
 matrix. Finite below-cutoff coefficients do not enter gain or energy-balance
-normalization. The ``port_power/modal_ports`` output repeats the modal waves,
+normalisation. The ``port_power/modal_ports`` output repeats the modal waves,
 mode indices, power matrix, and physical masks at the NTFF frequencies so
-that the normalization can be audited.
+that the normalisation can be audited.
 
 Material and sampling assumptions
 ---------------------------------
@@ -1681,8 +1718,7 @@ Material and sampling assumptions
   intervals of usable fields. The pulse synthesis discards DC and Nyquist
   bins and warns when they contain significant energy.
 
-Use automatic tracking for degenerate modes, anisotropic materials and
-guides with open transverse boundaries. The :doc:`eigenmode_tracking`
-examples show how to check branch identity, window sensitivity and forward
-power before interpreting a scattering coefficient. See :doc:`eigenmode_port`
-for port placement and measurement setup.
+The :ref:`tracking checks <tracking-open-guide>` test window sensitivity
+separately from the :ref:`power-wave validity checks <eigenmode-results>`.
+For the discretisation and measurement settings to vary in a convergence
+study, see :ref:`eigenmode-convergence`.

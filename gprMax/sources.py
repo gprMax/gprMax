@@ -25,13 +25,13 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import numpy as np
-import numpy.typing as npt
 
 import gprMax.config as config
 
 if TYPE_CHECKING:
     from gprMax.grid.fdtd_grid import FDTDGrid
 
+from gprMax.cuda_opencl.terminal import pack_volume_edges
 from gprMax.eigenmode_plotting import plot_eigenmode_excitation, plot_eigenmode_port_fields
 from gprMax.fdfd_eigenmode_solver.fdfd_1d_mode_solver import FDFD_1D_mode_solver
 from gprMax.fdfd_eigenmode_solver.fdfd_2d_mode_solver import FDFD_2D_mode_solver
@@ -47,7 +47,8 @@ from gprMax.fdfd_eigenmode_solver.surface_impedance_operator import (
     evaluate_surface_ade,
 )
 from gprMax.modal_window import pec_electric_masks, pmc_symmetry_window_edges, release_pmc_edges
-from gprMax.waveforms import Waveform
+from gprMax.terminal_geometry import device_axis, edge_view, prescribe_voltage, terminal_edges
+from gprMax.waveforms import Waveform, sample_drive
 
 from .cython.eigenmode_source import update_eigenmode_electric as updateEigenmode_electric
 from .cython.eigenmode_source import update_eigenmode_magnetic as updateEigenmode_magnetic
@@ -73,6 +74,7 @@ class Source:
     def __init__(self):
         self.ID: str
         self.polarisation = None
+        self.span = 1
         self.coord = np.zeros(3, dtype=np.int32)
         self.coordorigin = np.zeros(3, dtype=np.int32)
         self.start = 0.0
@@ -221,6 +223,13 @@ def initialise_eigenmode_ports(grid):
     ports = [*grid.eigenmodesources, *grid.eigenmodereceivers]
     if not ports:
         return
+    from gprMax.dgtd.port_modes import solver_context
+
+    with solver_context(getattr(port, "aperture_solver", "cpu") for port in ports):
+        _initialise_port_banks(grid, ports)
+
+
+def _initialise_port_banks(grid, ports):
     grid.eigenmodeports.clear()
     band = grid.eigenmodeband
     for port in ports:
@@ -316,6 +325,16 @@ def initialise_eigenmode_ports(grid):
     grid.eigenmodesources.extend(additional_sources)
 
 
+def matched_component_plane(normal_axis, plane, direction, component):
+    """Return the Yee material plane for a component of a matched aperture.
+
+    Tangential E and normal H live on the aperture. Normal E and tangential
+    H live half a step into the device, in the cell below a minus port.
+    """
+    cell_centred = component == normal_axis or (component >= 3 and component != normal_axis + 3)
+    return plane - 1 if direction == "-" and cell_centred else plane
+
+
 class EigenmodeSource(Source):
     """Holds data for an eigenmode source and prepares material slices.
 
@@ -350,6 +369,7 @@ class EigenmodeSource(Source):
         from gprMax.eigenmode_config import EigenmodeTrackingConfig
 
         self.tracking = "legacy"
+        self.aperture_solver = "cpu"
         self.verification = "fast"
         self.tracking_config = EigenmodeTrackingConfig()
         self.tracking_diagnostics = None
@@ -403,6 +423,7 @@ class EigenmodeSource(Source):
         self.anchor_overlaps = None
         # Rectangular candidate-anchor bank used by the modal monitor.  The
         # excitation fields above may be a per-mode subset of this bank.
+        self._ritz_e = None
         self.port_anchor_frequencies = None
         self.port_anchor_e = None
         self.port_anchor_h = None
@@ -668,7 +689,7 @@ class EigenmodeSource(Source):
         ):
             self.spectrum_coverage_policy = "allow"
 
-        if len(frequencies) == 1 or policy == "auto_single_fallback":
+        if (len(frequencies) == 1 and self._ritz_e is None) or policy == "auto_single_fallback":
             representative = 0
             self.frequency = frequencies[representative]
             self.modal_e = [field.copy() for field in self.anchor_modal_e[representative]]
@@ -994,18 +1015,28 @@ class EigenmodeSource(Source):
         for edge_index, edge in enumerate(system.edge_info):
             component = int(edge[0])
             coordinate = np.asarray(edge[1:4], dtype=np.int32)
-            if coordinate[self.normal_axis] != self.plane_index:
+            if coordinate[self.normal_axis] != self._material_plane(G, self.plane_index, component):
                 continue
             local_axis = global_to_local[component]
             local_index = self._surface_local_index(coordinate)
             if not self._index_in_shape(local_index, electric_shapes[local_axis]):
                 continue
-            if window_pec[local_axis][local_index]:
-                clamped_rows += 1
-                continue
-
+            if tuple(edge[:4]) in system.split_edges:
+                raise ValueError(
+                    "Keep impedance sheets and diagonal impedance contacts outside the modal window"
+                )
             port_start = int(edge[6])
             port_stop = port_start + int(edge[7])
+            if window_pec[local_axis][local_index]:
+                # The host can have a physical end face on the rim of a
+                # matched cut. Only a wall running along the guide can lose
+                # its impedance to the modal window's PEC boundary.
+                if self.port_index not in getattr(G, "_matched_apertures", ()) or np.any(
+                    system.port_normal[port_start:port_stop, 0] != self.normal_axis
+                ):
+                    clamped_rows += 1
+                continue
+
             if port_stop <= port_start:
                 raise RuntimeError("compiled surface Ampere row has no current port")
             port_indices = tuple(range(port_start, port_stop))
@@ -1073,7 +1104,7 @@ class EigenmodeSource(Source):
                 "Eigenmode port %s uses a PEC window boundary, replacing %s "
                 "SIBC electric rows on its rim. Extend the window into opaque "
                 "padding to retain the impedance and loss of a wall on that rim. "
-                "A virtual guide uses the same PEC boundary.",
+                "A matched port uses the same PEC boundary in its auxiliary guide.",
                 self.port_index,
                 clamped_rows,
             )
@@ -1343,6 +1374,12 @@ class EigenmodeSource(Source):
             anchor_h,
             propagating,
         )
+        # Keep complete aligned channels for projected groups, including a
+        # partner that was not requested as a public measurement.
+        self._ritz_e = None
+        if self.tracking == "auto" and len(solvers) > 1:
+            self._ritz_indices = requested_mode_indices
+            self._ritz_e, self._ritz_h = anchor_e, anchor_h
         if self.tracking == "auto":
             numerical_valid = np.asarray(self._auto_numerical_valid, dtype=bool)
             if numerical_valid.shape[1] < len(mode_indices):
@@ -1432,7 +1469,7 @@ class EigenmodeSource(Source):
             if mode_position in self._degenerate_masks:
                 active = self._degenerate_masks[mode_position]
                 valid[:, mode_position] = active
-                reference_valid[:, mode_position] = active
+                reference_valid[:, mode_position] = self._degenerate_references[mode_position]
                 overlaps[:, mode_position] = self._degenerate_overlaps[mode_position]
                 policies.append(
                     self._anchor_policy_name(
@@ -1571,10 +1608,8 @@ class EigenmodeSource(Source):
                         f"Eigenmode port {self.port_index} mode {mode_index} has "
                         "non-propagating anchor(s) that carry no forward real power: "
                         + "; ".join(details)
-                        + ". They will be excluded from source synthesis and one-watt "
-                        "power interpolation, but successfully tracked profiles will be "
-                        "retained as monitor-only generalized references. The corresponding "
-                        "bins will remain invalid as physical power waves."
+                        + ". Tracked evanescent fields can supply generalized coefficients. "
+                        "The corresponding bins remain invalid as physical power waves."
                     )
 
             if not usable:
@@ -1617,12 +1652,9 @@ class EigenmodeSource(Source):
                 fallback = True
 
             valid[usable, mode_position] = True
-            # The modal monitor may use every successfully tracked raw mode,
-            # including finite-normalized evanescent modes. Source synthesis
-            # remains restricted to ``valid`` (forward-power) anchors. A
-            # centre-only fallback must also collapse this reference bank so
-            # a mode rejected by the tracking guard cannot leak back into the
-            # monitor interpolation.
+            # Tracked evanescent fields supply generalized references.
+            # A centre-only fallback must exclude rejected branches from
+            # both the source and the monitor.
             reference_indices = usable if fallback else retained
             reference_valid[reference_indices, mode_position] = True
             policies.append(
@@ -1637,65 +1669,20 @@ class EigenmodeSource(Source):
         return valid, reference_valid, tuple(policies), overlaps
 
     def _midpoint_discrepancies(self, G, frequencies):
-        """Evaluate the staggered equations on each interpolated power basis."""
-        roots = self.port_anchor_operator_neff
-        errors = np.full(max(0, len(frequencies) - 1), np.nan)
-        if roots is None or not errors.size:
-            return errors
-        valid = self.port_anchor_mode_valid
-        axes = (*self.transverse_axes, self.normal_axis)
-        saved_frequency = self.frequency
-        material_names = (
-            "complex_eps_r_uu",
-            "complex_eps_r_vv",
-            "complex_eps_r_ww",
-            "complex_mu_r_uu",
-            "complex_mu_r_vv",
-            "complex_mu_r_ww",
-            "fdfd_surface_boundary",
-            "surface_impedance_fdfd_edges",
+        """Check projected modes in the full staggered equations."""
+        from gprMax.eigenmode_ritz_yee import interval_errors
+
+        if self._ritz_e is None:
+            return np.full(len(frequencies) - 1, np.nan)
+        return interval_errors(self, G, frequencies)
+
+    def _midpoint_tolerances(self, frequencies):
+        """Keep the tighter residual target wherever an interval covers the DFT band."""
+        from gprMax.eigenmode_config import midpoint_limits
+
+        return midpoint_limits(
+            frequencies, self.tracking_config.midpoint_tolerance, self.dft_start, self.dft_stop
         )
-        saved_materials = {
-            name: getattr(self, name) for name in material_names if hasattr(self, name)
-        }
-        try:
-            for k, (left, right) in enumerate(zip(frequencies, frequencies[1:])):
-                modes = np.flatnonzero(valid[k] & valid[k + 1])
-                if not len(modes):
-                    continue
-                self.frequency = (left + right) / 2
-                self._extract_frequency_dependent_materials(G)
-
-                def stack(bank, axis):
-                    return np.stack(
-                        [(bank[k][mode][axis] + bank[k + 1][mode][axis]) / 2 for mode in modes],
-                        axis=-1,
-                    )
-
-                if self.invariant_axis is None:
-                    handedness = self._modal_basis_handedness()
-                    fields = tuple(stack(self.port_anchor_e, axis) for axis in axes) + tuple(
-                        handedness * stack(self.port_anchor_h, axis) for axis in axes
-                    )
-                    solver = self._create_3d_mode_solver(G)
-                else:
-                    handedness = self._one_dimensional_mapping_handedness()
-                    t, a, z = self.physical_transverse_axis, self.invariant_axis, self.normal_axis
-                    e, h = self.port_anchor_e, self.port_anchor_h
-                    if self.domain_polarization == "TM":
-                        fields = (stack(e, a), handedness * stack(h, t), handedness * stack(h, z))
-                    else:
-                        fields = (handedness * stack(h, a), stack(e, t), stack(e, z))
-                    fields = tuple(self._sample_1d_component(field) for field in fields)
-                    solver = self._create_2d_mode_solver(G)
-                neff = (roots[k, modes] + roots[k + 1, modes]) / 2
-                residuals = solver.trial_field_residuals(fields, neff)
-                errors[k] = np.max(residuals) if np.all(np.isfinite(residuals)) else np.inf
-        finally:
-            self.frequency = saved_frequency
-            for name, value in saved_materials.items():
-                setattr(self, name, value)
-        return errors
 
     def _solve_and_prepare_anchor_bank(self, G, requested, mode_indices):
         """Build and validate the aligned bank with one refinement budget."""
@@ -1729,40 +1716,16 @@ class EigenmodeSource(Source):
                 failure = exc
                 intervals = [(exc.first_frequency, exc.second_frequency)]
             else:
+                failure = None
                 self._prepare_port_anchor_bank(tuple(frequencies), tracked, mode_indices)
                 errors = self._midpoint_discrepancies(G, frequencies)
                 self.tracking_diagnostics["midpoint_residuals"] = errors
-                limit = config.midpoint_tolerance
-                failed = np.flatnonzero(errors > limit)
-                if failed.size and not config.midpoint_refinement and self.mpi_coordinator:
-                    worst = failed[np.argmax(errors[failed])]
-                    midpoint = (frequencies[worst] + frequencies[worst + 1]) / 2
-                    logger.warning(
-                        f"Eigenmode port {self.port_index}: midpoint Maxwell residual exceeds {limit:g} "
-                        f"in {failed.size} interval(s), with a maximum of {errors[worst]:.4g} "
-                        f"at {midpoint:g} Hz. Keeping the tracked anchors. Set "
-                        "midpoint_refinement=true to refine flagged intervals."
-                    )
-                if not failed.size or not config.midpoint_refinement:
-                    self.tracking_diagnostics["adaptive_frequencies"] = np.asarray(
-                        adaptive, dtype=float
-                    )
-                    self.tracking_diagnostics["requested_frequencies"] = np.asarray(
-                        requested, dtype=float
-                    )
-                    self._tracking_extra_solves = len(adaptive)
-                    return tuple(frequencies), tracked
+                limits = self._midpoint_tolerances(frequencies)
+                self.tracking_diagnostics["midpoint_tolerances"] = limits
+                failed = np.flatnonzero(errors > limits)
+                if not config.midpoint_refinement or not failed.size:
+                    break
                 intervals = [(frequencies[i], frequencies[i + 1]) for i in failed]
-                low, high = intervals[0]
-                failure = EigenmodeAnchorMismatchError(
-                    f"Eigenmode interpolation for port {self.port_index} is unresolved between "
-                    f"{low:g} and {high:g} Hz. The midpoint Maxwell residual "
-                    f"{errors[failed[0]]:.3g} exceeds {limit:.3g}.",
-                    first_frequency=low,
-                    second_frequency=high,
-                    mode_index=mode_indices,
-                    context=f"Eigenmode port {self.port_index} interpolation",
-                )
             if depth == config.max_depth or len(adaptive) + len(intervals) > config.max_solves:
                 break
             midpoints = []
@@ -1781,13 +1744,48 @@ class EigenmodeSource(Source):
                 solvers.insert(index, solve_anchor(midpoint))
                 adaptive.append(midpoint)
 
-        self.degenerate, self.mode_polarizations = declared_groups, declared_polarizations
-        self.tracking_diagnostics = {
-            "requested_frequencies": np.asarray(requested, dtype=float),
-            "adaptive_frequencies": np.asarray(adaptive, dtype=float),
-        }
+        if failure is None and failed.size:
+            # A finite interpolation error can persist near cutoff even when
+            # every mode has been identified. Replacing the entire bank with a
+            # centre-frequency profile can lose modes that propagate only at
+            # the upper end of the band.
+            worst = failed[np.argmax(errors[failed] / limits[failed])]
+            low, high = frequencies[worst : worst + 2]
+            detail = (
+                f"midpoint Maxwell residual {errors[worst]:.4g} over {low:g} to {high:g} Hz "
+                f"exceeds {limits[worst]:g}"
+            )
+            if config.midpoint_refinement and (
+                not np.isfinite(errors[worst]) or not self._automatic_anchor_policy()
+            ):
+                failure = EigenmodeAnchorMismatchError(
+                    f"Eigenmode interpolation for port {self.port_index} is unresolved between "
+                    f"{low:g} and {high:g} Hz. The {detail}.",
+                    first_frequency=low,
+                    second_frequency=high,
+                    mode_index=mode_indices,
+                    context=f"Eigenmode port {self.port_index} interpolation",
+                )
+            elif self.mpi_coordinator:
+                advice = (
+                    "Refinement limit reached. Inspect the flagged intervals or add anchors."
+                    if config.midpoint_refinement
+                    else "Set midpoint_refinement=true to refine flagged intervals."
+                )
+                logger.warning(
+                    f"Eigenmode port {self.port_index}: {detail}. Keeping the tracked anchors "
+                    f"with {failed.size} interval(s) above tolerance. {advice}"
+                )
+
+        if failure is not None:
+            self.degenerate, self.mode_polarizations = declared_groups, declared_polarizations
+            self.tracking_diagnostics = {}
+        self.tracking_diagnostics["requested_frequencies"] = np.asarray(requested, dtype=float)
+        self.tracking_diagnostics["adaptive_frequencies"] = np.asarray(adaptive, dtype=float)
         self._tracking_extra_solves = len(adaptive)
-        raise failure
+        if failure is not None:
+            raise failure
+        return tuple(frequencies), tracked
 
     def _solve_broadband_eigenmode(self, G, frequencies):
         """Solve candidate anchors, resolve each mode, and synthesize the source."""
@@ -1911,6 +1909,7 @@ class EigenmodeSource(Source):
             fdtd_dt=G.dt,
             propagation_spacing=G.dl[self.normal_axis],
             pmc_edges=self.pmc_symmetry_edges(G),
+            mode_solver=self.aperture_solver,
         )
         solver.symmetry_origin = tuple(
             start * G.dl[axis] for start, axis in zip(self.transverse_start, self.transverse_axes)
@@ -1944,6 +1943,7 @@ class EigenmodeSource(Source):
             dt=G.dl[self.physical_transverse_axis],
             mode_index=(self.mode_count or self.mode_index) - 1,
             polarization=self.domain_polarization,
+            mode_solver=self.aperture_solver,
             fdtd_dt=G.dt,
             propagation_spacing=G.dl[self.normal_axis],
             surface_boundary=project_surface_boundary_1d(
@@ -2322,7 +2322,7 @@ class EigenmodeSource(Source):
         *,
         single_frequency_iq=False,
     ):
-        """Build real temporal bases for complex, linearly interpolated modes."""
+        """Build real temporal bases for complex modal profiles."""
         self.uses_quadrature = True
         sample_count = int(G.iterations)
         times = np.arange(sample_count, dtype=np.float64) * G.dt
@@ -2426,6 +2426,22 @@ class EigenmodeSource(Source):
         operator_neff = None
         if not single_frequency_iq and anchor_count > 1 and self.anchor_operator_neff is not None:
             operator_neff = np.einsum("kn,k->n", weights, self.anchor_operator_neff, optimize=True)
+        electric_basis, magnetic_basis = self.anchor_modal_e, self.anchor_modal_h
+        reactive = np.zeros(bin_frequencies.size, bool)
+        if not single_frequency_iq and self._ritz_e is not None:
+            from gprMax.eigenmode_ritz_yee import launch_basis
+
+            position = self._ritz_indices.index(self.mode_index)
+            if operator_neff is None:
+                operator_neff = np.full_like(interpolated_neff, self.anchor_operator_neff[0])
+            electric_basis, magnetic_basis, weights, reactive = launch_basis(
+                self, G, bin_frequencies, position, weights, interpolated_neff, operator_neff
+            )
+            anchor_count = len(electric_basis)
+            # The two directions coincide only at the exact zero root.
+            cutoff = reactive & (operator_neff == 0)
+            spectrum[cutoff] = 0.
+            significant[cutoff] = False
         # Self-conjugate endpoints were discarded above. Invert the spatial
         # symbol only at the positive-frequency bins used for synthesis.
         usable_bins = (bin_frequencies > 0) & (bin_frequencies < 0.5 / G.dt)
@@ -2456,13 +2472,15 @@ class EigenmodeSource(Source):
         for e_index in range(anchor_count):
             for h_index in range(anchor_count):
                 power_matrix[e_index, h_index] = self._modal_cross_power(
-                    self.anchor_modal_e[e_index],
-                    self.anchor_modal_h[h_index],
+                    electric_basis[e_index],
+                    magnetic_basis[h_index],
                     G,
                 )
-        interpolated_power = np.real(
-            np.einsum("kn,kl,ln->n", weights, power_matrix, weights, optimize=True)
-        )
+        flux = np.einsum("kn,kl,ln->n", weights, power_matrix, weights.conj(), optimize=True)
+        # A sharp spectral cut leaves only finite-record leakage as the
+        # incident reference below cutoff. Retain the reactive field pair at
+        # unit complex-power magnitude without assigning it any real power.
+        interpolated_power = np.where(reactive, np.abs(flux), flux.real)
         injected_bins = spectrum_magnitude > 0
         injected_bins[0] = False
         if padded_count % 2 == 0:
@@ -2548,11 +2566,11 @@ class EigenmodeSource(Source):
         (
             self.broadband_modal_e_real,
             self.broadband_modal_e_imag,
-        ) = split_fields(self.anchor_modal_e)
+        ) = split_fields(electric_basis)
         (
             self.broadband_modal_h_real,
             self.broadband_modal_h_imag,
-        ) = split_fields(self.anchor_modal_h)
+        ) = split_fields(magnetic_basis)
         if single_frequency_iq and self.mpi_coordinator:
             logger.info(
                 "Prepared single-frequency I/Q eigenmode source with "
@@ -2563,7 +2581,7 @@ class EigenmodeSource(Source):
             )
         elif self.mpi_coordinator:
             logger.info(
-                f"Prepared broadband eigenmode source with {anchor_count} anchors, "
+                f"Prepared broadband eigenmode source with {anchor_count} spatial profiles, "
                 f"{sample_count} time samples, and significant waveform coverage from "
                 f"{significant_low:g} to {significant_high:g} Hz. Scalar waveform "
                 f"reconstruction relative peak error is {reconstruction_error:.3e}."
@@ -2704,12 +2722,13 @@ class EigenmodeSource(Source):
         for local_axis, global_axis in enumerate(local_to_global):
             component = global_axis if electric else global_axis + 3
             shape = self._expected_local_field_shapes(field_kind)[local_axis]
+            normal_index = self._material_plane(G, self.global_plane_index, component)
             local_values = np.zeros(shape, dtype=np.complex128)
             local_count = np.zeros(shape, dtype=np.int32)
 
             for u, v in np.ndindex(shape):
                 coordinate = np.zeros(3, dtype=np.int32)
-                coordinate[self.normal_axis] = self.global_plane_index
+                coordinate[self.normal_axis] = normal_index
                 coordinate[self.transverse_axes[0]] = self.global_transverse_start[0] + u
                 coordinate[self.transverse_axes[1]] = self.global_transverse_start[1] + v
                 if G.get_rank_from_coordinate(coordinate) != G.rank:
@@ -2732,8 +2751,9 @@ class EigenmodeSource(Source):
                 missing = int(np.count_nonzero(count == 0))
                 duplicate = int(np.count_nonzero(count > 1))
                 raise RuntimeError(
-                    "MPI eigenmode material slice has invalid ownership for "
-                    f"component {component}: {missing} missing and {duplicate} "
+                    f"MPI eigenmode port {self.port_index} material slice has invalid ownership "
+                    f"for component {component} at plane {normal_index}: "
+                    f"{missing} missing and {duplicate} "
                     "duplicate sample(s)."
                 )
             tensors.append(values)
@@ -2761,10 +2781,15 @@ class EigenmodeSource(Source):
             return slice(u0, u1), slice(v0, v1 + 1)
         return slice(u0, u1), slice(v0, v1)
 
+    def _material_plane(self, G, plane, component):
+        if self.port_index not in getattr(G, "_matched_apertures", ()):
+            return plane
+        return matched_component_plane(self.normal_axis, plane, self.direction, component)
+
     def _slice_local_component_ids(self, G, component, local_axis, field_kind):
         u_slice, v_slice = self._local_component_ranges(local_axis, field_kind)
         grid_slices = [slice(None), slice(None), slice(None)]
-        grid_slices[self.normal_axis] = self.plane_index
+        grid_slices[self.normal_axis] = self._material_plane(G, self.plane_index, component)
         grid_slices[self.transverse_axes[0]] = u_slice
         grid_slices[self.transverse_axes[1]] = v_slice
         return G.ID[(component, *grid_slices)]
@@ -3240,6 +3265,26 @@ class EigenmodeReceiver(EigenmodeSource):
         self._plot_eigenmode_fields()
 
 
+def _volume_thevenin(source, field, grid, generator, previous):
+    """Couple one midpoint Thevenin current to the whole weighted terminal."""
+    axis = "xyz".index(source.polarisation)
+    dl = (grid.dx, grid.dy, grid.dz)[axis]
+    area = (grid.dy * grid.dz, grid.dx * grid.dz, grid.dx * grid.dy)[axis]
+    indices = tuple(source.volume_edges.T)
+    weights = source.volume_weights
+    # Geometry validation guarantees one active material on all these edges.
+    material = grid.ID[(grid.IDlookup["E" + source.polarisation], *source.coord)]
+    coefficient = grid.updatecoeffsE[material, 4] / area
+    electric = field[indices]
+    free = -dl * np.dot(weights, electric)
+    # Use the transpose of the voltage functional to distribute the current.
+    # Its squared norm is the response of terminal voltage to one ampere.
+    beta = dl * coefficient * np.dot(weights, weights)
+    current = (generator - 0.5 * (previous + free)) / (source.resistance + 0.5 * beta)
+    field[indices] = electric - coefficient * current * weights
+    return free + beta * current, current
+
+
 class VoltageSource(Source):
     """A voltage source can be a hard source if it's resistance is zero,
     i.e. the time variation of the specified electric field component
@@ -3294,15 +3339,7 @@ class VoltageSource(Source):
                 waveform.validate()
             values = np.zeros((G.iterations + 1), dtype=config.sim_config.dtypes["float_or_double"])
             setattr(self, name, values)
-            offset = 0.0 if self.resistance == 0 else 0.5 * G.dt
-
-            for iteration in range(G.iterations + 1):
-                time = G.dt * iteration
-                if time >= self.start and time <= self.stop:
-                    # Set the time of the waveform evaluation to account for any
-                    # delay in the start
-                    time -= self.start
-                    values[iteration] = waveform.calculate_value(time + offset, G.dt)
+            sample_drive(waveform, values, G.dt, self.start, self.stop, half=bool(self.resistance))
 
         self._cache_waveform_values(G, names)
 
@@ -3319,7 +3356,7 @@ class VoltageSource(Source):
         if not self.start <= sample * G.dt <= self.stop:
             return False
         field, dl = {"x": (Ex, G.dx), "y": (Ey, G.dy), "z": (Ez, G.dz)}[self.polarisation]
-        field[self.xcoord, self.ycoord, self.zcoord] = -self.waveformvalues_wholedt[sample] / dl
+        prescribe_voltage(self, field, dl, self.waveformvalues_wholedt[sample])
         return True
 
     def update_electric(self, iteration, updatecoeffsE, ID, Ex, Ey, Ez, G):
@@ -3339,7 +3376,35 @@ class VoltageSource(Source):
             self.impose_electric_field(iteration + 1, Ex, Ey, Ez, G)
             return
 
-        if iteration * G.dt >= self.start and iteration * G.dt <= self.stop:
+        if getattr(self, "volume_edges", None) is not None:
+            self._previous_voltage, _ = _volume_thevenin(
+                self,
+                (Ex, Ey, Ez)["xyz".index(self.polarisation)],
+                G,
+                self.waveformvalues_halfdt[iteration],
+                self._previous_voltage if iteration else 0.0,
+            )
+            return
+
+        if abs(self.span) > 1:
+            # Solve V = Vfree + beta I and R I = Vg - (Vold + V)/2 once.
+            # A zero generator sample leaves the resistance connected.
+            axis = "xyz".index(self.polarisation)
+            edges = edge_view((Ex, Ey, Ez)[axis], self)
+            dl = (G.dx, G.dy, G.dz)[axis]
+            area = (G.dy * G.dz, G.dx * G.dz, G.dx * G.dy)[axis]
+            coefficient = updatecoeffsE[self.background_material_numID, 4] / area
+            beta = abs(self.span) * dl * coefficient
+            free = -self.span * dl * edges.mean()
+            old = self._previous_voltage if iteration else 0.0
+            current = (self.waveformvalues_halfdt[iteration] - 0.5 * (free + old)) / (
+                self.resistance + 0.5 * beta
+            )
+            edges -= np.sign(self.span) * coefficient * current
+            self._previous_voltage = free + beta * current
+            return
+
+        if self.waveformvalues_halfdt[iteration]:
             i = self.xcoord
             j = self.ycoord
             k = self.zcoord
@@ -3348,6 +3413,7 @@ class VoltageSource(Source):
             if self.polarisation == "x":
                 Ex[i, j, k] -= (
                     updatecoeffsE[ID[G.IDlookup[componentID], i, j, k], 4]
+                    * self.span
                     * self.waveformvalues_halfdt[iteration]
                     * (1 / (self.resistance * G.dy * G.dz))
                 )
@@ -3355,6 +3421,7 @@ class VoltageSource(Source):
             elif self.polarisation == "y":
                 Ey[i, j, k] -= (
                     updatecoeffsE[ID[G.IDlookup[componentID], i, j, k], 4]
+                    * self.span
                     * self.waveformvalues_halfdt[iteration]
                     * (1 / (self.resistance * G.dx * G.dz))
                 )
@@ -3362,6 +3429,7 @@ class VoltageSource(Source):
             elif self.polarisation == "z":
                 Ez[i, j, k] -= (
                     updatecoeffsE[ID[G.IDlookup[componentID], i, j, k], 4]
+                    * self.span
                     * self.waveformvalues_halfdt[iteration]
                     * (1 / (self.resistance * G.dx * G.dy))
                 )
@@ -3391,6 +3459,11 @@ class VoltageSource(Source):
         self.background_mr = float(material.mr)
         self.background_sm = float(material.sm)
         self.background_is_dispersive = hasattr(material, "poles")
+        if abs(self.span) > 1 or getattr(self, "volume_edges", None) is not None:
+            # The series resistor acts on the sum of all edge voltages.
+            # Its implicit correction is applied in update_electric().
+            self.source_material_numID = self.background_material_numID
+            return
         newmaterial = deepcopy(material)
         newmaterial.ID = f"{material.ID}+{self.ID}"
         newmaterial.numID = len(G.materials)
@@ -3436,15 +3509,9 @@ class HertzianDipole(Source):
                 (G.iterations + 1), dtype=config.sim_config.dtypes["float_or_double"]
             )
 
-            for iteration in range(G.iterations + 1):
-                time = G.dt * iteration
-                if time >= self.start and time <= self.stop:
-                    # Set the time of the waveform evaluation to account for any
-                    # delay in the start
-                    time -= self.start
-                    self.waveformvalues_halfdt[iteration] = waveform.calculate_value(
-                        time + 0.5 * G.dt, G.dt
-                    )
+            sample_drive(
+                waveform, self.waveformvalues_halfdt, G.dt, self.start, self.stop, half=True
+            )
 
         self._cache_waveform_values(G, names)
 
@@ -3461,7 +3528,7 @@ class HertzianDipole(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
-        if iteration * G.dt >= self.start and iteration * G.dt <= self.stop:
+        if self.waveformvalues_halfdt[iteration]:
             i = self.xcoord
             j = self.ycoord
             k = self.zcoord
@@ -3622,6 +3689,7 @@ def htod_src_arrays(sources, G, queue=None):
             srcinfo2[i] = src.dl
             srcwaves[i, :] = src.waveformvalues_halfdt
         elif src.__class__.__name__ == "VoltageSource":
+            srcinfo1[i, 3] = device_axis(src)
             if src.resistance:
                 srcinfo2[i] = src.resistance
                 srcwaves[i, :] = src.waveformvalues_halfdt
@@ -3632,7 +3700,16 @@ def htod_src_arrays(sources, G, queue=None):
             srcwaves[i, :] = src.waveformvalues_wholedt
 
     if sources and sources[0].__class__.__name__ == "VoltageSource":
-        # Keep the existing four-int coordinate stride and all float layouts.
+        if any(
+            src.resistance
+            and (
+                abs(getattr(src, "span", 1)) > 1 or getattr(src, "volume_edges", None) is not None
+            )
+            for src in sources
+        ):
+            # One previous terminal voltage per source, after the resistances.
+            srcinfo2 = np.concatenate((srcinfo2, np.zeros_like(srcinfo2)))
+        # Keep the existing four-int coordinate stride.
         # The shared voltage kernel reads this compact tail using NVOLTSRC.
         # Store physical waveform-sample indices, not solver-loop indices.
         # The hard-source kernel tests sample n+1 against this interval; its
@@ -3651,6 +3728,7 @@ def htod_src_arrays(sources, G, queue=None):
             dtype=np.int32,
         )
         srcinfo1 = np.concatenate((srcinfo1.ravel(), activity.ravel()))
+        srcinfo1, srcinfo2 = pack_volume_edges(sources, srcinfo1, srcinfo2, stride=4)
 
     # Copy arrays to compute device
     if config.sim_config.general["solver"] == "cuda":
@@ -3703,10 +3781,9 @@ def transmission_line_host_arrays(transmissionlines, G):
     int32_max = np.iinfo(np.int32).max
 
     # Columns are x, y, z, polarisation, state offset, number of active line
-    # cells, source position, and antenna position. Keep this layout in sync
-    # with knl_transmission_line.py. Every line is active for the whole run:
-    # the start/stop excitation window bounds only the already-windowed drive
-    # arrays below.
+    # cells, source position and antenna position. Keep this eight-column
+    # layout in sync with knl_transmission_line.py. Only the drive arrays
+    # are windowed. The passive line stays connected at every iteration.
     info = np.zeros((ntl, 8), dtype=np.int32)
     resistance = np.zeros(ntl, dtype=real)
     abcv0 = np.zeros(ntl, dtype=real)
@@ -3730,25 +3807,14 @@ def transmission_line_host_arrays(transmissionlines, G):
         if tl.nl <= tl.antpos or tl.srcpos <= 0 or tl.srcpos >= tl.nl:
             raise ValueError(f"Invalid internal transmission-line layout for {tl.ID}.")
 
-        if tl.polarisation == "x":
-            polarisation = 0
-        elif tl.polarisation == "y":
-            polarisation = 1
-        elif tl.polarisation == "z":
-            polarisation = 2
-        else:
+        if tl.polarisation not in ("x", "y", "z"):
             raise ValueError(f"Invalid transmission-line polarisation {tl.polarisation!r}.")
 
-        # The start/stop window bounds only the precomputed drive (zero
-        # outside the window). The line itself is always present and coupled:
-        # the device kernels advance every line on every iteration, exactly
-        # like the CPU source loop, including before the start and after the
-        # stop time.
         info[i, :] = (
             tl.xcoord,
             tl.ycoord,
             tl.zcoord,
-            polarisation,
+            device_axis(tl),
             offset,
             tl.nl,
             tl.srcpos,
@@ -3761,10 +3827,20 @@ def transmission_line_host_arrays(transmissionlines, G):
         current[offset : offset + tl.nl] = tl.current[: tl.nl]
         waveform_whole[i, :] = tl.waveformvalues_wholedt
         waveform_half[i, :] = tl.waveformvalues_halfdt
+        if getattr(tl, "volume_edges", None) is not None:
+            # A matched volume port needs no remote boundary. Reuse its ABC
+            # coefficient slot for the homogeneous electric response and its
+            # electric drive table for the open-circuit voltage at half steps.
+            axis = "xyz".index(tl.polarisation)
+            material = G.ID[(G.IDlookup["E" + tl.polarisation], *tl.coord)]
+            area = (G.dy * G.dz, G.dx * G.dz, G.dx * G.dy)[axis]
+            abcv0[i] = G.updatecoeffsE[material, 4] / area
+            waveform_whole[i, :] = 2 * tl.waveformvalues_halfdt
         Vtotal[i, :] = tl.Vtotal
         Itotal[i, :] = tl.Itotal
         offset += tl.nl
 
+    info, resistance = pack_volume_edges(transmissionlines, info, resistance, stride=8)
     return {
         "info": info,
         "resistance": resistance,
@@ -3908,16 +3984,10 @@ class TransmissionLine(Source):
                 (G.iterations + 1), dtype=config.sim_config.dtypes["float_or_double"]
             )
 
-            for iteration in range(G.iterations + 1):
-                time = G.dt * iteration
-                if time >= self.start and time <= self.stop:
-                    # Set the time of the waveform evaluation to account for any
-                    # delay in the start
-                    time -= self.start
-                    self.waveformvalues_wholedt[iteration] = waveform.calculate_value(time, G.dt)
-                    self.waveformvalues_halfdt[iteration] = waveform.calculate_value(
-                        time + 0.5 * G.dt, G.dt
-                    )
+            sample_drive(waveform, self.waveformvalues_wholedt, G.dt, self.start, self.stop)
+            sample_drive(
+                waveform, self.waveformvalues_halfdt, G.dt, self.start, self.stop, half=True
+            )
 
         self._cache_waveform_values(G, names)
 
@@ -3929,6 +3999,19 @@ class TransmissionLine(Source):
         Args:
             G: FDTDGrid class describing a grid in a model.
         """
+
+        if getattr(self, "volume_edges", None) is not None:
+            # A matched volume feed specifies the incident wave at the terminal.
+            # Its coupled voltage and current occupy just one line state.
+            self.nl = self.antpos + 1
+            if self.voltage.size < self.nl:
+                self.voltage = np.zeros(self.nl, dtype=self.voltage.dtype)
+                self.current = np.zeros_like(self.voltage)
+            self._reset_update_state()
+            self.Vinc[:] = self.waveformvalues_wholedt
+            self.Iinc[0] = 0
+            self.Iinc[1:] = self.waveformvalues_halfdt[:-1] / self.resistance
+            return
 
         if self._incident_nl <= self.antpos:
             raise ValueError(
@@ -4059,14 +4142,9 @@ class TransmissionLine(Source):
         """Updates electric field value in the main grid from voltage value in
             the transmission line.
 
-            The excitation window (start/stop) bounds only the drive, which is
-            precomputed and zero outside the window. The line is present and
-            coupled for the whole simulation: its voltage advance, absorbing
-            boundary, and antenna feed-edge prescription run on every
-            iteration, including before the start time and after the stop
-            time. The line therefore behaves as a passive termination or
-            receiver outside its excitation window, and waves already
-            propagating on it continue to advance.
+        The precomputed generator drive is zero outside the excitation
+        window. The line still advances and loads the feed. For a volume
+        feed the electric solve supplies both voltage and current.
 
         Args:
             iteration: int of current iteration (timestep).
@@ -4078,32 +4156,28 @@ class TransmissionLine(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
-        i = self.xcoord
-        j = self.ycoord
-        k = self.zcoord
-
+        axis = "xyz".index(self.polarisation)
+        if getattr(self, "volume_edges", None) is not None:
+            # A matched line has Thevenin voltage 2*Vinc and impedance Z0.
+            self.voltage[self.antpos], self.current[self.antpos] = _volume_thevenin(
+                self,
+                (Ex, Ey, Ez)[axis],
+                G,
+                2 * self.waveformvalues_halfdt[iteration],
+                self.voltage[self.antpos],
+            )
+            return
         self.update_voltage(iteration, G)
-
-        if self.polarisation == "x":
-            Ex[i, j, k] = -self.voltage[self.antpos] / G.dx
-
-        elif self.polarisation == "y":
-            Ey[i, j, k] = -self.voltage[self.antpos] / G.dy
-
-        elif self.polarisation == "z":
-            Ez[i, j, k] = -self.voltage[self.antpos] / G.dz
+        prescribe_voltage(
+            self, (Ex, Ey, Ez)[axis], (G.dx, G.dy, G.dz)[axis], self.voltage[self.antpos]
+        )
 
     def update_magnetic(self, iteration: int, updatecoeffsH, ID, Hx, Hy, Hz, G: FDTDGrid):
         """Updates current value in transmission line from magnetic field values
             in the main grid.
 
-            The excitation window (start/stop) bounds only the drive, which is
-            precomputed and zero outside the window. The line is present and
-            coupled for the whole simulation: the antenna current refresh and
-            the line current advance run on every iteration, including before
-            the start time and after the stop time. The line therefore behaves
-            as a passive termination or receiver outside its excitation
-            window.
+        Refresh the antenna current on every step, including before the
+        drive starts and after it stops. Volume feeds use the electric solve.
 
         Args:
             iteration: int of current iteration (timestep).
@@ -4115,19 +4189,16 @@ class TransmissionLine(Source):
             G: FDTDGrid class describing a grid in a model.
         """
 
-        i = self.xcoord
-        j = self.ycoord
-        k = self.zcoord
-
-        if self.polarisation == "x":
-            self.current[self.antpos] = G.calculate_Ix(i, j, k)
-
-        elif self.polarisation == "y":
-            self.current[self.antpos] = G.calculate_Iy(i, j, k)
-
-        elif self.polarisation == "z":
-            self.current[self.antpos] = G.calculate_Iz(i, j, k)
-
+        if getattr(self, "volume_edges", None) is not None:
+            # The E solve supplies the simultaneous terminal current.
+            return
+        loop = getattr(G, f"calculate_I{self.polarisation}")
+        if self.span == 1:
+            self.current[self.antpos] = loop(self.xcoord, self.ycoord, self.zcoord)
+        else:
+            self.current[self.antpos] = (
+                sum(loop(*edge) for edge in terminal_edges(self)) / self.span
+            )
         self.update_current(iteration, G)
 
 

@@ -24,8 +24,8 @@ Ix = dy [Hy(i,j,k-1) - Hy(i,j,k)]
    + dz [Hz(i,j,k) - Hz(i,j-1,k)].
 ```
 
-This makes the active input impedance available on CUDA, OpenCL, and Metal,
-where native current receiver outputs are not yet exposed. The adjacent
+The CPU, CUDA, OpenCL and Metal solvers also support recording `Ix` directly.
+For the impedance calculation, the adjacent
 electric voltages are centred on the magnetic half time step. S11 is then
 calculated independently from `Zin = V/I` and from separation of the total and
 incident Thevenin-source voltages.

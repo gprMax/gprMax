@@ -67,7 +67,10 @@ def test_hard_and_resistive_cache_donors_do_not_cross_lattices(fake_grid, resist
         source.calculate_waveform_values(grid)
         grid.voltagesources.append(source)
         values = source.waveformvalues_wholedt if resistance == 0 else source.waveformvalues_halfdt
-        np.testing.assert_array_equal(values[:4], np.arange(4) + (1 if resistance == 0 else 1.5))
+        # At t = 3 the hard source still drives E. The resistive source's
+        # next half step at t = 3.5 lies outside the source window.
+        expected = [1, 2, 3, 4, 0] if resistance == 0 else [1.5, 2.5, 3.5, 0, 0]
+        np.testing.assert_array_equal(values, expected)
     for first, second in ((0, 2), (1, 3)):
         name = "waveformvalues_wholedt" if resistances[first] == 0 else "waveformvalues_halfdt"
         assert getattr(grid.voltagesources[first], name) is getattr(grid.voltagesources[second], name)

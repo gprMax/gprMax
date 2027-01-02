@@ -81,7 +81,6 @@ def _run_command(command, tmp_path):
     environment.pop("MPI4PY_RC_FINALIZE", None)
     environment.update(
         {
-            "FI_PROVIDER": "shm",
             "OMP_NUM_THREADS": "1",
             "PYTHONUNBUFFERED": "1",
         }

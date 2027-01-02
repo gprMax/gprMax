@@ -1,0 +1,113 @@
+method,block,sync_intervals,seconds
+P4 ceiling,1,506,0.7969578690826893
+P4 ceiling,2,506,0.7983416803181171
+P4 ceiling,3,506,0.8002569824457169
+P4 ceiling,4,506,0.8008633591234684
+P4 ceiling,5,506,0.8021617569029331
+P4 ceiling,6,506,0.8049511015415192
+P4 ceiling,7,506,0.809461198747158
+P4 ceiling,8,506,0.8122918233275414
+P4 ceiling,9,506,0.8162991516292095
+P4 ceiling,10,506,0.8197890222072601
+P4 ceiling,11,506,0.8232185542583466
+P4 ceiling,12,506,0.8300211951136589
+P4 ceiling,13,506,0.8336388543248177
+P4 ceiling,14,506,0.8359269499778748
+P4 ceiling,15,506,0.8354458287358284
+P4 ceiling,16,506,0.8265982642769814
+Current P5 selection,1,506,0.745864275842905
+Current P5 selection,2,506,0.7422021552920341
+Current P5 selection,3,506,0.744717113673687
+Current P5 selection,4,506,0.7459883578121662
+Current P5 selection,5,506,0.7499047853052616
+Current P5 selection,6,506,0.7538466453552246
+Current P5 selection,7,506,0.7545523904263973
+Current P5 selection,8,506,0.7610042653977871
+Current P5 selection,9,506,0.7663609497249126
+Current P5 selection,10,506,0.7678459398448467
+Current P5 selection,11,506,0.7755579464137554
+Current P5 selection,12,506,0.7767300568521023
+Current P5 selection,13,506,0.7836315520107746
+Current P5 selection,14,506,0.784700270742178
+Current P5 selection,15,506,0.7844538018107414
+Current P5 selection,16,506,0.8118557743728161
+Remove optional singletons,1,506,0.7471897974610329
+Remove optional singletons,2,506,0.7500777840614319
+Remove optional singletons,3,506,0.7514952346682549
+Remove optional singletons,4,506,0.7544032223522663
+Remove optional singletons,5,506,0.7547634840011597
+Remove optional singletons,6,506,0.7577647902071476
+Remove optional singletons,7,506,0.7644054442644119
+Remove optional singletons,8,506,0.7679612599313259
+Remove optional singletons,9,506,0.7737365178763866
+Remove optional singletons,10,506,0.7761707752943039
+Remove optional singletons,11,506,0.7846721485257149
+Remove optional singletons,12,506,0.7891968227922916
+Remove optional singletons,13,506,0.7920172400772572
+Remove optional singletons,14,506,0.7928585484623909
+Remove optional singletons,15,506,0.7918332852423191
+Remove optional singletons,16,506,0.801640547811985
+Keep supported patches,1,506,0.7346309199929237
+Keep supported patches,2,506,0.735185407102108
+Keep supported patches,3,506,0.737283069640398
+Keep supported patches,4,506,0.7378021143376827
+Keep supported patches,5,506,0.7433369979262352
+Keep supported patches,6,506,0.7458156868815422
+Keep supported patches,7,506,0.7516328357160091
+Keep supported patches,8,506,0.7506675980985165
+Keep supported patches,9,506,0.7597066350281239
+Keep supported patches,10,506,0.7643727697432041
+Keep supported patches,11,506,0.7651627846062183
+Keep supported patches,12,506,0.772231936454773
+Keep supported patches,13,506,0.7748071812093258
+Keep supported patches,14,506,0.7772203274071217
+Keep supported patches,15,506,0.7782400995492935
+Keep supported patches,16,506,0.7679317593574524
+Only wavelength-required P5,1,506,0.7157651484012604
+Only wavelength-required P5,2,506,0.7167461477220058
+Only wavelength-required P5,3,506,0.7190827429294586
+Only wavelength-required P5,4,506,0.7199923545122147
+Only wavelength-required P5,5,506,0.7232900373637676
+Only wavelength-required P5,6,506,0.7250197194516659
+Only wavelength-required P5,7,506,0.7294060289859772
+Only wavelength-required P5,8,506,0.7337870076298714
+Only wavelength-required P5,9,506,0.7401023544371128
+Only wavelength-required P5,10,506,0.7429398074746132
+Only wavelength-required P5,11,506,0.7483405843377113
+Only wavelength-required P5,12,506,0.7518349625170231
+Only wavelength-required P5,13,506,0.7571451850235462
+Only wavelength-required P5,14,506,0.7600151114165783
+Only wavelength-required P5,15,506,0.7594652362167835
+Only wavelength-required P5,16,506,0.7503364980220795
+"Compact regions, 5.0× size cap",1,506,0.7275591343641281
+"Compact regions, 5.0× size cap",2,506,0.7280489094555378
+"Compact regions, 5.0× size cap",3,506,0.7297722324728966
+"Compact regions, 5.0× size cap",4,506,0.7313440479338169
+"Compact regions, 5.0× size cap",5,506,0.7340140864253044
+"Compact regions, 5.0× size cap",6,506,0.7383162416517735
+"Compact regions, 5.0× size cap",7,506,0.7420663833618164
+"Compact regions, 5.0× size cap",8,506,0.7491765283048153
+"Compact regions, 5.0× size cap",9,506,0.7539036422967911
+"Compact regions, 5.0× size cap",10,506,0.7601064145565033
+"Compact regions, 5.0× size cap",11,506,0.7640249654650688
+"Compact regions, 5.0× size cap",12,506,0.7662549987435341
+"Compact regions, 5.0× size cap",13,506,0.7733838334679604
+"Compact regions, 5.0× size cap",14,506,0.7742615342140198
+"Compact regions, 5.0× size cap",15,506,0.7740281075239182
+"Compact regions, 5.0× size cap",16,506,0.7841373085975647
+"Compact regions, 5.6× size cap",1,506,0.7368566542863846
+"Compact regions, 5.6× size cap",2,506,0.7376853004097939
+"Compact regions, 5.6× size cap",3,506,0.7413425259292126
+"Compact regions, 5.6× size cap",4,506,0.7430448904633522
+"Compact regions, 5.6× size cap",5,506,0.7446479722857475
+"Compact regions, 5.6× size cap",6,506,0.7481867671012878
+"Compact regions, 5.6× size cap",7,506,0.7550881877541542
+"Compact regions, 5.6× size cap",8,506,0.7627943865954876
+"Compact regions, 5.6× size cap",9,506,0.7620910182595253
+"Compact regions, 5.6× size cap",10,506,0.7710692919790745
+"Compact regions, 5.6× size cap",11,506,0.7752203680574894
+"Compact regions, 5.6× size cap",12,506,0.7795953191816807
+"Compact regions, 5.6× size cap",13,506,0.7848921678960323
+"Compact regions, 5.6× size cap",14,506,0.7873078100383282
+"Compact regions, 5.6× size cap",15,506,0.7872223071753979
+"Compact regions, 5.6× size cap",16,506,0.7963430061936378

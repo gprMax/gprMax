@@ -101,6 +101,7 @@ def localise_component_surface(surface: KSIRComponentSurface, grid) -> KSIRCompo
         lower=surface.lower,
         upper=surface.upper,
         grid_spacing=surface.grid_spacing,
+        grid_origin=surface.grid_origin,
         field_shape=local_shape,
         physical_lower=surface.physical_lower,
         physical_upper=surface.physical_upper,

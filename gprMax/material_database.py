@@ -33,19 +33,13 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-import gprMax.config as config
-from gprMax.grid.fdtd_grid import FDTDGrid
-from gprMax.impedance_surfaces import is_reserved_impedance_id
-from gprMax.materials import (
-    DispersiveMaterial,
-    Material,
-    validate_drude_pole,
-    validate_lorentz_pole,
-)
+if TYPE_CHECKING:
+    from gprMax.grid.fdtd_grid import FDTDGrid
+    from gprMax.materials import Material
 
 SCHEMA_NAME = "gprMax-material-database"
 SCHEMA_VERSION = 1
@@ -53,6 +47,22 @@ DATABASE_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 MATERIAL_KEY_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
 SUPPORTED_MODELS = frozenset(("constant", "debye", "lorentz", "drude", "general", "builtin"))
 BUILTIN_MATERIALS = frozenset(("pec", "pmc", "free_space"))
+
+
+def validate_user_material_id(material_id: str) -> None:
+    """Reserve '+' for generated material IDs at user-definition boundaries.
+
+    Do not apply this to the internal Material constructor or geometry-file
+    restoration: averaged and source-modified materials legitimately contain
+    '+', and their names must survive export/import unchanged apart from the
+    import namespace.
+    """
+
+    if "+" in material_id:
+        raise ValueError(
+            f"Material ID {material_id!r}: '+' is reserved for automatically averaged material "
+            "IDs and other generated materials. Use '_' instead in user-defined material IDs."
+        )
 
 
 @dataclass(frozen=True)
@@ -627,6 +637,15 @@ def build_material_from_spec(
     User-ID restrictions belong in the MaterialFromDatabase command, not here:
     imported averaged materials legitimately contain '+'.
     """
+    import gprMax.config as config
+    from gprMax.impedance_surfaces import is_reserved_impedance_id
+    from gprMax.materials import (
+        DispersiveMaterial,
+        Material,
+        register_fdtd_poles,
+        validate_drude_pole,
+        validate_lorentz_pole,
+    )
 
     if ("directional_materials" in spec.metadata) != (directional_materials is not None):
         raise ValueError(
@@ -689,9 +708,7 @@ def build_material_from_spec(
             result.inclusive_conductivity = spec.inclusive_conductivity
 
         result.averagable = bool(spec.averagable) and config.get_model_config().dispersive_averaging
-        config.get_model_config().materials["maxpoles"] = max(
-            config.get_model_config().materials["maxpoles"], result.poles
-        )
+        register_fdtd_poles(grid, result.poles)
 
     result.database_provenance = {
         "database_id": spec.source.database_id,
@@ -717,6 +734,7 @@ def material_matches_spec(
     must be absent on both sides or equal: identical electromagnetic properties
     alone do not make materials interchangeable for cell-based mass calculations.
     """
+    from gprMax.materials import DispersiveMaterial
 
     if getattr(material, "directional_materials", None) != directional_materials:
         return False
@@ -778,6 +796,7 @@ def material_matches_spec(
 
 def material_to_database_entry(material: Material, *, directional_keys=None) -> Mapping[str, Any]:
     """Serialise a live material without losing its dispersive representation."""
+    from gprMax.materials import DispersiveMaterial
 
     base = {
         "relative_permittivity": float(material.er),

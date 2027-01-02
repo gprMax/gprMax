@@ -37,6 +37,28 @@ def receiver_file(path, names=("A", "B"), dt=1e-10, muted=()):
     return path
 
 
+@pytest.mark.parametrize("explicit", [True, False])
+def test_named_dgtd_port_uses_output_clock(tmp_path, explicit):
+    dt = 1.9e-12
+    with h5py.File(tmp_path / "patches.h5", "w") as out:
+        out.attrs.update(Iterations=8, dt=dt)
+        region = out.create_group("dgtd/receive")
+        region.attrs.update(dt=dt / 16, host_dt=dt)
+        port = region.create_group("ports/load")
+        port.attrs.update(TimeSampleOffset=0.0)
+        if explicit:
+            port.attrs["SampleInterval"] = 2 * dt
+        interval = (2 if explicit else 1) * dt
+        port["time"] = np.arange(8) * interval
+        port["Vtotal"] = np.arange(8.0)
+        trace = read_time_history(port["Vtotal"])
+        np.testing.assert_array_equal(trace.time, port["time"][:])
+        # A dataset-specific clock takes precedence and must match the axis.
+        port["Vtotal"].attrs["SampleInterval"] = dt / 16
+        with pytest.raises(ValueError, match="sampling metadata disagree"):
+            read_time_history(port["Vtotal"])
+
+
 def test_marimo_dashboard_subtraction_matches_identity(tmp_path):
     target = load_file(receiver_file(tmp_path / "target.h5"))
     background = load_file(receiver_file(tmp_path / "background.h5", ("B", "A")))

@@ -133,8 +133,11 @@ def process_singlecmds(singlecmds, *, input_dir=None):
 
     cmd = "#domain"
     if singlecmds[cmd] is not None:
-        tokens = _split(cmd, singlecmds[cmd], 3)
-        scene_objects.append(Domain(p1=tuple(_numbers(cmd, tokens))))
+        tokens = singlecmds[cmd].split()
+        if len(tokens) not in (3, 6):
+            raise ValueError(f"{cmd} requires exactly 3 parameters for size or 6 for corners, got {len(tokens)}")
+        coords = tuple(_numbers(cmd, tokens))
+        scene_objects.append(Domain(coords[:3], coords[3:] or None))
 
     cmd = "#time_step_stability_factor"
     if singlecmds[cmd] is not None:

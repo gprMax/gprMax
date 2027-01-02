@@ -2,11 +2,17 @@
 Surface-impedance validation
 ============================
 
-This package contains independent analytical comparisons for the
-surface-impedance boundary implementation. Each driver writes numerical CSV
+This package contains independent analytical comparisons and a CUDA/Metal
+benchmark for surface-impedance boundaries. The physics drivers write numerical CSV
 data, a PNG comparison, and a machine-readable ``summary.json``. Solver HDF5
 files are retained only below an ignored ``_cache`` directory for optional
 ``--reuse`` analysis.
+
+For a first run, see the
+`surface-impedance examples <../../../examples/features/impedance_surface/README.rst>`_.
+The validation runs share the matched guide's wall construction and the
+rectangular guide's cross-section with the examples. They use independent
+source, receiver and termination configurations for the comparisons.
 
 The general SIBC/PML and virtual-waveguide extension is summarized in
 `pml_virtual_report.md <pml_virtual_report.md>`_, including the coupled
@@ -51,12 +57,47 @@ against an independent mirrored domain through longitudinal PML, including
 all retained fields and PML histories.
 The reduced-mode PMC results are in ``../sibc_based_pmc/2d_validation.md``.
 
-The PML/virtual-guide extension accepts general passive surface dispersion.
-Walls and their retained hosts must be invariant along the PML absorption
-direction. Each intersecting edge requires a homogeneous, isotropic,
-lossless, nondispersive retained host. These checks distinguish surface
-dispersion from unsupported bulk dispersion inside the PML intersection.
+The PML and virtual-guide tests cover passive surface dispersion and
+isotropic retained hosts, including lossy and dispersive materials.
+Walls and retained hosts must be invariant along the PML absorption direction.
 Virtual modal windows must enclose the walls with opaque-voxel padding.
+
+On Apple Silicon, compare single-precision Metal and CPU solves from the
+repository root::
+
+    python -m testing.validation.impedance_surface.validate_2d --metal --output results/metal_2d
+
+This checks 24 z-invariant TE and TM guides with exact PMC, 5 ohm and
+four-pole Foster walls. It covers physical and virtual guides with both
+dipole and modal drives. Each solve runs for 600 steps. The script compares
+all six field components at three receivers, scaling H by the free-space
+impedance, and checks the complex reflection coefficient for the modal
+drives. It writes ``metal_summary.json`` and exits with an error if the peak
+relative field error reaches ``2e-4`` or the absolute S11 error reaches
+20 times single-precision machine epsilon (about ``2.38e-6``). The CPU-only
+extrusion and late-time studies remain available via ``--section``.
+
+For CPU/CUDA parity and performance, run from the repository root with
+a CUDA device available::
+
+    python -m pytest tests/impedance_surfaces/test_cuda*.py
+    python -m testing.validation.impedance_surface.benchmark_cuda --gpu 0 --cpu --threads 4
+
+To time the 2D benchmark on Apple Silicon and four CPU threads, run::
+
+    python -m testing.validation.impedance_surface.benchmark_cuda --metal --cpu --threads 4 --mode TM --cells 512 --iterations 120 --orders 4 16 64 --output tm.json
+    python -m testing.validation.impedance_surface.benchmark_cuda --metal --cpu --threads 4 --mode TE --cells 512 --iterations 120 --orders 4 16 64 --output te.json
+
+The default geometry is a 3D box. The TE and TM modes use its z-invariant
+cross section. The JSON report records the device, settings, one warm-up
+solve per case, raw timings and medians. Without ``--output`` it is saved to
+``metal_impedance.json`` or ``cuda_impedance.json``. Metal uses single
+precision and measures elapsed wall time through GPU completion. CUDA uses
+device events. The full solve includes the Yee grid, PML and receiver updates.
+The separate sparse measurement replays the boundary update with fixed
+magnetic fields to isolate the cost of each pole count. Use the field
+comparisons in the tests to check accuracy. Fixed orders up to 64 exercise
+kernel throughput and need not be accurate fits to a particular conductor.
 
 SIBC declarations automatically cap the existing time-step stability factor
 at 0.99 and preserve smaller user factors. The reflection driver sets the
@@ -350,19 +391,22 @@ accuracy.
 Copper-wall waveguide
 ---------------------
 
-The copper excitation covers 120--150 GHz with 31 one-GHz DFT points. Its
-source port uses all 31 frequencies plus four guards for 35 anchors, while the
-passive ports use 11 guarded anchors. This preserves exact source ``neff``
-validation and modal injection without repeating dense FDFD solves at both
-propagation monitors. The 80--180 GHz fit explicitly uses
+The copper excitation covers 120--150 GHz with 31 one-GHz DFT points. The
+source port requests all 31 frequencies plus four guards. The two passive
+ports each request 11 guarded anchors. With automatic tracking and midpoint
+refinement, the reference run added four source anchors and ten at each
+passive port, giving **39, 21 and 21** modal solves. The DFT grid stays
+fixed. All 21 validation frequencies from 130 to 150 GHz have exact
+source-port ``neff`` values.
+
+The 80--180 GHz fit explicitly uses
 ``fit_order='auto'`` and selects three poles. The case uses a 0.1 mm cubic
 grid, a 210 mm domain, source/passive planes at 90, 105, and 145 mm, and a
-500 ps record. The record ends 97.415 ps before the conservative earliest
-wall return. The retained result includes bulk numerical-dispersion
-compensation. Its impedance-fit, FDFD-attenuation, and FDTD-attenuation errors
-are 0.026023%, 0.681438%, and 0.759867%; maximum :math:`S_{11}` is
--101.0893 dB. The four-thread rerun on 2026-09-04 took 147.019 s including
-analysis and plot generation.
+500 ps record. The record ends 97.462 ps before the conservative earliest
+wall return. With bulk numerical-dispersion compensation, the four-thread
+double-precision run gave 0.026023% impedance-fit error, 0.668799% FDFD
+attenuation error and 0.746237% FDTD attenuation error. The maximum
+:math:`S_{11}` was −100.4058 dB.
 
 The figure uses four panels: actual and fitted :math:`Z_s`,
 driven-port :math:`S_{11}`, FDFD effective-index attenuation against
@@ -382,7 +426,10 @@ By default, outputs are written under:
         copper_wall_waveguide.png
         summary.json
 
-The directory also contains its corresponding CSV table. Pass
+The directory also contains its corresponding CSV table. The JSON
+summary lists the requested grids, the added frequencies under
+``adaptive_anchors_hz_by_port`` and the final counts under
+``resolved_anchor_count_by_port``. Pass
 ``--output-dir`` to select a different location, and ``--reuse`` to regenerate
 CSV, PNG, and JSON results from an existing compatible local cache without
 repeating the FDTD run.

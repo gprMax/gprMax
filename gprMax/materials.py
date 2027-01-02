@@ -21,11 +21,19 @@ import numbers
 import numpy as np
 
 import gprMax.config as config
+from gprMax.material_database import validate_user_material_id as validate_user_material_id
 
 logger = logging.getLogger(__name__)
 
 
-def validate_lorentz_pole(frequency_hz: float, damping_per_s: float, dt: float) -> None:
+def register_fdtd_poles(grid, poles):
+    """Size Yee recurrence arrays only for definitions owned by a Yee material table."""
+    if not getattr(grid, "dgtd_materials", False):
+        settings = config.get_model_config().materials
+        settings["maxpoles"] = max(settings["maxpoles"], poles)
+
+
+def validate_lorentz_pole(frequency_hz: float, damping_per_s: float, dt: float | None) -> None:
     """Validate a Lorentz pole for the recursive material formulation.
 
     Lorentz resonance frequencies are supplied in hertz, whereas the
@@ -42,9 +50,9 @@ def validate_lorentz_pole(frequency_hz: float, damping_per_s: float, dt: float) 
         raise ValueError("Lorentz resonance frequency must be positive")
     if damping_per_s < 0:
         raise ValueError("Lorentz damping coefficient must be non-negative")
-    if frequency_hz >= 1.0 / dt:
+    if dt is not None and frequency_hz >= 1.0 / dt:
         raise ValueError("Lorentz resonance frequency must be below 1 / dt")
-    if damping_per_s >= 1.0 / dt:
+    if dt is not None and damping_per_s >= 1.0 / dt:
         raise ValueError("Lorentz damping coefficient must be below 1 / dt")
 
     angular_frequency = 2.0 * np.pi * frequency_hz
@@ -57,7 +65,7 @@ def validate_lorentz_pole(frequency_hz: float, damping_per_s: float, dt: float) 
         raise ValueError("Lorentz damping coefficient must be below 2 * pi * resonance frequency")
 
 
-def validate_drude_pole(frequency_hz: float, collision_per_s: float, dt: float) -> None:
+def validate_drude_pole(frequency_hz: float, collision_per_s: float, dt: float | None) -> None:
     """Validate a Drude pole for the recursive material formulation."""
 
     if not np.isfinite(frequency_hz):
@@ -68,26 +76,11 @@ def validate_drude_pole(frequency_hz: float, collision_per_s: float, dt: float) 
         raise ValueError("Drude plasma frequency must be positive")
     if collision_per_s <= 0:
         raise ValueError("Drude collision frequency must be positive")
-    if frequency_hz >= 1.0 / dt:
+    if dt is not None and frequency_hz >= 1.0 / dt:
         raise ValueError("Drude plasma frequency must be below 1 / dt")
-    if collision_per_s >= 1.0 / dt:
+    if dt is not None and collision_per_s >= 1.0 / dt:
         raise ValueError("Drude collision frequency must be below 1 / dt")
 
-
-def validate_user_material_id(material_id: str) -> None:
-    """Reserve '+' for generated material IDs at user-definition boundaries.
-
-    Do not apply this to the internal Material constructor or geometry-file
-    restoration: averaged and source-modified materials legitimately contain
-    '+', and their names must survive export/import unchanged apart from the
-    import namespace.
-    """
-
-    if "+" in material_id:
-        raise ValueError(
-            f"Material ID {material_id!r}: '+' is reserved for automatically averaged material "
-            "IDs and other generated materials. Use '_' instead in user-defined material IDs."
-        )
 
 def _validate_evaluation_frequency(freq, material_id) -> None:
     """Reject non-finite, complex, and empty frequencies; any finite real sign is allowed."""
@@ -772,8 +765,7 @@ class PeplinskiSoil:
             m.type = "debye"
             m.averagable = config.get_model_config().dispersive_averaging
             m.poles = 1
-            if m.poles > config.get_model_config().materials["maxpoles"]:
-                config.get_model_config().materials["maxpoles"] = m.poles
+            register_fdtd_poles(G, m.poles)
             m.er = eri
             m.se = sig
             m.deltaer.append(er - eri)
@@ -1177,8 +1169,7 @@ class CrimMixture:
             m.type = "debye"
             m.averagable = config.get_model_config().dispersive_averaging
             m.poles = 1
-            if m.poles > config.get_model_config().materials["maxpoles"]:
-                config.get_model_config().materials["maxpoles"] = m.poles
+            register_fdtd_poles(G, m.poles)
             m.er = eri
             m.se = sigma_bin
             m.mr = matrix.mr
@@ -1269,8 +1260,7 @@ def create_water(G, T=25, S=0):
     m.deltaer.append(er - eri)
     m.tau.append(tau)
     G.materials.append(m)
-    if config.get_model_config().materials["maxpoles"] == 0:
-        config.get_model_config().materials["maxpoles"] = 1
+    register_fdtd_poles(G, m.poles)
 
 
 def create_grass(G):
@@ -1295,8 +1285,7 @@ def create_grass(G):
     m.deltaer.append(er - eri)
     m.tau.append(tau)
     G.materials.append(m)
-    if config.get_model_config().materials["maxpoles"] == 0:
-        config.get_model_config().materials["maxpoles"] = 1
+    register_fdtd_poles(G, m.poles)
 
 
 def process_materials(G):

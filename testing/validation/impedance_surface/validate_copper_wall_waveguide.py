@@ -36,6 +36,13 @@ import numpy as np
 from scipy.constants import c, epsilon_0, mu_0
 
 import gprMax
+from examples.features.impedance_surface.rectangular_waveguide_comparison.run_comparison import (
+    GUIDE_LOWER,
+    GUIDE_UPPER,
+    WALL_OUTER_LOWER,
+    WALL_OUTER_UPPER,
+    wall_boxes,
+)
 from gprMax.impedance_surfaces import MAX_SIBC_TIMESTEP_FACTOR, SurfaceImpedanceModel
 from gprMax.surface_impedance_presets import (
     get_metal_surface_preset,
@@ -54,10 +61,6 @@ PML_CELLS = 3
 TIME_WINDOW = 0.500e-9
 GUIDE_WIDTH = 0.0016
 GUIDE_HEIGHT = 0.0008
-GUIDE_LOWER = (0.0006, 0.0006)
-GUIDE_UPPER = (0.0022, 0.0014)
-WALL_OUTER_LOWER = (0.0004, 0.0004)
-WALL_OUTER_UPPER = (0.0024, 0.0016)
 WALL_X = (4 * DL, 2096 * DL)
 SOURCE_X = 0.090
 PORT1_X = 0.105
@@ -82,8 +85,8 @@ SOURCE_ANCHORS = (
 )
 # The source retains an exact FDFD solve at every DFT bin used by the
 # attenuation panel.  The passive propagation planes only decompose the same
-# smooth TE10 field, so five-gigahertz interpolation anchors retain dense modal
-# coverage without repeating all 35 cross-section solves at both planes.
+# smooth TE10 field. Start with five-gigahertz spacing there and let
+# automatic tracking add intermediate solves independently at each port.
 PROPAGATION_ANCHORS = (
     100e9,
     110e9,
@@ -277,22 +280,6 @@ def theoretical_phase_rad(
     return -beta * float(propagation_length)
 
 
-def _wall_boxes() -> tuple[tuple[tuple[float, ...], tuple[float, ...]], ...]:
-    """Return the four opaque boxes forming the rectangular guide walls."""
-
-    x0, x1 = WALL_X
-    y0, z0 = WALL_OUTER_LOWER
-    y1, z1 = WALL_OUTER_UPPER
-    yi0, zi0 = GUIDE_LOWER
-    yi1, zi1 = GUIDE_UPPER
-    return (
-        ((x0, y0, z0), (x1, yi0, z1)),
-        ((x0, yi1, z0), (x1, y1, z1)),
-        ((x0, yi0, z0), (x1, yi1, zi0)),
-        ((x0, yi0, zi1), (x1, yi1, z1)),
-    )
-
-
 def build_scene(threads: int = 4) -> gprMax.Scene:
     """Return one causally isolated copper-wall waveguide scene."""
 
@@ -309,7 +296,7 @@ def build_scene(threads: int = 4) -> gprMax.Scene:
     scene.add(gprMax.PMLThickness(thickness=PML_CELLS))
     scene.add(gprMax.OMPThreads(n=threads))
     scene.add(wall_surface_impedance())
-    for lower, upper in _wall_boxes():
+    for lower, upper in wall_boxes(WALL_X):
         scene.add(
             gprMax.Box(
                 p1=lower,
@@ -446,6 +433,15 @@ def analyse_s21(
 def _read_port(path: Path, port: int):
     with h5py.File(path, "r") as data:
         group = data[f"eigenmode_ports/port{port}"]
+        tracking = group.get("mode_tracking")
+        if (
+            tracking is None
+            or tracking.attrs.get("Tracking") != "auto"
+            or not tracking.attrs.get("MidpointRefinementEnabled")
+            or "requested_frequencies" not in tracking
+            or "adaptive_frequencies" not in tracking
+        ):
+            raise RuntimeError("benchmark output has stale mode tracking; rerun without --reuse")
         frequency = np.asarray(group["frequency"], dtype=np.float64)
         incident = np.asarray(group["incident"])[0]
         outgoing = np.asarray(group["outgoing"])[0]
@@ -457,6 +453,8 @@ def _read_port(path: Path, port: int):
             else None
         )
         anchors = np.asarray(group.attrs["CandidateAnchorFrequencies"], dtype=np.float64)
+        requested = np.asarray(tracking["requested_frequencies"], dtype=np.float64)
+        adaptive = np.asarray(tracking["adaptive_frequencies"], dtype=np.float64)
         anchor_neff = np.asarray(group["anchor_complex_neff"])[:, 0]
         anchor_valid = np.asarray(group["anchor_mode_valid"], dtype=bool)[:, 0]
         anchor_reference_valid = np.asarray(group["anchor_mode_reference_valid"], dtype=bool)[:, 0]
@@ -469,11 +467,28 @@ def _read_port(path: Path, port: int):
         "s_parameter": s_parameter,
         "s_valid": s_valid,
         "anchors": anchors,
+        "requested_anchors": requested,
+        "adaptive_anchors": adaptive,
         "anchor_neff": anchor_neff,
         "anchor_valid": anchor_valid,
         "anchor_reference_valid": anchor_reference_valid,
         "plane_index": plane_index,
     }
+
+
+def _check_anchors(port: dict, expected) -> None:
+    """Require the prescribed grid and every extra solve recorded by automatic tracking."""
+
+    requested = port["requested_anchors"]
+    resolved = np.sort(np.concatenate((requested, port["adaptive_anchors"])))
+    tolerance = 32 * np.finfo(float).eps * max(expected)
+    if np.any(np.diff(resolved) <= tolerance):
+        raise RuntimeError("benchmark output has duplicate FDFD anchors; rerun without --reuse")
+    for actual, reference in ((requested, expected), (port["anchors"], resolved)):
+        if actual.shape != np.shape(reference) or not np.allclose(
+            actual, reference, rtol=0, atol=tolerance
+        ):
+            raise RuntimeError("benchmark output has stale FDFD anchors; rerun without --reuse")
 
 
 def _exact_anchor_neff(port: dict, frequency_hz) -> np.ndarray:
@@ -536,13 +551,7 @@ def analyse_output(copper_path: Path) -> dict:
         (near, PROPAGATION_ANCHORS),
         (far, PROPAGATION_ANCHORS),
     ):
-        if port["anchors"].shape != np.shape(expected_anchors) or not np.allclose(
-            port["anchors"],
-            expected_anchors,
-            rtol=0,
-            atol=32 * np.finfo(float).eps * max(expected_anchors),
-        ):
-            raise RuntimeError("benchmark output has stale FDFD anchors; rerun without --reuse")
+        _check_anchors(port, expected_anchors)
     integration_duration = iterations * dt
     last_sample_time = (iterations - 1) * dt
     if last_sample_time < TIME_WINDOW or integration_duration > TIME_WINDOW + 3 * dt:
@@ -608,6 +617,14 @@ def analyse_output(copper_path: Path) -> dict:
                 target_impedance,
             ),
             "copper_neff": copper_neff,
+            "adaptive_anchors_hz_by_port": {
+                f"port{number}": port["adaptive_anchors"].tolist()
+                for number, port in enumerate((source, near, far), 1)
+            },
+            "resolved_anchor_count_by_port": {
+                f"port{number}": len(port["anchors"])
+                for number, port in enumerate((source, near, far), 1)
+            },
             "fdfd_alpha_per_m": fdfd_alpha,
             "fdfd_theory_alpha_per_m": physical_alpha,
             "physical_alpha_per_m": physical_alpha,
@@ -714,7 +731,7 @@ def run_validation(
     cache = output_dir / "_cache"
     cache.mkdir(exist_ok=True)
     cache_configuration = {
-        "schema": 1,
+        "schema": 2,
         "spacing_m": (DL, DL, DL),
         "domain_m": DOMAIN,
         "pml_cells": PML_CELLS,
@@ -796,6 +813,8 @@ def run_validation(
         "passive_modal_anchor_points": len(PROPAGATION_ANCHORS),
         "source_anchor_frequencies_hz": [float(value) for value in SOURCE_ANCHORS],
         "passive_anchor_frequencies_hz": [float(value) for value in PROPAGATION_ANCHORS],
+        "adaptive_anchors_hz_by_port": result["adaptive_anchors_hz_by_port"],
+        "resolved_anchor_count_by_port": result["resolved_anchor_count_by_port"],
         "guide_width_m": GUIDE_WIDTH,
         "guide_height_m": GUIDE_HEIGHT,
         "domain_m": [float(value) for value in DOMAIN],

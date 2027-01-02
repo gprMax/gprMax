@@ -58,6 +58,8 @@ UNUSED = np.uint8(1)
 USED = np.uint8(2)
 VALID = np.uint8(3)
 USED_CELL_VOLUME_THRESHOLD = 0.999
+MAXIMUM_BACKGROUND_FRACTION = 0.1
+FACE_VOLUME_TOLERANCE = 0.05
 
 
 @dataclass(frozen=True)
@@ -282,12 +284,13 @@ def _find_cube(density, integrals, spacing, cell, target_mass, orientation):
         return None
     low = 0.0
     high = float(np.min(spacing))
+    mass_tolerance = max(1e-12 * target_mass, np.finfo(np.float64).eps)
     for _ in range(64):
+        # maximum_side already enforces the domain. At the limit a face
+        # may round just beyond its endpoint, where prefix values clamp.
         lower, upper = _bounds_for_cube(center, high, orientation, spacing)
-        if np.any(lower < 0) or np.any(upper > domain):
-            return None
         mass, _, _ = _cube_integrals(integrals, spacing, lower, upper)
-        if mass >= target_mass:
+        if mass >= target_mass - mass_tolerance:
             break
         low = high
         if high >= maximum_side:
@@ -296,7 +299,6 @@ def _find_cube(density, integrals, spacing, cell, target_mass, orientation):
     else:  # pragma: no cover - defensive bound
         return None
 
-    mass_tolerance = max(1e-12 * target_mass, np.finfo(np.float64).eps)
     for _ in range(64):
         side = 0.5 * (low + high)
         lower, upper = _bounds_for_cube(center, side, orientation, spacing)
@@ -364,8 +366,8 @@ def _spatial_average_sar_python(
     spacing,
     target_mass: float,
     *,
-    maximum_background_fraction: float = 0.1,
-    face_volume_tolerance: float = 0.05,
+    maximum_background_fraction: float = MAXIMUM_BACKGROUND_FRACTION,
+    face_volume_tolerance: float = FACE_VOLUME_TOLERANCE,
 ) -> SpatialAverageSARResult:
     """Apply the IEC/IEEE two-step cubical mass-averaging procedure.
 
@@ -510,9 +512,10 @@ def build_spatial_average_plan(
     spacing,
     target_mass: float,
     *,
-    maximum_background_fraction: float = 0.1,
-    face_volume_tolerance: float = 0.05,
+    maximum_background_fraction: float = MAXIMUM_BACKGROUND_FRACTION,
+    face_volume_tolerance: float = FACE_VOLUME_TOLERANCE,
     nthreads: int = 1,
+    background_cells=None,
 ) -> SpatialAverageSARPlan:
     """Precompute density- and grid-dependent averaging geometry.
 
@@ -520,6 +523,9 @@ def build_spatial_average_plan(
     background. ``spacing`` contains the three cell sizes in metres and
     ``target_mass`` is in kg. Geometry is independent of local SAR, so this
     compiled plan can serve multiple frequencies with unchanged density.
+    Optional ``background_cells`` gives the (2, 3) lower and upper counts
+    of empty cells outside a cropped grid. The returned indices refer to
+    the stored grid. Omitting it keeps the original physical bounds.
     """
 
     rho = np.ascontiguousarray(density, dtype=np.float64)
@@ -530,6 +536,12 @@ def build_spatial_average_plan(
         raise ValueError("spacing must contain three finite positive cell sizes")
     if not np.isfinite(target_mass) or target_mass <= 0:
         raise ValueError("target_mass must be finite and positive")
+    air = np.zeros((2, 3))
+    if background_cells is not None:
+        padding = np.asarray(background_cells)
+        if padding.shape != (2, 3) or padding.dtype.kind not in "iu" or np.any(padding < 0):
+            raise ValueError("background_cells must be two triples of nonnegative integers")
+        air[:] = padding * dl
     tissue_bool = np.isfinite(rho)
     if np.any(rho[tissue_bool] <= 0):
         raise ValueError("tissue density must be positive")
@@ -564,6 +576,7 @@ def build_spatial_average_plan(
         tissue,
         cells,
         dl,
+        air,
         float(target_mass),
         float(maximum_background_fraction),
         centered_delta_min,
@@ -594,6 +607,7 @@ def build_spatial_average_plan(
         tissue_prefix,
         boundary_cells,
         dl,
+        air,
         float(target_mass),
         face_sides,
         face_masses,
@@ -693,8 +707,8 @@ def spatial_average_sar(
     spacing,
     target_mass: float,
     *,
-    maximum_background_fraction: float = 0.1,
-    face_volume_tolerance: float = 0.05,
+    maximum_background_fraction: float = MAXIMUM_BACKGROUND_FRACTION,
+    face_volume_tolerance: float = FACE_VOLUME_TOLERANCE,
     nthreads: int = 1,
 ) -> SpatialAverageSARResult:
     """Apply IEC/IEEE averaging using compiled reusable geometry when available."""

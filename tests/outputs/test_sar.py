@@ -36,6 +36,7 @@ from gprMax.sar import (
     _material_loss_conductivity,
     _mpi_owned_edge_mask,
     _pml_cell_mask,
+    mass_group_label,
 )
 from gprMax.user_objects.cmds_output import SAR
 
@@ -623,7 +624,7 @@ def test_sar_hertzian_current_and_current_moment_normalisations_agree(tmp_path):
 
 @pytest.mark.integration
 def test_sar_eigenmode_port_power_needs_no_waveform_id(tmp_path):
-    from tests.test_virtual_waveguide_integration import _uniform_waveguide_scene
+    from tests.eigenmode.ports.test_virtual_waveguide_integration import _uniform_waveguide_scene
 
     scene = _uniform_waveguide_scene(normal_axis=0, direction="+")
     # Keep the perturbing test load weak enough that the compact 1 mm guide
@@ -760,8 +761,16 @@ def test_sar_excludes_tagged_boundary_pml_cells(tmp_path):
         assert sar.attrs["ExcludedPMLCellCount"] == 12**3 - 8**3
 
 
+def test_sar_mass_labels_survive_roundoff_in_binary_gram_conversion():
+    a, b = 0.0010000000000000054, 0.0010000000000000057
+    assert a != b and a * 1000 == b * 1000
+    assert mass_group_label(a) == "1.0000000000000054g"
+    assert mass_group_label(b) == "1.0000000000000057g"
+
+
 def test_sar_writes_standard_spatial_average_groups(tmp_path):
-    scene, _ = _scene(averaging_masses=(0.001, 0.01))
+    adjacent = np.nextafter(0.001, np.inf)
+    scene, _ = _scene(averaging_masses=(0.001, adjacent, 0.001000001, 0.01))
     filename = tmp_path / "sar_spatial_average"
     gprMax.run(
         scenes=[scene],
@@ -772,8 +781,9 @@ def test_sar_writes_standard_spatial_average_groups(tmp_path):
     with h5py.File(str(filename) + ".h5", "r") as data:
         group = data["sar/target_sar/spatial_average"]
         assert group.attrs["DensityModel"] == "constant within each tagged FDTD cell"
-        assert "1g" in group
-        assert "10g" in group
+        assert set(group) == {"1g", "1.0000000000000002g", "1.000001g", "10g"}
+        assert group["1.0000000000000002g"].attrs["TargetMass"] == adjacent
+        assert group["1.000001g"].attrs["TargetMass"] == 0.001000001
         assert np.all(np.isfinite(group["1g/peak_sar"][...]))
         # This test object has only 4.096 g of selected physical tissue.
         assert np.all(np.isnan(group["10g/peak_sar"][...]))

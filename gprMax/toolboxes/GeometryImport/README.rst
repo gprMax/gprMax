@@ -99,8 +99,8 @@ The two mesh cases use different voxelisation algorithms:
 
 * closed surface regions are triangulated and checked for watertightness, then
   filled using the same axis-selectable plane-sweep and scanline algorithm as
-  ``STEPtoVoxel``; this is an even--odd interior fill, not a conventional
-  per-voxel ray cast;
+  ``gprMax.cad.voxelization``. The algorithm fills alternate intervals
+  between crossings of each scanline.
 * unstructured volume meshes are sampled at FDTD cell centres. VTK locates the
   containing tetrahedron, hexahedron, wedge, or other volume element and copies
   its discrete cell-region ID. Sampling is performed in bounded z-chunks to

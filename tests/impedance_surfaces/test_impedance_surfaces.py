@@ -25,11 +25,13 @@ import numpy as np
 import pytest
 
 import gprMax
+from gprMax import config
 from gprMax.hash_cmds_file import get_user_objects
 from gprMax.impedance_surfaces import (
     ImpedanceSurfaceSystem,
     SurfaceImpedanceModel,
     _check_plane_wave_compatibility,
+    _check_supported_configuration,
 )
 from gprMax.user_objects.cmds_geometry.box import Box
 from gprMax.user_objects.cmds_geometry.sphere import Sphere
@@ -47,6 +49,44 @@ def restore_package_logging():
         handler.close()
     logger.setLevel(logging.NOTSET)
     logger.propagate = True
+
+
+@pytest.mark.parametrize("solver", ["cpu", "cuda", "opencl", "metal"])
+def test_impedance_solver_support(monkeypatch, solver):
+    monkeypatch.setattr(config, "sim_config", SimpleNamespace(general={"solver": solver}))
+    grid = SimpleNamespace(
+        thinwires=[],
+        discreteplanewaves=[],
+        voltagesources=[],
+        transmissionlines=[],
+        hertziandipoles=[],
+        networkterminals=[],
+    )
+    if solver in ("cpu", "cuda", "metal"):
+        _check_supported_configuration(grid, set())
+        grid.is_distributed = True
+        with pytest.raises(ValueError, match="MPI"):
+            _check_supported_configuration(grid, set())
+        grid.is_distributed = False
+        config.sim_config.general["subgrid"] = True
+        with pytest.raises(ValueError, match="subgridded"):
+            _check_supported_configuration(grid, set())
+    else:
+        with pytest.raises(ValueError, match="CPU.*CUDA.*Metal"):
+            _check_supported_configuration(grid, set())
+
+
+@pytest.mark.parametrize("category", ["voltagesources", "transmissionlines", "networkterminals"])
+def test_srcsteps_does_not_defer_fixed_terminal_checks(monkeypatch, category):
+    monkeypatch.setattr(config, "sim_config", SimpleNamespace(general={"solver": "cpu"}))
+    grid = SimpleNamespace(
+        thinwires=[], discreteplanewaves=[], srcsteps=(1, 0, 0),
+        voltagesources=[], transmissionlines=[], networkterminals=[],
+        materials=[SimpleNamespace()], ID=np.zeros((6, 3, 3, 3), dtype=int),
+    )
+    getattr(grid, category).append(SimpleNamespace(polarisation="z", coord=(1, 1, 1)))
+    with pytest.raises(ValueError, match="overlaps an impedance edge"):
+        _check_supported_configuration(grid, {(2, 1, 1, 1)})
 
 
 def test_plane_wave_guard_rejects_sources_that_sample_opaque_boundaries():
@@ -110,6 +150,44 @@ def test_discrete_passivity_check_covers_bilinear_warp_to_infinite_frequency():
     # the discrete unit circle and must reject it.
     with pytest.raises(ValueError, match="non-passive on the discrete band"):
         model.discretise(dt)
+
+
+def test_batched_coupled_impedance_preserves_scalar_and_array_responses():
+    model = SurfaceImpedanceModel(
+        "coupled", A=((-3, 1), (-1, -2)), B=(2, 0.5), C=(3, 4), D=8,
+    )
+    # Cross the batch boundary with non-contiguous inputs and check against
+    # independent scalar solves, including DC and a non-diagonal realization.
+    frequencies = np.arange(33000).reshape(100, 330).T
+    values = model.impedance(frequencies)
+    assert values.shape == frequencies.shape
+    for index in (0, 1, 32767, 32768, 32999):
+        frequency = frequencies.flat[index]
+        expected = model.D + model.C @ np.linalg.solve(
+            2j * np.pi * frequency * np.eye(2) - model.A, model.B,
+        )
+        assert model.impedance(frequency).shape == ()
+        np.testing.assert_allclose([model.impedance(frequency), values.flat[index]], expected, rtol=1e-14)
+    assert model.impedance(np.empty((2, 0))).shape == (2, 0)
+
+
+def test_passivity_cache_distinguishes_steps_and_realizations_without_sharing_arrays():
+    from gprMax.impedance_surfaces import _passivity_limits
+
+    _passivity_limits.cache_clear()
+    coefficients = dict(A=((-3.0,),), B=(2,), C=(1,), D=2.5)
+    model = SurfaceImpedanceModel("wall", **coefficients)
+    first = model.discretise(0.01)
+    expected = first.F.copy()
+    first.F.fill(0)
+    repeated = SurfaceImpedanceModel("another_id", **coefficients).discretise(0.01)
+    np.testing.assert_array_equal(repeated.F, expected)
+    assert _passivity_limits.cache_info().hits == 1
+    model.discretise(0.02)
+    active = SurfaceImpedanceModel("wall", **{**coefficients, "C": (-10,)})
+    with pytest.raises(ValueError, match="non-passive on the discrete band"):
+        active.discretise(0.01)
+    assert _passivity_limits.cache_info().misses == 3
 
 
 def test_hash_commands_use_surface_impedance_as_box_material():

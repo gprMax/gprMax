@@ -1,0 +1,181 @@
+{
+  "pipe": {
+    "mesh": {
+      "backend": "OpenMP",
+      "triangles": 4726,
+      "orders": {
+        "free_space": {
+          "P2": 1062
+        },
+        "soil": {
+          "P2": 3664
+        }
+      },
+      "dt": 8.85582713425434e-13,
+      "integration_dt": 1.1069783917817924e-13,
+      "samples": 2824,
+      "mesh": "238948dd94beb496c5c3bea95f3e33f5848cf81968b9a501c012b8566e23d2fe",
+      "loop_s": 38.02168640866876,
+      "total_s": 49.032900761812925,
+      "refinement_s": 8.135805301368237
+    },
+    "joint": {
+      "backend": "OpenMP",
+      "triangles": 1596,
+      "orders": {
+        "free_space": {
+          "P2": 499,
+          "P3": 109,
+          "P4": 22
+        },
+        "soil": {
+          "P2": 482,
+          "P3": 318,
+          "P4": 166
+        }
+      },
+      "dt": 8.85582713425434e-13,
+      "integration_dt": 1.1069783917817924e-13,
+      "samples": 2824,
+      "mesh": "fa1e32ca056bdff631009b90bab3be0b3adc6a4f1caa51936fec342da2e40719",
+      "loop_s": 20.804951917380095,
+      "total_s": 34.31470179185271,
+      "refinement_s": 12.042642451822758,
+      "decision": "accepted",
+      "reference": "238948dd94beb496c5c3bea95f3e33f5848cf81968b9a501c012b8566e23d2fe",
+      "calibration": "measured",
+      "calibration_s": 1.3572326116263866,
+      "selected_ceiling": 4,
+      "trial_orders": {
+        "P3": [
+          0,
+          1042,
+          1054
+        ],
+        "P4": [
+          0,
+          981,
+          427,
+          188
+        ],
+        "P5": [
+          0,
+          981,
+          427,
+          188,
+          0
+        ]
+      },
+      "hp_p3_eligible": 4214,
+      "hp_p3_reason": "feasible",
+      "hp_p3_time_ratio": 0.5812667115077393,
+      "hp_p3_work_ratio": 0.5715053631342158,
+      "hp_p4_eligible": 3787,
+      "hp_p4_reason": "feasible",
+      "hp_p4_time_ratio": 0.48650190260290765,
+      "hp_p4_work_ratio": 0.4905860239618501,
+      "hp_p5_eligible": 325,
+      "hp_p5_reason": "duplicate mesh and orders",
+      "hp_p5_work_ratio": 0.4904660474239286,
+      "hp_p6_eligible": 0,
+      "hp_time_ratio": 0.48650190260290765,
+      "hp_work_ratio": 0.4905860239618501
+    },
+    "relative_l2": 0.0006684927923457092
+  },
+  "background": {
+    "mesh": {
+      "backend": "OpenMP",
+      "triangles": 4658,
+      "orders": {
+        "free_space": {
+          "P2": 1036
+        },
+        "soil": {
+          "P2": 3622
+        }
+      },
+      "dt": 9.560229445506693e-13,
+      "integration_dt": 1.1950286806883366e-13,
+      "samples": 2616,
+      "mesh": "182f4c9db7269a1e1163ffae2638462c2133da8242d304c315939173e8bfcb49",
+      "loop_s": 35.4634277485311,
+      "total_s": 42.10831880196929,
+      "refinement_s": 5.406906593590975
+    },
+    "joint": {
+      "backend": "OpenMP",
+      "triangles": 1462,
+      "orders": {
+        "free_space": {
+          "P2": 462,
+          "P3": 136,
+          "P4": 12
+        },
+        "soil": {
+          "P2": 408,
+          "P3": 269,
+          "P4": 175
+        }
+      },
+      "dt": 9.560229445506693e-13,
+      "integration_dt": 1.1950286806883366e-13,
+      "samples": 2616,
+      "mesh": "d99d7035a371eeb1a8efe89486842c3bcf90412ca7c1efeadead02dbbefd496a",
+      "loop_s": 19.68366764485836,
+      "total_s": 32.22312492504716,
+      "refinement_s": 11.241351015865803,
+      "decision": "accepted",
+      "reference": "182f4c9db7269a1e1163ffae2638462c2133da8242d304c315939173e8bfcb49",
+      "calibration": "measured",
+      "calibration_s": 1.5208687484264374,
+      "selected_ceiling": 4,
+      "trial_orders": {
+        "P3": [
+          0,
+          913,
+          1073
+        ],
+        "P4": [
+          0,
+          870,
+          405,
+          187
+        ],
+        "P5": [
+          0,
+          875,
+          403,
+          188,
+          0
+        ]
+      },
+      "hp_p3_eligible": 4184,
+      "hp_p3_reason": "feasible",
+      "hp_p3_work_ratio": 0.5677907379753172,
+      "hp_p4_eligible": 3844,
+      "hp_p4_reason": "feasible",
+      "hp_p4_time_ratio": 0.5123265831506616,
+      "hp_p4_work_ratio": 0.4868215853091955,
+      "hp_p5_eligible": 272,
+      "hp_p5_reason": "feasible",
+      "hp_p5_time_ratio": 0.5310415871296112,
+      "hp_p5_work_ratio": 0.48724628995924324,
+      "hp_p6_eligible": 0,
+      "hp_time_ratio": 0.5123265831506616,
+      "hp_work_ratio": 0.4868215853091955
+    },
+    "relative_l2": 0.0003295398632673763
+  },
+  "comparison": {
+    "threads": 2,
+    "max_order": 6,
+    "echo_relative_l2": 0.0011364466774553186,
+    "peak_ns": [
+      1.810131066241587,
+      1.810131066241587
+    ],
+    "loop_s_saved_percent": 44.902283916134465,
+    "total_s_saved_percent": 26.994803190739024
+  }
+}

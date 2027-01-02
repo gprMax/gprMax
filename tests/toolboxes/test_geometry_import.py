@@ -37,7 +37,7 @@ from gprMax.toolboxes.GeometryImport.volume import (
     convert_label_volume,
     write_label_template,
 )
-from gprMax.toolboxes.STEPtoVoxel.voxeliser import make_grid_from_bbox
+from gprMax.cad.voxelization.voxeliser import make_grid_from_bbox
 
 
 def test_component_tags_are_compact_and_independent_of_components():

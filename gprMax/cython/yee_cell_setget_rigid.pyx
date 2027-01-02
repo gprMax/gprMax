@@ -19,6 +19,14 @@ import numpy as np
 cimport numpy as np
 
 
+# Each int8 rigidE slot is nonzero for a rigid component. Keep the volume
+# and explicit edge/plate claims separate even when their material IDs
+# coincide. A subsequent volume replaces the flags of the cells it covers.
+cpdef enum:
+    RIGID_VOLUME = 1
+    EXPLICIT_EDGE = 2
+
+
 # Get and set functions for the rigid electric component array. The rigid array
 # is 4D with the 1st dimension holding the 12 electric edge components of a
 # cell - Ex1, Ex2, Ex3, Ex4, Ey1, Ey2, Ey3, Ey4, Ez1, Ez2, Ez3, Ez4
@@ -111,13 +119,13 @@ cdef void set_rigid_Ex(
     # globally in setup.py) means an out-of-range write here silently
     # corrupts adjacent memory instead of raising an IndexError.
     if j < rigidE.shape[2] and k < rigidE.shape[3]:
-        rigidE[0, i, j, k] = True
+        rigidE[0, i, j, k] |= EXPLICIT_EDGE
     if j != 0 and k < rigidE.shape[3]:
-        rigidE[1, i, j - 1, k] = True
+        rigidE[1, i, j - 1, k] |= EXPLICIT_EDGE
     if k != 0 and j < rigidE.shape[2]:
-        rigidE[3, i, j, k - 1] = True
+        rigidE[3, i, j, k - 1] |= EXPLICIT_EDGE
     if j != 0 and k != 0:
-        rigidE[2, i, j - 1, k - 1] = True
+        rigidE[2, i, j - 1, k - 1] |= EXPLICIT_EDGE
 
 
 cdef void set_rigid_Ey(
@@ -129,13 +137,13 @@ cdef void set_rigid_Ey(
     # i, k may run to rigidE.shape[1]/[3] (Ey's dependency-axis far wall)
     # - see set_rigid_Ex's comment; mirrors get_rigid_Ey term-for-term.
     if i < rigidE.shape[1] and k < rigidE.shape[3]:
-        rigidE[4, i, j, k] = True
+        rigidE[4, i, j, k] |= EXPLICIT_EDGE
     if i != 0 and k < rigidE.shape[3]:
-        rigidE[7, i - 1, j, k] = True
+        rigidE[7, i - 1, j, k] |= EXPLICIT_EDGE
     if k != 0 and i < rigidE.shape[1]:
-        rigidE[5, i, j, k - 1] = True
+        rigidE[5, i, j, k - 1] |= EXPLICIT_EDGE
     if i != 0 and k != 0:
-        rigidE[6, i - 1, j, k - 1] = True
+        rigidE[6, i - 1, j, k - 1] |= EXPLICIT_EDGE
 
 
 cdef void set_rigid_Ez(
@@ -147,13 +155,13 @@ cdef void set_rigid_Ez(
     # i, j may run to rigidE.shape[1]/[2] (Ez's dependency-axis far wall)
     # - see set_rigid_Ex's comment; mirrors get_rigid_Ez term-for-term.
     if i < rigidE.shape[1] and j < rigidE.shape[2]:
-        rigidE[8, i, j, k] = True
+        rigidE[8, i, j, k] |= EXPLICIT_EDGE
     if i != 0 and j < rigidE.shape[2]:
-        rigidE[9, i - 1, j, k] = True
+        rigidE[9, i - 1, j, k] |= EXPLICIT_EDGE
     if j != 0 and i < rigidE.shape[1]:
-        rigidE[11, i, j - 1, k] = True
+        rigidE[11, i, j - 1, k] |= EXPLICIT_EDGE
     if i != 0 and j != 0:
-        rigidE[10, i - 1, j - 1, k] = True
+        rigidE[10, i - 1, j - 1, k] |= EXPLICIT_EDGE
 
 
 cdef void set_rigid_E(
@@ -162,7 +170,7 @@ cdef void set_rigid_E(
     int k,
     np.int8_t[:, :, :, ::1] rigidE
 ) nogil:
-    rigidE[:, i, j, k] = True
+    rigidE[:, i, j, k] = RIGID_VOLUME
 
 
 cdef void unset_rigid_E(

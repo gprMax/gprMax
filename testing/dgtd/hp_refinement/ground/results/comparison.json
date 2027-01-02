@@ -1,0 +1,718 @@
+{
+  "reference": {
+    "relative_l2": 0.0,
+    "peak_time_ns": 1.936,
+    "peak_shift_ps": 0.0,
+    "peak_V_per_m": 393.5713264594,
+    "peak_ratio": 1.0,
+    "pre_echo_rms_V_per_m": 0.162677332637103,
+    "paired_time_s": 180.42702090367675,
+    "paired_loop_s": 177.43086075410247,
+    "runs": {
+      "absent": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "e8175968615b949434b3413a210026367c9a41b0e23b407eff1d7561fcc6b450",
+        "triangles": 1224,
+        "degree_counts": [
+          0,
+          0,
+          0,
+          1224
+        ],
+        "field_dofs": 55080,
+        "integration_dt_ps": 0.11061946902654868,
+        "sample_dt_ps": 0.8849557522123894,
+        "time_loop_s": 79.77174099907279,
+        "total_s": 81.2953237183392
+      },
+      "present": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "1ba9360cffc8ad0f40126d7875b451b0b5b09c1278199ad406796ca0280900f3",
+        "triangles": 1366,
+        "degree_counts": [
+          0,
+          0,
+          0,
+          1366
+        ],
+        "field_dofs": 61470,
+        "integration_dt_ps": 0.11061946902654868,
+        "sample_dt_ps": 0.8849557522123894,
+        "time_loop_s": 97.65911975502968,
+        "total_s": 99.13169718533754
+      }
+    }
+  },
+  "check": {
+    "relative_l2": 0.00019466276934128216,
+    "peak_time_ns": 1.936,
+    "peak_shift_ps": 0.0,
+    "peak_V_per_m": 393.516832424,
+    "peak_ratio": 0.9998615396200474,
+    "pre_echo_rms_V_per_m": 0.16026340399574818,
+    "paired_time_s": 95.63610916212201,
+    "paired_loop_s": 93.34691670909524,
+    "runs": {
+      "absent": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "df3e43a975c6bffb35f39fe46523e51cae0e4dd131e83a66af1a4862e7f45661",
+        "triangles": 732,
+        "degree_counts": [
+          0,
+          0,
+          0,
+          732
+        ],
+        "field_dofs": 32940,
+        "integration_dt_ps": 0.1616111387369468,
+        "sample_dt_ps": 1.2928891098955744,
+        "time_loop_s": 44.00375123694539,
+        "total_s": 45.0619077347219
+      },
+      "present": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "822e6fb7c1465704bae6a0ad532db0d3d94902df770009157848708ff862be76",
+        "triangles": 796,
+        "degree_counts": [
+          0,
+          0,
+          0,
+          796
+        ],
+        "field_dofs": 35820,
+        "integration_dt_ps": 0.1616111387369468,
+        "sample_dt_ps": 1.2928891098955744,
+        "time_loop_s": 49.34316547214985,
+        "total_s": 50.57420142740011
+      }
+    }
+  },
+  "uniform2": {
+    "relative_l2": 0.017503973877731113,
+    "peak_time_ns": 1.936,
+    "peak_shift_ps": 0.0,
+    "peak_V_per_m": 390.3498028132,
+    "peak_ratio": 0.9918146383396852,
+    "pre_echo_rms_V_per_m": 1.767825589141123,
+    "paired_time_s": 7.77666949480772,
+    "paired_loop_s": 5.932496089488268,
+    "runs": {
+      "absent": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "3112080aba1e09fc26883a3bdaa31a5f993330aaf39ea0072597b1d2789bd2a0",
+        "triangles": 412,
+        "degree_counts": [
+          0,
+          412,
+          0,
+          0
+        ],
+        "field_dofs": 7416,
+        "integration_dt_ps": 0.3627232142857143,
+        "sample_dt_ps": 2.9017857142857144,
+        "time_loop_s": 3.00979246199131,
+        "total_s": 4.049869455397129
+      },
+      "present": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "e8e7420cab7a95da51859a48b950429dd53137ac860a5341de7e27979b24d1f6",
+        "triangles": 456,
+        "degree_counts": [
+          0,
+          456,
+          0,
+          0
+        ],
+        "field_dofs": 8208,
+        "integration_dt_ps": 0.3627232142857143,
+        "sample_dt_ps": 2.9017857142857144,
+        "time_loop_s": 2.922703627496958,
+        "total_s": 3.726800039410591
+      }
+    }
+  },
+  "uniform": {
+    "relative_l2": 0.0019012697466556274,
+    "peak_time_ns": 1.936,
+    "peak_shift_ps": 0.0,
+    "peak_V_per_m": 393.3720000776,
+    "peak_ratio": 0.9994935444520485,
+    "pre_echo_rms_V_per_m": 0.32517878236553555,
+    "paired_time_s": 16.592669662088156,
+    "paired_loop_s": 14.806826196610928,
+    "runs": {
+      "absent": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "3112080aba1e09fc26883a3bdaa31a5f993330aaf39ea0072597b1d2789bd2a0",
+        "triangles": 412,
+        "degree_counts": [
+          0,
+          0,
+          412,
+          0
+        ],
+        "field_dofs": 12360,
+        "integration_dt_ps": 0.2818733738074588,
+        "sample_dt_ps": 2.2549869904596704,
+        "time_loop_s": 7.122465331107378,
+        "total_s": 8.079796601086855
+      },
+      "present": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "e8e7420cab7a95da51859a48b950429dd53137ac860a5341de7e27979b24d1f6",
+        "triangles": 456,
+        "degree_counts": [
+          0,
+          0,
+          456,
+          0
+        ],
+        "field_dofs": 13680,
+        "integration_dt_ps": 0.2818733738074588,
+        "sample_dt_ps": 2.2549869904596704,
+        "time_loop_s": 7.68436086550355,
+        "total_s": 8.5128730610013
+      }
+    }
+  },
+  "h": {
+    "relative_l2": 0.013159910916562916,
+    "peak_time_ns": 1.9380000000000002,
+    "peak_shift_ps": 2.0000000000002,
+    "peak_V_per_m": 395.2970503842,
+    "peak_ratio": 1.004384780619881,
+    "pre_echo_rms_V_per_m": 0.4668164722340433,
+    "paired_time_s": 20.800290651619434,
+    "paired_loop_s": 14.699393920600414,
+    "runs": {
+      "absent": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "d3feb0dbdb98eefd2a00716e83758394bdf1839656d7c5b3ea3fa3e88ed0da42",
+        "triangles": 436,
+        "degree_counts": [
+          0,
+          0,
+          436,
+          0
+        ],
+        "field_dofs": 13080,
+        "integration_dt_ps": 0.28310104529616725,
+        "sample_dt_ps": 2.264808362369338,
+        "time_loop_s": 7.362090863287449,
+        "total_s": 10.295129597187042,
+        "refinement_s": 2.18383527174592,
+        "remeshed": true,
+        "decision": "accepted",
+        "marked": 4
+      },
+      "present": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "77062f9ea3291161dc75e0057f5a24ea4c9f9b72c4e2b29ea499c68c1e3c929d",
+        "triangles": 478,
+        "degree_counts": [
+          0,
+          0,
+          478,
+          0
+        ],
+        "field_dofs": 14340,
+        "integration_dt_ps": 0.2838427947598253,
+        "sample_dt_ps": 2.2707423580786026,
+        "time_loop_s": 7.337303057312965,
+        "total_s": 10.505161054432392,
+        "refinement_s": 2.466542135924101,
+        "remeshed": true,
+        "decision": "accepted",
+        "marked": 5
+      }
+    }
+  },
+  "p_wide": {
+    "relative_l2": 0.12952253719376589,
+    "peak_time_ns": 1.932,
+    "peak_shift_ps": -3.9999999999999862,
+    "peak_V_per_m": 348.848199346,
+    "peak_ratio": 0.8863658907376893,
+    "pre_echo_rms_V_per_m": 19.243369145325776,
+    "paired_time_s": 16.66895590350032,
+    "paired_loop_s": 10.832459140568972,
+    "runs": {
+      "absent": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "3112080aba1e09fc26883a3bdaa31a5f993330aaf39ea0072597b1d2789bd2a0",
+        "triangles": 412,
+        "degree_counts": [
+          113,
+          28,
+          271,
+          0
+        ],
+        "field_dofs": 9651,
+        "integration_dt_ps": 0.2818733738074588,
+        "sample_dt_ps": 2.2549869904596704,
+        "time_loop_s": 5.306831777095795,
+        "total_s": 8.099080588668585,
+        "refinement_s": 2.054671611636877,
+        "remeshed": false,
+        "decision": "hp field selection on fixed mesh",
+        "marked": 1
+      },
+      "present": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "e8e7420cab7a95da51859a48b950429dd53137ac860a5341de7e27979b24d1f6",
+        "triangles": 456,
+        "degree_counts": [
+          167,
+          5,
+          284,
+          0
+        ],
+        "field_dofs": 10113,
+        "integration_dt_ps": 0.2818733738074588,
+        "sample_dt_ps": 2.2549869904596704,
+        "time_loop_s": 5.525627363473177,
+        "total_s": 8.569875314831734,
+        "refinement_s": 2.3036024682223797,
+        "remeshed": false,
+        "decision": "hp field selection on fixed mesh",
+        "marked": 1
+      }
+    }
+  },
+  "hp_wide": {
+    "relative_l2": 0.13926632793602053,
+    "peak_time_ns": 1.9300000000000002,
+    "peak_shift_ps": -5.999999999999773,
+    "peak_V_per_m": 344.5705054001,
+    "peak_ratio": 0.8754969740806186,
+    "pre_echo_rms_V_per_m": 1.7266045616482395,
+    "paired_time_s": 17.998786821961403,
+    "paired_loop_s": 10.87664944306016,
+    "runs": {
+      "absent": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "3a9331f70a41b3f80293432666515d4bb1014fb2b27c2fd7da7ff40f16b3525e",
+        "triangles": 446,
+        "degree_counts": [
+          131,
+          41,
+          274,
+          0
+        ],
+        "field_dofs": 10137,
+        "integration_dt_ps": 0.2818733738074588,
+        "sample_dt_ps": 2.2549869904596704,
+        "time_loop_s": 5.408519569784403,
+        "total_s": 9.031698431819677,
+        "refinement_s": 2.8390777818858624,
+        "remeshed": true,
+        "decision": "accepted",
+        "marked": 4
+      },
+      "present": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "a198a7e380589415d77dd1fabf03df83a22c52039aee15ecb068fa8ef8745e0f",
+        "triangles": 474,
+        "degree_counts": [
+          194,
+          0,
+          280,
+          0
+        ],
+        "field_dofs": 10146,
+        "integration_dt_ps": 0.28458844133099825,
+        "sample_dt_ps": 2.276707530647986,
+        "time_loop_s": 5.468129873275757,
+        "total_s": 8.967088390141726,
+        "refinement_s": 2.7935110591351986,
+        "remeshed": true,
+        "decision": "accepted",
+        "marked": 4
+      }
+    }
+  },
+  "p": {
+    "relative_l2": 0.003449846277697726,
+    "peak_time_ns": 1.936,
+    "peak_shift_ps": 0.0,
+    "peak_V_per_m": 392.9489873445,
+    "peak_ratio": 0.9984187386807403,
+    "pre_echo_rms_V_per_m": 1.7488696022106252,
+    "paired_time_s": 21.346560459583998,
+    "paired_loop_s": 14.567350253462791,
+    "runs": {
+      "absent": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "3112080aba1e09fc26883a3bdaa31a5f993330aaf39ea0072597b1d2789bd2a0",
+        "triangles": 412,
+        "degree_counts": [
+          0,
+          115,
+          297,
+          0
+        ],
+        "field_dofs": 10980,
+        "integration_dt_ps": 0.2818733738074588,
+        "sample_dt_ps": 2.2549869904596704,
+        "time_loop_s": 6.97376873716712,
+        "total_s": 10.106203280389309,
+        "refinement_s": 2.283997315913439,
+        "remeshed": false,
+        "decision": "hp field selection on fixed mesh",
+        "marked": 1
+      },
+      "present": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "e8e7420cab7a95da51859a48b950429dd53137ac860a5341de7e27979b24d1f6",
+        "triangles": 456,
+        "degree_counts": [
+          0,
+          140,
+          316,
+          0
+        ],
+        "field_dofs": 12000,
+        "integration_dt_ps": 0.2818733738074588,
+        "sample_dt_ps": 2.2549869904596704,
+        "time_loop_s": 7.5935815162956715,
+        "total_s": 11.240357179194689,
+        "refinement_s": 2.792424898594618,
+        "remeshed": false,
+        "decision": "hp field selection on fixed mesh",
+        "marked": 1
+      }
+    }
+  },
+  "hp": {
+    "relative_l2": 0.007582587481011817,
+    "peak_time_ns": 1.936,
+    "peak_shift_ps": 0.0,
+    "peak_V_per_m": 392.6567748442,
+    "peak_ratio": 0.9976762747849867,
+    "pre_echo_rms_V_per_m": 0.2974506106689489,
+    "paired_time_s": 22.305749993771315,
+    "paired_loop_s": 14.321519766002893,
+    "runs": {
+      "absent": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "3a9331f70a41b3f80293432666515d4bb1014fb2b27c2fd7da7ff40f16b3525e",
+        "triangles": 446,
+        "degree_counts": [
+          0,
+          139,
+          307,
+          0
+        ],
+        "field_dofs": 11712,
+        "integration_dt_ps": 0.2818733738074588,
+        "sample_dt_ps": 2.2549869904596704,
+        "time_loop_s": 7.775757107883692,
+        "total_s": 11.856322549283504,
+        "refinement_s": 3.2616876624524593,
+        "remeshed": true,
+        "decision": "accepted",
+        "marked": 4
+      },
+      "present": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "a198a7e380589415d77dd1fabf03df83a22c52039aee15ecb068fa8ef8745e0f",
+        "triangles": 474,
+        "degree_counts": [
+          0,
+          157,
+          317,
+          0
+        ],
+        "field_dofs": 12336,
+        "integration_dt_ps": 0.28458844133099825,
+        "sample_dt_ps": 2.276707530647986,
+        "time_loop_s": 6.545762658119202,
+        "total_s": 10.44942744448781,
+        "refinement_s": 3.0833446569740772,
+        "remeshed": true,
+        "decision": "accepted",
+        "marked": 4
+      }
+    }
+  },
+  "hp_floor": {
+    "relative_l2": 0.008997662045257666,
+    "peak_time_ns": 1.936,
+    "peak_shift_ps": 0.0,
+    "peak_V_per_m": 391.7465185551,
+    "peak_ratio": 0.9953634632870334,
+    "pre_echo_rms_V_per_m": 0.30047048083161726,
+    "paired_time_s": 33.74142338708043,
+    "paired_loop_s": 19.684510808438063,
+    "runs": {
+      "absent": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "3a9331f70a41b3f80293432666515d4bb1014fb2b27c2fd7da7ff40f16b3525e",
+        "triangles": 446,
+        "degree_counts": [
+          0,
+          172,
+          274,
+          0
+        ],
+        "field_dofs": 11316,
+        "integration_dt_ps": 0.2818733738074588,
+        "sample_dt_ps": 2.2549869904596704,
+        "time_loop_s": 10.245277184993029,
+        "total_s": 16.57709476724267,
+        "refinement_s": 4.963755588978529,
+        "remeshed": true,
+        "decision": "accepted",
+        "marked": 4
+      },
+      "present": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "a198a7e380589415d77dd1fabf03df83a22c52039aee15ecb068fa8ef8745e0f",
+        "triangles": 474,
+        "degree_counts": [
+          0,
+          194,
+          280,
+          0
+        ],
+        "field_dofs": 11892,
+        "integration_dt_ps": 0.28458844133099825,
+        "sample_dt_ps": 2.276707530647986,
+        "time_loop_s": 9.439233623445034,
+        "total_s": 17.16432861983776,
+        "refinement_s": 6.364096935838461,
+        "remeshed": true,
+        "decision": "accepted",
+        "marked": 4
+      }
+    }
+  },
+  "hp_guard": {
+    "relative_l2": 0.018537212606466368,
+    "peak_time_ns": 1.936,
+    "peak_shift_ps": 0.0,
+    "peak_V_per_m": 386.0830423868,
+    "peak_ratio": 0.9809735019571543,
+    "pre_echo_rms_V_per_m": 1.31016045363596,
+    "paired_time_s": 36.8199062384665,
+    "paired_loop_s": 16.335266921669245,
+    "runs": {
+      "absent": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "3a9331f70a41b3f80293432666515d4bb1014fb2b27c2fd7da7ff40f16b3525e",
+        "triangles": 446,
+        "degree_counts": [
+          44,
+          72,
+          330,
+          0
+        ],
+        "field_dofs": 11592,
+        "integration_dt_ps": 0.2818733738074588,
+        "sample_dt_ps": 2.2549869904596704,
+        "time_loop_s": 8.341283570975065,
+        "total_s": 19.74286598712206,
+        "refinement_s": 7.748544126749039,
+        "remeshed": true,
+        "decision": "accepted",
+        "marked": 4
+      },
+      "present": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "a198a7e380589415d77dd1fabf03df83a22c52039aee15ecb068fa8ef8745e0f",
+        "triangles": 474,
+        "degree_counts": [
+          61,
+          105,
+          308,
+          0
+        ],
+        "field_dofs": 11679,
+        "integration_dt_ps": 0.28458844133099825,
+        "sample_dt_ps": 2.276707530647986,
+        "time_loop_s": 7.9939833506941795,
+        "total_s": 17.077040251344442,
+        "refinement_s": 6.330149874091148,
+        "remeshed": true,
+        "decision": "accepted",
+        "marked": 4
+      }
+    }
+  },
+  "hp_roi": {
+    "relative_l2": 0.11549333646013432,
+    "peak_time_ns": 1.928,
+    "peak_shift_ps": -7.9999999999999725,
+    "peak_V_per_m": 356.3138735433,
+    "peak_ratio": 0.9053349408066104,
+    "pre_echo_rms_V_per_m": 1.2503914777551743,
+    "paired_time_s": 31.433046154677868,
+    "paired_loop_s": 15.819594092667103,
+    "runs": {
+      "absent": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "3a9331f70a41b3f80293432666515d4bb1014fb2b27c2fd7da7ff40f16b3525e",
+        "triangles": 446,
+        "degree_counts": [
+          94,
+          48,
+          304,
+          0
+        ],
+        "field_dofs": 10830,
+        "integration_dt_ps": 0.2818733738074588,
+        "sample_dt_ps": 2.2549869904596704,
+        "time_loop_s": 9.357519511133432,
+        "total_s": 17.87044221162796,
+        "refinement_s": 5.515545010566711,
+        "remeshed": true,
+        "decision": "accepted",
+        "marked": 4
+      },
+      "present": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "a198a7e380589415d77dd1fabf03df83a22c52039aee15ecb068fa8ef8745e0f",
+        "triangles": 474,
+        "degree_counts": [
+          158,
+          7,
+          309,
+          0
+        ],
+        "field_dofs": 10818,
+        "integration_dt_ps": 0.28458844133099825,
+        "sample_dt_ps": 2.276707530647986,
+        "time_loop_s": 6.46207458153367,
+        "total_s": 13.562603943049908,
+        "refinement_s": 4.641044333577156,
+        "remeshed": true,
+        "decision": "accepted",
+        "marked": 4
+      }
+    }
+  },
+  "uniform_band": {
+    "relative_l2": 0.0014529442205893828,
+    "peak_time_ns": 1.936,
+    "peak_shift_ps": 0.0,
+    "peak_V_per_m": 393.4956185818,
+    "peak_ratio": 0.9998076387365892,
+    "pre_echo_rms_V_per_m": 0.1997907373632082,
+    "paired_time_s": 44.519356563687325,
+    "paired_loop_s": 41.2949776686728,
+    "runs": {
+      "absent": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "df3e43a975c6bffb35f39fe46523e51cae0e4dd131e83a66af1a4862e7f45661",
+        "triangles": 732,
+        "degree_counts": [
+          0,
+          0,
+          732,
+          0
+        ],
+        "field_dofs": 21960,
+        "integration_dt_ps": 0.22663877266387727,
+        "sample_dt_ps": 1.8131101813110182,
+        "time_loop_s": 19.813035733997822,
+        "total_s": 21.780783627182245
+      },
+      "present": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "822e6fb7c1465704bae6a0ad532db0d3d94902df770009157848708ff862be76",
+        "triangles": 796,
+        "degree_counts": [
+          0,
+          0,
+          796,
+          0
+        ],
+        "field_dofs": 23880,
+        "integration_dt_ps": 0.22663877266387727,
+        "sample_dt_ps": 1.8131101813110182,
+        "time_loop_s": 21.48194193467498,
+        "total_s": 22.73857293650508
+      }
+    }
+  },
+  "hp_band": {
+    "relative_l2": 0.018592874558649004,
+    "peak_time_ns": 1.936,
+    "peak_shift_ps": 0.0,
+    "peak_V_per_m": 386.0184267713,
+    "peak_ratio": 0.9808093243071174,
+    "pre_echo_rms_V_per_m": 1.9908189296871297,
+    "paired_time_s": 51.775521878153086,
+    "paired_loop_s": 34.63355078920722,
+    "runs": {
+      "absent": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "d136e2e668114fee24552def9c049154a51328d5ae07698d899177a91d71ff4e",
+        "triangles": 754,
+        "degree_counts": [
+          81,
+          217,
+          456,
+          0
+        ],
+        "field_dofs": 18315,
+        "integration_dt_ps": 0.2145214521452145,
+        "sample_dt_ps": 1.716171617161716,
+        "time_loop_s": 18.342393293976784,
+        "total_s": 26.759115375578403,
+        "refinement_s": 5.576248966157436,
+        "remeshed": true,
+        "decision": "accepted",
+        "marked": 4
+      },
+      "present": {
+        "gmsh": "4.15.2",
+        "backend": "OpenMP",
+        "mesh_sha256": "d1555fdc27b319be946ed9c2939d271d5dfc5add72be42c027c0e5a5e2bf92d7",
+        "triangles": 824,
+        "degree_counts": [
+          114,
+          219,
+          491,
+          0
+        ],
+        "field_dofs": 19698,
+        "integration_dt_ps": 0.22695530726256982,
+        "sample_dt_ps": 1.8156424581005586,
+        "time_loop_s": 16.291157495230436,
+        "total_s": 25.016406502574682,
+        "refinement_s": 5.559069871902466,
+        "remeshed": true,
+        "decision": "accepted",
+        "marked": 4
+      }
+    }
+  }
+}

@@ -37,7 +37,7 @@ def run_scan(directory, step, start, geometry_fixed, *, mpi):
         command = [LAUNCHER, "-n", "2", *command, "--mpi"]
     environment = os.environ.copy()
     environment.pop("MPI4PY_RC_FINALIZE", None)
-    environment.update(FI_PROVIDER="shm", OMP_NUM_THREADS="1", MPLCONFIGDIR=str(directory / "mpl"))
+    environment.update(OMP_NUM_THREADS="1", MPLCONFIGDIR=str(directory / "mpl"))
     result = subprocess.run(command, capture_output=True, text=True, timeout=300, env=environment)
     assert result.returncode == 0, result.stdout + result.stderr
 

@@ -8,7 +8,7 @@
 The grid is snapped to the lattice of whole cells from the coordinate origin,
 so its lower corner is a multiple of the cell size, and a cell belongs to a
 part when its centre is inside that part's closed surface. Voxelisation uses
-STEPtoVoxel's scanline voxeliser, which needs no CAD kernel.
+CAD voxelization's scanline voxeliser, which needs no CAD kernel.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from typing import Sequence
 import numpy as np
 from stl import mesh
 
-from gprMax.toolboxes.STEPtoVoxel.voxeliser import TriangleMesh, voxelise_material_grid
+from gprMax.cad.voxelization.voxeliser import TriangleMesh, voxelise_material_grid
 
 UNIT_TO_METRES = {"m": 1.0, "mm": 1e-3, "um": 1e-6}
 ROTATE_ABOUT = ("bbox", "origin")

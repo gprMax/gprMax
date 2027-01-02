@@ -58,6 +58,17 @@ packaged_example_files = _packaging_config.packaged_example_files
 # and the compatibility matrix in ``.github/workflows/tests.yml``.
 MIN_PYTHON_VERSION = (3, 11)
 MAX_PYTHON_VERSION = (3, 14)
+
+# CST project replay is bundled with gprMax and uses no vendor Python API.
+CAD_REQUIREMENTS = ["cadquery-ocp-novtk>=7.9"]
+DGTD_REQUIREMENTS = [
+    # Gmsh publishes binary wheels for these targets. A source
+    # build of the Yee solver must also work without a Gmsh wheel.
+    "gmsh>=4.11; (sys_platform == 'linux' and platform_machine == 'x86_64') "
+    "or (sys_platform == 'win32' and (platform_machine == 'AMD64' or platform_machine == 'x86_64')) "
+    "or (sys_platform == 'darwin' and (platform_machine == 'arm64' or platform_machine == 'x86_64'))",
+]
+
 if not MIN_PYTHON_VERSION <= sys.version_info[:2] < MAX_PYTHON_VERSION:
     sys.exit(
         f"\nExited: Requires Python {MIN_PYTHON_VERSION[0]}.{MIN_PYTHON_VERSION[1]} through "
@@ -243,8 +254,7 @@ def main():
             version=version,
             author="Craig Warren, Antonis Giannopoulos, and John Hartley",
             url="https://www.gprmax.org",
-            description="Electromagnetic Modelling Software based on the "
-            + "Finite-Difference Time-Domain (FDTD) method",
+            description="Time-domain electromagnetic modelling with FDTD and DGTD",
             long_description=long_description,
             long_description_content_type="text/x-rst",
             license="GPLv3+",
@@ -280,7 +290,9 @@ def main():
                 "mpi": ["mpi4py"],
                 "mpi-fractals": ["mpi4py", "mpi4py-fft"],
                 "marimo": ["marimo>=0.23.8", "plotly>=6.1.1", "kaleido>=1.0"],
-                "step": ["cadquery-ocp-novtk>=7.9"],
+                "cad": CAD_REQUIREMENTS,
+                "dgtd": DGTD_REQUIREMENTS,
+                "cst": CAD_REQUIREMENTS + DGTD_REQUIREMENTS,
             },
             ext_modules=extensions,
             packages=distribution_packages(),

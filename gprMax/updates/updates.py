@@ -38,6 +38,19 @@ class Updates(Generic[GridType], ABC):
         self.grid = G
 
     @cached_property
+    def bulk_coefficients(self):
+        """Use the physical grid everywhere except the matched bulk curl lookup."""
+        from gprMax.dgtd.patches import owners
+
+        bulk = self.grid
+        for owner in owners(self.grid):
+            geometry = getattr(owner, "dgtd_geometry", None)
+            if geometry is not None and geometry.link.storage is not None:
+                bulk = geometry.link.storage.bulk(bulk, geometry.link)
+                bulk.maxpoles = self.grid.maxpoles
+        return bulk
+
+    @cached_property
     def snapshot_shape(self):
         """Per-grid dimensions shared by snapshot allocation and kernel indexing."""
         return tuple(

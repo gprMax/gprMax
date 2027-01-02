@@ -53,6 +53,66 @@ legacy compact model collections used by the historical regression workflow.
 They can be migrated into the categories above as that workflow is
 modernised.
 
+Where to put a shared case
+==========================
+
+Start with the action a reader wants to take. A physical model can have
+one scene builder and several callers.
+
+* **Run one simulation.** Put the scene in a case folder under
+  ``examples/``. Keep model inputs, a short guide and a representative
+  figure or compact table together. Put execution behind a main guard
+  so importing the scene never starts a solve. The example must run
+  from the workspace created by ``python -m gprMax.examples copy``.
+* **Investigate an effect.** Import the scene into a driver in
+  ``testing/``. Vary a parameter, document the reference and archive
+  the measurements consumed by the report. Keep independent analytical
+  references separate from the numerical implementation they check.
+* **Catch a regression.** Import the smallest representative model into
+  a pytest test under ``tests/``. Assert a measurable result and explain
+  its tolerance. Write outputs to ``tmp_path``. A fixture for an invalid
+  input or an internal solver state can stay beside its test.
+
+For example, ``examples/dgtd/pec_sphere/run_dgtd.py`` builds a sphere and
+measures two radiation cuts. The order study under ``testing/dgtd/pec_sphere``
+calls that builder for several polynomial orders.
+``tests/dgtd/test_curved_benchmarks.py`` checks the model settings and
+recomputes the archived errors against Mie theory without rerunning the
+full sweep. The buried-pipe tests run one shot from each survey.
+
+.. list-table:: Starting points in a source checkout
+   :header-rows: 1
+   :widths: 17 27 31 25
+
+   * - Topic
+     - Example
+     - Study
+     - Automated checks
+   * - Eigenmode ports
+     - :ref:`eigenmode-port-examples`
+     - ``testing/eigenmode/ports``
+     - ``tests/eigenmode/ports``
+   * - Mode tracking
+     - :ref:`eigenmode-tracking-examples`
+     - ``testing/validation/eigenmode_tracking``
+     - ``tests/eigenmode/tracking``
+   * - Impedance walls
+     - :ref:`impedance-waveguides`
+     - ``testing/validation/impedance_surface``
+     - ``tests/impedance_surfaces``
+   * - DGTD and subgrids
+     - :ref:`Standalone <dgtd-pipe>` and :ref:`coupled pipe <dgtd-subgrid-pipe>`
+     - ``testing/dgtd``
+     - ``tests/dgtd``
+
+Use the domain of the assertion to place a case that spans topics.
+For a copper guide, mode continuity across frequency belongs with
+tracking, feed matching with ports and the wall-loss law with
+impedance surfaces. The shared operator tests in
+``tests/fdfd_eigenmode_solver`` check the frequency-domain discretisation.
+``tests/test_guide_examples.py`` runs the first Python program of each
+guide in an empty directory.
+
 Automated pytest suite
 ======================
 
@@ -68,15 +128,15 @@ requirements and run the usual CPU selection from the repository root:
 The MPI extra is needed for the complete developer test suite. Core serial
 users do not need it.
 
-CI splits this coverage: ``tests.yml`` runs ``-m unit`` on multiple platforms;
-``pytest.yml`` runs ``-m "not unit and not gpu and not slow"`` across four
-parallel jobs. Each test file runs in one job. The required ``CPU tests``
-check passes only when all four jobs succeed. The same marker expression
-runs the complete selection locally without any extra options.
+The ``tests.yml`` workflow runs ``-m unit`` on multiple platforms.
+In ``pytest.yml`` a dedicated job runs ``-m "not gpu"`` on ``tests/dgtd``
+and ``tests/test_guide_examples.py``. Four parallel jobs exclude both
+paths and run ``-m "not unit and not gpu and not slow"``. The required
+``CPU tests`` check requires all four partitions and the DGTD job to pass.
 
-Slow and real device tests require separate runs. Distributed fractal tests use Python 3.12
-with FFTW and ``mpi4py-fft``; real parallel geometry/snapshot tests also require
-MPI-enabled HDF5/h5py. Run the complete locally available suite with:
+GPU tests require a separate run. Distributed fractal tests use Python 3.12
+with FFTW and ``mpi4py-fft``. Parallel geometry and snapshot tests also
+require MPI-enabled HDF5/h5py. To run the complete locally available suite, use
 
 .. code-block:: console
 
@@ -190,10 +250,14 @@ a private host-optimised Linux or macOS source build with
 Analytical validation
 =====================
 
+The :ref:`DGTD sphere test <dgtd-sphere>` compares the calculated radar
+cross section with the Mie solution. See :doc:`DGTD_examples` for the
+model inputs and the saved angular cuts.
+
 The higher-resolution drivers in ``testing/validation`` compare normal-incidence
 plane-wave reflection, Hertzian-dipole fields and antenna metrics, and PEC or
 dielectric sphere RCS with independent Fresnel, dipole, and Mie solutions. The
-partial-cutoff rectangular-waveguide model compares generalized TE10
+partial-cutoff rectangular-waveguide model compares generalised TE10
 transmission magnitude and phase directly with
 :math:`S_{21}=\exp(-j\beta L)`.
 The planar-layered NTFF case compares a Huygens surface crossing two material

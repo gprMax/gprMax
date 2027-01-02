@@ -68,11 +68,11 @@ Radiation-efficiency normalisation treats the Rx termination as an external
 port load rather than internal material loss, using both ports' net accepted
 power. This changes the power-accounting boundary, not the solved fields.
 
-The default ``spectrum_limit=10`` retains normal mesh-validity checks. The
-legacy highly conducting materials may leave no valid positive-frequency
-bins. ``spectrum_limit='nyquist'`` explicitly requests research spectra/power
-normalisation, not a mesh-convergence certificate; respect validity metadata
-and validate numerical convergence before interpreting impedance or efficiency.
+With ``spectrum_limit=10``, the legacy conducting materials can trigger
+a coarse-mesh warning across the entire excited band. Check convergence
+on a finer mesh before interpreting impedance or efficiency. Setting
+``spectrum_limit='nyquist'`` silences the port warning. Both settings
+retain the full spectrum.
 No NTFF surface or frequency band is added automatically.
 
 The legacy conducting materials can also trigger the solver's

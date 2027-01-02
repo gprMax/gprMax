@@ -5,7 +5,7 @@
 
 """Convert labelled meshes to the shared material/tag cell-volume schema.
 
-Closed surfaces use STEPtoVoxel's scanline voxeliser and overlap priorities.
+Closed surfaces use CAD voxelization's scanline voxeliser and overlap priorities.
 Unstructured volumes instead supply region IDs from containing mesh cells
 sampled at FDTD cell centres. Both routes retain component identity until
 the separate material-index and geometry-tag arrays are assembled.
@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from gprMax.material_database import make_database_id
-from gprMax.toolboxes.STEPtoVoxel.voxeliser import (
+from gprMax.cad.voxelization.voxeliser import (
     GridSpec,
     TriangleMesh,
     make_grid_from_bbox,

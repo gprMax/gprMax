@@ -4,11 +4,11 @@
 Sources and ports
 *****************
 
-A source imposes an excitation; a port describes a terminal or modal reference
-plane and its measured response. They are related, but not interchangeable.
-This guide connects source selection to data interpretation and plotting.
-The :doc:`input_hash_cmds` and :doc:`input_api` entries give syntax and
-per-source output summaries; :doc:`output` owns the full file schemas.
+A source excites the model. A port defines the plane at which the solver
+measures terminal or modal waves. This guide covers Yee FDTD. See
+:doc:`input_hash_cmds` and :doc:`input_api` for syntax and :doc:`output`
+for the stored arrays. For fitted meshes, start with :doc:`DGTD_sources`
+and :doc:`DGTD_lumped`.
 
 Choose an excitation
 ====================
@@ -119,12 +119,10 @@ including subgrids. It reads stored results rather than recomputing S11.
 Modal results use the plots/readers in :doc:`eigenmode_port`; full matrices
 use the study examples in :doc:`studies`.
 
-Respect each quantity's validity mask. An S11 zero and an impedance pole
-need different handling. The normal wavelength limit, weak incident
-spectrum, undeveloped/undecayed pulse and finite record length can all limit
-interpretation. ``spectrum_limit='nyquist'`` retains research data;
-it is not a mesh-convergence certificate. Extending a frequency grid does
-not replace a longer record or a finer mesh.
+Use each quantity's validity mask. A weak incident signal can make a
+reflection coefficient unreliable. A current zero can make impedance
+undefined. Check spatial resolution separately with ``mesh_valid`` and
+compare the results on a finer mesh if the port warning appears.
 
 For a voltage-port result, Python uses ``s11``, ``zin``,
 ``yin``, ``valid_s11``, etc.; HDF5 uses ``S11``, ``Zin``,
@@ -170,11 +168,13 @@ require accepted/incident power and a rectangular-window transform:
   All powers use the owning grid's spatial/temporal discretisation.
 * Include signed accepted powers. A passive load can receive coupled energy
   and therefore contribute negative power into the antenna. Summing only
-  driven ports gives a different efficiency definition.
+  driven ports gives a different efficiency definition. A passive rational
+  network contributes zero externally supplied incident power even if
+  a mismatch returns a wave to the antenna.
 * For modal power-normalised gain use an equivalent-current transform and
-  NTFFAntennaPorts. A closed KSIR surface can reconstruct fields around a
-  virtual-guide-fed antenna, but that does not enable KSIR's conventional
-  terminal gain path for active modal sources.
+  ``NTFFAntennaPorts``. A closed KSIR surface can reconstruct fields
+  around an antenna fed by a matched guide. On Yee grids, KSIR cannot
+  calculate gain for an active modal source.
 * Do not mix active portless dipoles/plane waves into a port-normalised
   antenna experiment. Use incident-wave normalisation for RCS instead.
 
@@ -191,17 +191,55 @@ Voltage-port equations and timing
 =================================
 
 A supported 3-D ``#voltage_source`` automatically calculates the complex reflection
-coefficient and input impedance of its single-cell feed edge. The hidden field
-monitor is placed at the source coordinate; a separate ``#rx`` command is not
-required. Two representative forms are:
+coefficient and input impedance across its terminal. The source samples
+the fields on each active edge. These examples use a single edge.
 
 .. code-block:: none
 
     #voltage_source: z 0.050 0.050 0.020 50 source_wave 0 10e-9 feed 10
     #voltage_source: z 0.060 0.050 0.020 0 source_wave 0 10e-9 ideal_feed nyquist 75
 
+For a :ref:`terminal segment <terminal-geometry>` spanning :math:`N` edges of
+length :math:`\Delta l`, let :math:`s=+1` for increasing coordinates and
+:math:`s=-1` for decreasing coordinates. The voltage and signed mean
+Ampere-loop current are
+
+.. math::
+
+    V = -s\Delta l \sum_{j=1}^N E_j, \qquad
+    I_{\rm loop} = \frac{s}{N} \sum_{j=1}^N I_j.
+
+The solver applies one common field correction across the edges.
+For a hard source the correction enforces the prescribed total voltage.
+For a series resistor the solver uses the mean of the old and new
+terminal voltages to find the current at the half step. The gap
+capacitance and conductance use the full length :math:`N\Delta l`.
+
+For a :ref:`tagged FDTD volume <fdtd-volume-terminal>`, every axial
+layer contains the same :math:`M` cells. Each cell contributes
+:math:`1/(4M)` to the weight of each of its four parallel edges.
+Contributions on shared edges add. The weights sum to one per layer.
+With electric field :math:`E_e` on edge :math:`e` and total terminal
+current :math:`I`, the solver uses
+
+.. math::
+
+    I_e=w_e I,\qquad V=-\Delta l\sum_e w_e E_e,\qquad
+    VI=-\Delta l\sum_e E_e I_e.
+
+The last identity equates terminal power to the sum of the powers at
+the edges. The circuit advances once for the full volume. The solver
+retains the physical material in the gap. The single-edge correction
+described below is disabled (``GapCorrection="none"``). For a hard
+source the solver recovers the reaction current from the magnetic
+loops, displacement current and conduction current. For a matched
+volume line, the driving voltage is twice the incident wave applied
+through the reference resistance. The spectra pair the mean of
+successive terminal voltages with the current halfway between those
+samples. The output keeps the integer-step ``Vtotal`` history.
+
 The automatic port is supported in domain-decomposed MPI CPU models. The source and
-its internal field monitor belong to one rank; for a hard source, magnetic
+its internal field monitors belong to one rank. For a hard source, magnetic
 halos are synchronised before the next current sample so an Ampere loop may
 cross an internal rank face or corner. Port histories are gathered and the
 frequency-domain quantities are calculated once on the coordinator rank.
@@ -245,13 +283,15 @@ exact Yee times,
 
 and the engineering-convention transforms apply the corresponding
 :math:`0` and :math:`-\Delta t/2` time offsets, retaining the initial voltage
-sample. This corrects their
-relative phase without attenuating current by interpolation. The terminal
-current is then
+sample. The magnetic loop already measures the current that leaves the
+edge after the local conductance and capacitance draw their share. For
+a single edge or a series of edges, the terminal current and the total
+current supplied by the voltage constraint are therefore
 
 .. math::
 
-    I_\mathrm{terminal}=I_\mathrm{loop}-Y_\mathrm{gap}V.
+    I_\mathrm{terminal}=I_\mathrm{loop},\qquad
+    I_\mathrm{source}=I_\mathrm{loop}+Y_\mathrm{gap}V.
 
 For this integer-voltage/half-step-current pairing, the discrete parallel-gap
 admittance is
@@ -281,22 +321,24 @@ before any artificial source resistance is added. The appropriate discrete
 admittance is used in each source mode so the correction is consistent with
 the trapezoidal Yee update and the mode's voltage/current sampling times.
 
-By default, output stops at the first native FFT bin that does not have at
-least 10 cells per shortest wavelength in the model. For nonmagnetic,
-lossless, nondispersive media this is the material with the largest :math:`\epsilon_r`.
-A numeric ``spectrum_limit`` changes this sampling requirement; values below 10 produce
-a warning and values below 3 are rejected. ``nyquist`` deliberately retains
-the full spectrum but does not claim it is accurate: the lambda/10 limit and
-per-bin mesh/source validity masks are still written to HDF5. The actual
-stored range, native frequency resolution, Nyquist bound, and limiting
-material are reported when the model is built.
+The port stores every non-negative FFT bin. With the default
+``spectrum_limit=10``, gprMax warns if the shortest material wavelength
+spans fewer than ten Yee cells at a frequency with sufficient incident
+signal. The ``mesh_valid`` mask records the check at each bin.
+``MeshFrequencyLimit`` gives the upper edge of the contiguous band
+that meets the criterion.
+
+A numeric ``spectrum_limit`` changes the warning threshold. The minimum
+setting is 3. Use ``spectrum_limit="nyquist"`` to silence the warning and
+keep the ten-cell diagnostic in the terminal spectrum.
 
 .. note::
 
     * Multiple independently identified voltage ports are supported in 3-D
       CPU, CUDA, OpenCL and Metal models, domain-decomposed MPI CPU models,
-      and CPU or CUDA HSG subgrids. The automatic port is not available in 2-D;
-      excitation support and port support are distinct.
+      and :ref:`HSG subgrids <hsg-subgrid-api>` on CPU, CUDA or Metal.
+      In a 2-D Yee model, a voltage source can drive the fields but does
+      not produce automatic port output.
     * Sources inside PML are rejected. Finite-resistance ports support
       dispersive source edges; hard sources on those edges are rejected.
       For repeated finite-resistance port excitations use

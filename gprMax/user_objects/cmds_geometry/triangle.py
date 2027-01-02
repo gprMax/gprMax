@@ -108,9 +108,9 @@ class Triangle(GeometryUserObject):
         # Resolve an invariant-axis triangle and its thickness as a slab.
         for axis in range(3):
             if math.isinf(up1[axis]) and math.isinf(up2[axis]) and math.isinf(up3[axis]):
-                up1 = tuple(0.0 if i == axis else v for i, v in enumerate(up1))
-                up2 = tuple(0.0 if i == axis else v for i, v in enumerate(up2))
-                up3 = tuple(0.0 if i == axis else v for i, v in enumerate(up3))
+                up1 = tuple(uip.origin[i] if i == axis else v for i, v in enumerate(up1))
+                up2 = tuple(uip.origin[i] if i == axis else v for i, v in enumerate(up2))
+                up3 = tuple(uip.origin[i] if i == axis else v for i, v in enumerate(up3))
                 if math.isinf(thickness):
                     thickness = grid.dl[axis] * (grid.nx, grid.ny, grid.nz)[axis]
                 break
@@ -179,7 +179,6 @@ class Triangle(GeometryUserObject):
             grid,
             materialsrequested,
             geometry=self.params_str(),
-            cell_volume=thickness > 0,
             directional="material_id" not in self.kwargs,
         )
 
@@ -225,6 +224,8 @@ class Triangle(GeometryUserObject):
         if tag is not None and thickness <= 0:
             raise ValueError(f"{self.params_str()} a cell-centred tag requires a volumetric prism")
         tag_data, tag_id = geometry_tag_args(grid, tag)
+        model = getattr(materials[0], "surface_impedance_id", None)
+        faces = [] if model is not None and thickness == 0 else None
         occupied = build_triangle(
             x1,
             y1,
@@ -254,7 +255,12 @@ class Triangle(GeometryUserObject):
             grid.ID,
             tag_data,
             tag_id,
+            **({"sheet_faces": faces} if faces is not None else {}),
         )
+        if faces is not None:
+            from gprMax.impedance_traces import register_sheet_faces
+
+            register_sheet_faces(grid, model, faces)
         validate_geometry_rasterisation(grid, occupied, geometry=self.params_str())
 
         p4 = uip.round_to_grid_static_point(up1)

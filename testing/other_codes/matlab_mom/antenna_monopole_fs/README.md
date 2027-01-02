@@ -23,9 +23,9 @@ finite plate, and the x-y ground-plane cut.
 
 The 36.5 Ohm port is analysed in two independent ways: separation of incident
 and reflected source voltages, and `Zin = V / I` using the discrete Ampere
-current around the driven z edge. Because native `Iz` receiver output is
-currently CPU-only, the model saves the four required magnetic-field samples
-and reconstructs the identical expression on CUDA:
+current around the driven z edge. All FDTD backends can record `Iz`
+directly. This model saves the four magnetic-field samples and reconstructs
+the current during post-processing.
 
 ```text
 Iz = dx [Hx(i,j-1,k) - Hx(i,j,k)]

@@ -144,7 +144,10 @@ You should have produced an output file ``cylinder_Ascan_2D.h5``. You can view t
 
     python -m gprMax.toolboxes.Plotting.plot_Ascan examples/gpr/basic/cylinder_Ascan_2D.h5
 
-:numref:`cylinder_Ascan_results` shows the time history of the electric and magnetic field components and currents at the receiver location. The :math:`E_z` field component can be converted to a voltage that represents the A-scan (trace). The initial part of the signal (~0.5-1.5 ns) represents the direct wave from transmitter to receiver. Then comes the reflected wavelet (~1.8-2.6 ns), which has opposite polarity, from the metal cylinder.
+:numref:`cylinder_Ascan_results` shows the electric and magnetic fields
+at the receiver. In the :math:`E_z` trace, the direct wave from the
+transmitter has a negative peak at about 1.11 ns. The reflection from
+the metal cylinder has the opposite polarity and peaks near 2.23 ns.
 
 .. _cylinder_Ascan_results:
 

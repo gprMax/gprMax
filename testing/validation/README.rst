@@ -8,6 +8,23 @@ solutions rather than with saved output from another gprMax version.
 Eigenmode tracking studies, including their classified result galleries, are
 listed in `eigenmode_tracking/README.rst <eigenmode_tracking/README.rst>`_.
 
+For a straight prismatic gap in a linear mesh,
+``python -m testing.validation.feed_polynomial simulation.h5``
+measures the local best polynomial approximation of the magnetic field of
+the corresponding infinite current column. See the
+`feed resolution guide <../../docs/source/DGTD_theory.rst#how-dgtd-resolves-a-feed>`_.
+
+Run ``python -m testing.validation.sheet_feed --csv sheet.csv`` to compare
+a 4 mm square current sheet with the sine-mode solution of a PEC cavity.
+The script checks the terminal equation and reports relative errors in
+impedance and magnetic field at three complex frequencies.
+
+The `radiating dipole example <../../examples/dgtd/dipole/README.md>`_
+compares DGTD line and volume ports at fixed physical dimensions.
+Use ``python -m testing.validation.dipole_feeds study --case line0`` for
+one case. The example lists all ten runs, including the native Yee
+volume terminal. Repeat without ``--case`` to collect the mesh study.
+
 The main validations are:
 
 * ``validate_plane_wave_dispersive_halfspace.py`` -- normal-incidence Fresnel
@@ -112,14 +129,15 @@ sparse anchor sets on passive propagation ports to avoid redundant mode solves.
 The copper preset explicitly requests automatic fit order rather than fixing a
 pole count.
 
-The `2026-09-04 eigenmode rerun report <eigenmode_rerun_results/report.md>`_
-collects the analytical checks, maintained regressions, tutorials, PML
-experiments, and CST comparisons after numerical-dispersion compensation.
-Its accompanying `machine-readable summary <eigenmode_rerun_results/summary.json>`_
-records per-case commands, completion status, numerical criteria, and test
-results while distinguishing gated validation from ungated comparisons.
+The `October 2026 eigenmode tracking report <tracking_release_20261024/README.rst>`_
+records the tests and device comparisons for that release. Its
+`verification summary <tracking_release_20261024/verification.json>`_
+includes the environment, test counts and receiver errors. See the
+`eigenmode port examples <../../examples/features/eigenmode_ports/>`_
+for current tutorials and measurements.
 
-``mie_pec.py`` and ``mie_dielectric.py`` supply the independent sphere series
+`mie_pec.py <../../examples/rcs/mie_pec.py>`_ and
+`mie_dielectric.py <../../examples/rcs/mie_dielectric.py>`_ supply the independent sphere series
 used by both manual validation and automated tests. Behavioural and
 backend-consistency suites without analytical reference solutions are kept
 outside this directory under ``testing/regression`` and

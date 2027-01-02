@@ -1,5 +1,6 @@
 """Plot tracked modal banks; no excitation or scattering data is used."""
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 
@@ -34,6 +35,12 @@ def plot_case(path, geometry=None, include_fields=True):
         tracking = group['mode_tracking']
         if not np.all(tracking['numerical_valid'][:]) or tracking['unresolved_interval_modes'].size:
             raise ValueError(f'{case}: unresolved or numerically invalid tracking')
+        quality = tracking.get('anchor_quality')
+        confinement, reasons = Counter(), Counter()
+        if quality is not None:
+            confinement.update(quality['confinement'].asstr()[:])
+            reasons.update(reason for row in quality['reasons'].asstr()[:]
+                           for reason in row.split(';') if reason)
         symmetry = group.get('symmetry_detection')
         detection = symmetry.attrs['Detected'] if symmetry is not None else 'not applied'
         details = json.loads(symmetry.attrs['Details']) if symmetry is not None else {'groups': []}
@@ -85,7 +92,10 @@ def plot_case(path, geometry=None, include_fields=True):
             if case.endswith('cylindrical'):
                 boundary = Circle((centre_u,centre_v),10,fill=False,edgecolor='tomato',linewidth=1)
             else:
-                width, height = geometry or (20, 10 if case.endswith('rectangular') else 20)
+                default = (20, 10 if case.endswith('rectangular') else 20)
+                if case == 'frequency_crossing':
+                    default = (16, 8)
+                width, height = geometry or default
                 boundary = Rectangle((centre_u-width/2,centre_v-height/2),width,height,fill=False,edgecolor='tomato',linewidth=1)
             ax.add_patch(boundary)
             ax.set(aspect='equal', xlabel='x (mm)', ylabel='y (mm)',
@@ -97,6 +107,7 @@ def plot_case(path, geometry=None, include_fields=True):
         figure.savefig(image, dpi=140)
         outputs.append(image.name)
     return dict(case=case, mode_count=len(modes), anchor_count=len(frequencies),
+                confinement_counts=dict(confinement), reason_counts=dict(reasons),
                 detected_symmetry=detection, symmetry_groups=details['groups'],
                 automatic_groups=groups, maximum_residual=residual,
                 minimum_real_neff=float(neff.real.min()), plots=outputs)

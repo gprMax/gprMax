@@ -29,6 +29,7 @@ from gprMax.user_objects.cmds_singleuse import OMPThreads
 from gprMax.user_objects.user_objects import UserObject
 
 API_ONLY_OBJECTS = {
+    "DGTDVolumeDFT",  # Requires a Python DGTDDomain or SubGridDGTD owner.
     "PMLProps",  # Deprecated compatibility wrapper; use its two replacement commands.
     "SubGridHSG",  # Subgrids are currently defined through the Python API only.
 }

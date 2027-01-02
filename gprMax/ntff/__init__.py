@@ -63,7 +63,6 @@ from .frequency_domain import (
     surface_compatibility_signature,
     validate_nyquist_frequencies,
 )
-from .interface import KSIRFarFieldResult, KSIRFrequencyReceiverResult, KSIRTimeReceiverResult
 from .surfaces import (
     COMPONENT_OFFSETS,
     COMPONENTS,
@@ -115,3 +114,12 @@ __all__ = [
     "surface_compatibility_signature",
     "validate_nyquist_frequencies",
 ]
+
+
+def __getattr__(name):
+    # The result interface uses ports, which itself uses ntff.conventions.
+    if name in {"KSIRFarFieldResult", "KSIRFrequencyReceiverResult", "KSIRTimeReceiverResult"}:
+        from . import interface
+
+        return getattr(interface, name)
+    raise AttributeError(name)

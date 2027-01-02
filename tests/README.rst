@@ -6,6 +6,21 @@ focused unit tests as well as compact integration and hardware tests. The
 larger, manually run scientific comparisons in ``testing/validation`` are
 kept separate from this suite.
 
+Choose a focused check
+----------------------
+
+* ``tests/eigenmode/ports`` covers excitation, termination, modal
+  measurements and networks. ``tests/eigenmode/tracking`` covers channel
+  identity, symmetry and crossings.
+* ``tests/fdfd_eigenmode_solver`` checks the underlying modal operator.
+  ``tests/impedance_surfaces`` checks the wall response and split fields.
+* ``tests/dgtd`` covers standalone DGTD, subgrids and switching from FDTD.
+  ``tests/test_guide_examples.py`` executes the introductory programs.
+
+Reuse the scene from ``examples/`` when checking a published model.
+Keep larger sweeps in ``testing/``. See the
+`case placement guide <../docs/source/testing.rst#where-to-put-a-shared-case>`_.
+
 Installation
 ------------
 
@@ -34,21 +49,27 @@ slow tests::
 
     python -m pytest -m "not gpu and not slow"
 
-CI splits this coverage: ``tests.yml`` runs ``-m unit`` on several platforms,
-and ``pytest.yml`` runs ``-m "not unit and not gpu and not slow"``. Slow and
-real-device tests need a separate local or hardware-enabled run.
+`tests.yml <../.github/workflows/tests.yml>`_ runs ``-m unit`` on several
+platforms. The CPU jobs in
+`pytest.yml <../.github/workflows/pytest.yml>`_ run these selections::
+
+    python -m pytest -m "not gpu" tests/dgtd tests/test_guide_examples.py
+    python -m pytest --ignore=tests/dgtd --ignore=tests/test_guide_examples.py -m "not unit and not gpu and not slow"
+
+The dedicated job includes slow DGTD and guide tests. Real-device tests need
+a separate hardware-enabled run.
 
 The CPU integration selection runs on four separate GitHub runners. To
 reproduce one job, use its name from the matrix in ``pytest.yml``, for example::
 
-    python -m pytest -m "not unit and not gpu and not slow" -p testing.cpu_shards --cpu-shard modes
+    python -m pytest --ignore=tests/dgtd --ignore=tests/test_guide_examples.py -m "not unit and not gpu and not slow" -p testing.cpu_shards --cpu-shard modes
 
 Omit the plugin and shard option to run the whole selection locally. The
 plugin keeps each test file together; new paths outside the named groups
 run in ``remaining``. When rebalancing, use elapsed times from CI, not test
 counts. Compare the node IDs from ``--collect-only -q`` for the full selection
 against the combined shards, checking for missing and duplicate tests.
-The required ``CPU tests`` check reports the outcome of the entire matrix.
+The required ``CPU tests`` check requires all four partitions and the DGTD job to pass.
 
 Run only compact integration tests::
 

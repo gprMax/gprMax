@@ -11,21 +11,51 @@ gprMax produces an output file that primarily contains time history data for ele
 
 .. include:: _includes/geometry_output_filenames.rstinc
 
+Find the receiver trace
+-----------------------
+
+Use the grid that owns the receiver to choose its HDF5 path. For example,
+the first receiver recording ``Ez`` writes to
+
+* ``/rxs/rx1/Ez`` on the main Yee grid or in a standalone DGTD model,
+* ``/dgtd/rxs/rx1/Ez`` inside a single DGTD subgrid, or
+* ``/dgtd/<id>/rxs/rx1/Ez`` inside one of :ref:`several DGTD subgrids
+  <dgtd-multiple-subgrids>`.
+
+Use the dataset's ``SampleInterval`` and ``TimeSampleOffset`` to build its
+time axis. The integration step inside a DGTD region can be shorter than
+the sampling interval. See :ref:`solver-shared-model` for an example that
+compares two traces on a common clock and :ref:`dgtd-bscan-merge` for scans.
+
 File structure
 --------------
 
-The output file has the following HDF5 attributes at the root (``/``):
+The following root attributes describe a Yee model. Standalone DGTD
+stores the mesh and solver settings in ``/dgtd``. See :ref:`dgtd-shot-data`
+for standalone output and :ref:`dgtd-subgrid-output` for coupled output.
 
 - ``gprMax`` is the version number of gprMax used to create the output
 - ``Title`` is the title of the model
-- ``Iterations`` is the number of iterations for the time window of the model
+- ``Iterations`` is the number of completed iterations, including when a run stops early.
+- ``time_loop_seconds`` is the elapsed solver time in seconds for this run.
+  It excludes model setup, mesh refinement pilots and file writing. For
+  FDTD it includes coupled DGTD subgrids, finalising field collectors and
+  any end-of-loop transfers from the device. With MPI, the FDTD value is
+  the coordinator's elapsed time. Standalone DGTD includes final field
+  synchronisation and stores the same value at the root and on ``/dgtd``.
+  Use ``Iterations`` and ``dt`` to compare simulated durations across runs.
 - ``nx_ny_nz`` is a tuple containing the number of cells in each direction of the model
 - ``dx_dy_dz`` is a tuple containing the spatial discretisation, i.e. :math:`\Delta x`, :math:`\Delta y`, :math:`\Delta z`
+- ``origin_xyz`` records the FDTD domain's lower corner in metres. Cell
+  indices start at zero there. Source and receiver coordinates use the
+  physical frame of the domain, including any negative coordinates.
+  A geometry-object file records its own lower corner in ``origin_xyz``.
+  Snapshots record the lower corner of the sampled region in ``origin``.
 - ``dt`` is the time step of the model, i.e. :math:`\Delta t`
 - ``srcsteps`` is the spatial increment used to move all sources between model runs.
 - ``rxsteps`` is the spatial increment used to move all receivers between model runs.
 - ``nsrc`` is the total number of sources in the model.
-- ``nrx`` is the total number of receievers in the model.
+- ``nrx`` is the total number of receivers in the model.
 - ``nports`` counts voltage-source and explicitly requested rational-network
   port outputs in ``ports``; it does not include ``tls``, ``frills`` or
   ``eigenmode_ports``.
@@ -45,6 +75,44 @@ voltage-source and rational-network ports (``ports``), SAR outputs (``sar``), ra
 absorption outputs (``radiometry``), and KSIR outputs (``ntff``) when
 requested. Eigenmode sources and receivers add ``eigenmode_ports``. Within these are
 further groups for each named or numbered output.
+
+Convergence and recorded time
+-----------------------------
+
+When you enable ``Convergence``, read ``/convergence`` for FDTD or
+``/dgtd/convergence`` for standalone DGTD. The ``reason`` attribute is
+``converged`` when the stopping criteria passed or ``time_window`` when
+the run exhausted its time budget. Compare ``requested_samples`` with
+``completed_samples`` to see how many steps the run saved. The latter
+equals the root ``Iterations`` attribute.
+
+The ``frequencies_Hz`` dataset lists the monitored frequencies.
+Each row of ``time_s``, ``relative_energy`` and
+``consecutive_passes`` describes one check. The field energy dataset is
+``field_energy_J`` in 3D or ``field_energy_J_per_m`` in 2D. The group also
+records the tolerances, check interval and earliest eligible time.
+When you set ``dft_tolerance``, the solver also stores
+``relative_dft_change`` and displays it as a fraction. The terminal
+reports ``relative_energy`` as :math:`10\log_{10}(E/E_\mathrm{peak})` in dB.
+The HDF5 file retains the linear energy ratio at every check.
+
+For a Yee run with :math:`N` completed steps, the last check follows
+the field update at :math:`N\Delta t`. The last electric receiver sample
+precedes that update at :math:`(N-1)\Delta t`. Use ``SampleInterval`` and
+``TimeSampleOffset`` on each receiver dataset to reconstruct its time axis.
+The receiver and scalar excitation arrays contain exactly :math:`N` samples.
+``SourceStartTime`` and ``SourceStopTime`` describe the configured source gate,
+which can extend beyond the recorded samples. A resistive source can
+therefore have a nonzero final half-step after early stopping. A fixed
+window ending at the last recorded electric sample cuts off this half-step.
+Hard voltage and network ports use :math:`N` samples. Resistive voltage ports use :math:`N-1` because
+they average adjacent electric samples. Each port's ``frequency`` dataset
+reflects its actual trace length.
+
+Each shot can stop at a different time, including with ``geometry_fixed=True``.
+The ``outputfiles_merge`` utility requires equal sample counts and time steps
+across shots. Use a fixed time window without early stopping when a scan
+must produce a rectangular array of traces.
 
 .. _sar-output:
 
@@ -152,10 +220,18 @@ cell centre remains separate from this directional loss calculation.
 Because a finite transient spectrum is not itself a continuous-wave
 excitation, waveform normalisation divides the field DFT by the DFT of the
 selected source waveform and multiplies it by ``TargetAmplitude``. Exactly
-one active source may use that waveform. For a Hertzian electric dipole,
-``current_moment`` divides by the product of waveform spectrum and source-edge
-length, so ``TargetAmplitude`` is :math:`I\ell` in A m. For a discrete plane
-wave, the source waveform is the incident electric-field magnitude in V/m.
+one active source may use that waveform. ``SourceQuantity`` and
+``TargetAmplitudeUnits`` identify the input quantity and its units.
+
+A 3D Hertzian dipole on a Yee grid or a standalone DGTD domain with
+``Discretisation`` takes current in A. To normalise to a current moment
+:math:`I\ell` in A m, use ``normalisation="current_moment"``. The reference
+spectrum then includes the edge length ``SourceLength`` along the dipole.
+A dipole inside a DGTD subgrid or a standalone DGTD domain without
+``Discretisation`` already takes the moment in A m. The two normalisations
+give the same result for that source.
+
+For a discrete plane wave, the source waveform is the incident electric-field magnitude in V/m.
 It can either be used directly or converted to an incident power flux using
 
 .. math::
@@ -184,6 +260,13 @@ phase-rounding errors at spectral notches; it does not make normalisation by
 an arbitrarily weak source spectrum reliable. The source-support cutoff and
 validity masks still apply, and the transform output retains the configured
 complex precision.
+
+For a Yee electric dipole, a finite-resistance voltage source or a network
+terminal, the current or generator samples fall halfway between electric
+field samples. Both the source phase and the temporal window use these
+midpoints. A record of N electric fields contains N−1 current intervals.
+This also applies to a DGTD subgrid illuminated by a Yee source.
+
 Source and port normalisation are resolved across the complete model rather
 than only the grid containing the SAR output. Consequently, a source on the
 main grid can illuminate and normalise tagged tissue sampled at every fine
@@ -233,12 +316,17 @@ The TMz and TEz cell collocation, local SAR, and absorbed power per unit
 length are compared with exact lossy-cylinder series in
 :ref:`sar-2d-cylinder-validation`.
 
+.. _sar-cube-output:
+
+Cubical SAR averaging
+~~~~~~~~~~~~~~~~~~~~~
+
 Spatial averaging is not performed by default. This keeps the application-
 neutral local quantities available without imposing a bioelectromagnetic
 1 g/10 g convention or its potentially substantial post-processing cost.
 When one or more target masses are explicitly requested, the output also
 writes ``spatial_average/<mass>g``. The standard 1 g and 10 g outputs are
-requested with ``averaging_masses=(0.001, 0.01)``. They use the two-step
+requested with ``averaging_masses=(0.001, 0.01)``. FDTD uses the two-step
 cubical mass-averaging procedure of IEC/IEEE 62704-1 [IEEE62704-1]_: first a
 cube is expanded symmetrically about each tissue voxel; remaining boundary
 voxels are then evaluated with six face-centred cubes. During centred-cube
@@ -262,10 +350,34 @@ Status values are 0 invalid/background, 1 unused boundary, 2 covered by a
 valid centred cube, and 3 a valid centred-cube location. Orientation 7 is a
 centred cube and 1--6 identify the face-centred directions.
 
-The density-, tag-, and grid-dependent averaging-cube geometry is constructed
-once for each requested mass and reused for every frequency. The compiled
-OpenMP implementation therefore avoids repeating the expensive target-mass
-search for a frequency sweep.
+Standalone DGTD and DGTD subgrids place cubes at tetrahedron vertices,
+mapped edge midpoints and element barycentres. A solid rectangular
+selection also supplies its centre and the centres of its six faces.
+These positions determine where to search. The mass and power come
+from intersecting the cube with the selected elements, including the
+field variation within each cut element.
+
+A centred DGTD cube must reach the target mass, touch tissue on all six
+faces and contain at most 10% background by volume. Positions inside a
+valid centred cube that have no centred cube of their own inherit the
+largest covering value. At each remaining position, gprMax tries six
+face-centred cubes. It keeps the largest SAR among candidates within
+5% of the smallest eligible volume. All solvers reuse the cube geometry
+across frequencies. FDTD and DGTD can find different peaks because
+their search positions and coverage tests differ.
+
+In each DGTD mass group, ``position`` stores the search coordinates in
+metres, one row per position with columns x, y, z. The arrays ``sar``,
+``status``, ``averaging_mass``, ``averaging_volume`` and ``orientation``
+have axes frequency and position. Orientation 0 means the position has
+no cube of its own. Orientations 1--6 identify the starting face in
+the order -x, +x, -y, +y, -z, +z. For each frequency, ``peak_cell`` is
+the zero-based row in ``position`` and ``peak_position`` gives those
+coordinates in metres. For a face-centred cube this is the centre of
+the starting face. A missing peak has index -1 and NaN coordinates.
+The parent group's ``cell_indices`` still identify tetrahedra.
+The :ref:`12 ns tissue phantom example <sar-phantom>` compares the
+three solvers' peaks and averages over the same physical cubes.
 
 Spatial 1 g/10 g averaging is currently restricted to 3-D models. A reduced
 2-D field solution is invariant, so such an average would require a deliberate
@@ -333,6 +445,9 @@ one. It is optional, not a correction for an insufficiently long simulation.
 
 ``incident_power`` and ``accepted_power`` normalisation require
 ``window='rectangular'`` because the native port spectra are untapered.
+For a terminal feed the reference peak includes its stored incident
+spectrum, even for a request at a single frequency. A weak bin can
+therefore fall below ``source_floor_db`` when requested on its own.
 Other windows are rejected before time stepping. The HDF5 output records
 ``Window`` and, for ``hann_end``, ``WindowTaperFraction=0.2``. Existing full
 Hann weights and rectangular results are unchanged. This restriction and
@@ -477,17 +592,18 @@ principal datasets are:
 
 Both matrices use axis order
 ``S[frequency, output_port, input_port]``. The ``Complete`` attribute states
-whether every input-port column is present. A restarted study loads compatible
-columns from an existing aggregate file and replaces the newly evaluated
-columns; an incompatible existing file is rejected rather than mixed with new
-results.
+whether every input-port column is present. Voltage and eigenmode studies
+store a versioned ``StudyIdentity`` attribute in the aggregate. A restart
+checks it before reusing any column. If the identity is missing or differs,
+run the full study from case 1 or use a new output prefix.
+See :doc:`studies` for the compatibility checks.
 
 Every eigenmode-study case instead contains
 ``study/eigenmode_response``. ``InputPort`` and ``InputMode`` identify the
 nominal incident modal channel. ``incident`` and ``outgoing`` contain the
 complete measured modal vectors for that run, ordered by ``channel_ports``
 and ``channel_modes``; ``power_wave_valid`` and ``coefficient_valid_wave`` are their
-validity masks. ``S_column`` is the single-source-normalized per-run
+validity masks. ``S_column`` is the single-source-normalised per-run
 diagnostic retained alongside those raw waves. It is not the authoritative
 column when passive ports have residual incident waves.
 
@@ -561,10 +677,10 @@ When an array codebook is attached, the same aggregate may also contain:
             maximum_phi
             valid
 
-The embedded fields have units of range-normalized field per square root watt
+The embedded fields have units of range-normalised field per square root watt
 of incident modal power. The requested-direction and full-sphere arrays retain
 complex fields, rather than per-channel directivity or power, so coherent
-cross terms are included when a state is synthesized. The sphere ``weights``
+cross terms are included when a state is synthesised. The sphere ``weights``
 integrate radiation intensity over solid angle. ``valid`` is false wherever
 an active input does not have a physical propagating power-wave S coefficient;
 such bins are stored as NaN for power-derived state results.
@@ -598,6 +714,10 @@ text when it came from a JSON file.
                 outgoing
                 power_wave_valid
                 coefficient_valid_wave
+        dgtd/ [standalone mesh and solver settings or coupled region data]
+            <id>/ [one group per region for multiple DGTD subgrids]
+        volume_dft/ [standalone DGTD volume monitors]
+            volume1/
         rxs/
             rx1/
                 Name
@@ -699,14 +819,17 @@ text when it came from a JSON file.
 
 Within each individual ``rx`` group are the following attributes:
 
-* ``Name`` is the name of the receiver if specified. Otherwise 'Rx(x,y,z)', where x,y,z is the position of the receiver, is used.
+* ``Name`` is the supplied receiver name. Generated names use the
+  lattice indices ``Rx(x,y,z)`` on Yee grids and the receiver number
+  ``RxN`` on DGTD meshes.
 * ``Position`` is the x, y, z position (in metres) of the receiver in the model.
-* ``GridPosition`` is the integer x, y, z position of the receiver on its
-  owning grid.
+* ``GridPosition`` is the integer x, y, z position on the owning Yee grid.
+  DGTD receivers use physical coordinates and record ``ReceiverTrace``
+  and ``InPML``.
 * ``BuildIndex`` is the zero-based public construction ordinal within this
   grid. For ordinary solver output, ``rxN`` has ``BuildIndex=N-1``.
 * ``NameKind`` distinguishes a user label (``user``) from an automatically
-  generated coordinate label (``generated``).
+  generated label (``generated``).
 
 .. _receiver-numbering:
 
@@ -744,7 +867,7 @@ matching construction layout/index also supports generated or duplicate names.
 For generated names in the same layout, the ordinal takes precedence over
 coordinates embedded in the name, which may change during a scan. Ambiguous
 matches fail (Marimo skips the trace with a warning). Legacy single-receiver
-files without labels remain supported; unlabeled or duplicate-labeled legacy
+files without labels remain supported; unlabelled or duplicate-labelled legacy
 multi-receiver files require explicit, verified per-file selections rather
 than an inferred mapping. Positions may move and are kept with their samples.
 
@@ -810,19 +933,21 @@ Within each individual ``rx`` group can be the following datasets:
 * ``Hx`` is an array containing the time history (for the model time window) of the values of the x component of the magnetic field at that receiver position.
 * ``Hy`` is an array containing the time history (for the model time window) of the values of the y component of the magnetic field at that receiver position.
 * ``Hz`` is an array containing the time history (for the model time window) of the values of the z component of the magnetic field at that receiver position.
-* ``Ix`` is an optional array containing the time history (for the model time window) of the values of the x component of current (calculated around a single cell loop) at that receiver position.
-* ``Iy`` is an optional array containing the time history (for the model time window) of the values of the y component of current (calculated around a single cell loop) at that receiver position.
-* ``Iz`` is an optional array containing the time history (for the model time window) of the values of the z component of current (calculated around a single cell loop) at that receiver position.
+* ``Ix``, ``Iy`` and ``Iz`` are optional loop-current histories in amperes.
+  Each Yee contour spans one cell. DGTD reports the physical widths in
+  ``CurrentLoopWidths_m`` on the receiver and the individual centre in
+  ``CurrentLoopCenter_m`` on each current dataset.
 
 Every receiver component dataset has ``SampleInterval``, ``TimeSampleOffset``,
-and ``Quantity`` attributes. Electric fields have ``TimeSampleOffset=0`` and
-represent :math:`E^n`. Magnetic fields and magnetic-loop currents have
-``TimeSampleOffset=-\Delta t/2`` and represent :math:`H^{n-1/2}` at stored
-sample index :math:`n`. These explicit physical times are important when
-combining electric and magnetic quantities or deconvolving a source.
-Receivers are observed before each field update. Sample zero is the initial
-state: magnetic fields are zero, but an active zero-resistance voltage source
-can prescribe a nonzero electric field at its edge before this observation.
+``Units`` and ``Quantity`` attributes. At stored sample index :math:`n` the
+electric field represents :math:`E^n`. Yee magnetic fields and loop currents
+use :math:`H^{n-1/2}`, so their offset is :math:`-\Delta t/2`. DGTD samples
+all three quantities with zero offset. Use these times when combining
+electric and magnetic quantities or deconvolving a source.
+
+Yee receivers are observed before each field update. At sample zero
+the magnetic fields are zero. An active zero-resistance voltage source
+can already prescribe a nonzero electric field at its edge.
 
 Within each individual ``src`` group are the following attributes:
 
@@ -855,6 +980,15 @@ This timing-aware source schema is used by the
 :ref:`impulse-response waveform-synthesis toolbox <impulse_response>`, the
 :ref:`SFCW toolbox <sfcw>`, and the :ref:`FMCW toolbox <fmcw>`, and is also
 available for other file-based deconvolution and post-processing.
+
+For DGTD lumped ports, check the placement and sign convention in
+:ref:`dgtd-terminal-geometry`. A 3D regularized line records
+``FeedRadius`` and ``FeedSupportRadius`` separately. ``FeedCompensation``
+identifies the terminal voltage calculation. A named volume records
+``GapVolumeGroup``. A fitted sheet records ``GapSheetGroup``, ``FeedWidth``,
+``FeedSheetArea`` and ``FeedFlux``. Use ``ReferenceImpedance`` for
+power waves. See :ref:`dgtd-terminal-geometry` for the full list.
+
 
 Within each individual ``tl`` group are the following attributes:
 
@@ -937,6 +1071,100 @@ Within each individual ``frill`` group are the following datasets:
   ``incident_relative_dB``/``cells_per_minimum_wavelength`` diagnostics have
   the same meaning as the corresponding ``tl`` datasets.
 
+Merging B-scans across an impedance sheet
+-----------------------------------------
+
+When a Yee receiver moves onto or off a sheet, ``outputfiles_merge``
+keeps its primary field in the usual ``(samples, runs)`` matrix.
+If any run recorded additional sides, follow the primary dataset's
+``ExtraTraces`` attribute to a ``(samples, runs, extra sides)`` array.
+Both datasets follow the same receiver identity and run order, even if
+the receiver number changes between input files.
+
+Use the primary ``RegionMask`` for each run and the additional
+``RegionMasks`` for each run and side. See :ref:`impedance-split-output`
+for the physical meaning of the bits. A zero primary mask means that
+the run has no split at this receiver. An absent extra side has mask
+zero and NaN samples. Check ``trace_metadata/rxs/rxN/Recorded`` to
+distinguish a muted receiver from an ordinary recording.
+
+.. code-block:: python
+
+    import h5py
+
+    with h5py.File("scan.h5") as scan:
+        field = scan["rxs/rx1/Ez"]
+        if "ExtraTraces" in field.attrs:
+            extra = scan[field.attrs["ExtraTraces"]]
+            for run, masks in enumerate(extra.attrs["RegionMasks"]):
+                for side, mask in enumerate(masks):
+                    if mask:
+                        samples = extra[:, run, side]
+
+.. _dgtd-bscan-merge:
+
+Merging B-scans with DGTD
+-------------------------
+
+Run ``outputfiles_merge`` on the numbered HDF5 files from a standalone
+or coupled DGTD scan. This works in 3D and in 2D TM or TE. By default the
+utility keeps the original A-scans. Each column in a merged trace represents
+one input file. The merger preserves real receiver time histories and
+terminal ``Vtotal`` traces. It leaves mesh arrays, final fields, spectra,
+NTFF results and study data in the original files. If a DGTD input contains
+any dataset outside the copied traces, ``--remove-files`` or
+``removefiles=True`` raises an error before replacing the destination or
+deleting any input.
+
+For the :ref:`coupled scan <dgtd-coupled-scan>`, the following reads both
+the native probe and the Yee probe.
+
+.. code-block:: python
+
+    from gprMax.toolboxes.Utilities.outputfiles_merge import get_output_data, merge_files
+
+    path = merge_files(["scan1.h5", "scan2.h5", "scan3.h5"])
+    inner, dt, t0 = get_output_data(path, 1, "Ez", grid_path="/dgtd", return_time_offset=True)
+    outer, host_dt, host_t0 = get_output_data(path, 1, "Ez", return_time_offset=True)
+
+Standalone receiver histories and Yee histories use ``/rxs``.
+A single DGTD subgrid uses ``/dgtd/rxs``. With
+:ref:`several subgrids <dgtd-multiple-subgrids>`, use ``/dgtd/<id>/rxs`` and
+pass the subgrid path, for example ``grid_path="/dgtd/near"``. Each subgrid
+has its own integration step and trace metadata. A scan can record
+receivers on any subset of the grids. Terminal voltages use the corresponding ``ports`` or
+``tls`` paths, for example ``grid_path="/dgtd", trace_group="tls/tl1"``
+with ``rxcomponent="Vtotal"``.
+
+Sample ``i`` has time ``t0 + i * dt`` in seconds. Use each trace's
+``SampleInterval`` and ``TimeSampleOffset``. DGTD electric and magnetic
+probes share the same time origin. Yee magnetic fields can have a
+half-step offset. The merger checks that each trace has the same clock
+across shots and preserves its offset. A raw coupled file stores the fine
+solver step in each subgrid group's ``dt`` attribute. Its probes and terminals
+use ``host_dt``. In the merged file the group's ``dt`` gives this
+output interval.
+
+When a B-scan includes timed runs, ``/trace_metadata/time_loop_seconds``
+stores one solver duration per column in input order. A missing duration
+appears as NaN. The merged file has no single run time at the root.
+
+The ``trace_metadata`` group under each grid records the ordered filenames
+and ``rxs/rxN/Position`` in metres for every shot. Under
+``/dgtd/trace_metadata``, ``point_sources/srcN/Position`` and
+``line_sources/srcN/Position`` give native source coordinates for 3D and
+2D respectively, including standalone runs. Coupled scans record
+``interface_matching_requested``, ``interface_matching``,
+``interface_matching_reason`` and ``integration_dt`` per shot.
+Automatic matching can select a different profile or fine step as
+the source moves. For ``auto-scan``, ``interface_matching`` records
+the common profile and ``interface_matching_per_shot`` records each
+shot's individual choice. ``interface_matching_limiting_shot`` identifies
+the shot that constrained the common choice. When clearance data are
+available, ``interface_matching_nearest_source`` names the closest Yee
+source and ``interface_matching_clear_rows`` gives its clearance. An
+empty name and a value of -1 mark shots without a source in these columns.
+
 .. _tl-port-output:
 
 Transmission-line S11 and impedance output
@@ -962,11 +1190,10 @@ approaches zero. The independently de-embedded current result remains in
 checked. Algebraically undefined open- or short-circuit quantities are stored
 as complex NaNs and identified by their validity masks.
 
-The stored spectrum uses the native resolution :math:`\Delta f=1/T` and is
-capped automatically at the lambda/10 mesh limit of the most restrictive
-material in the model. The original ``Vinc``, ``Iinc``, ``Vtotal``, and
-``Itotal`` histories remain available for users who need to reprocess a wider
-research band.
+The port retains all non-negative FFT bins at the native resolution
+:math:`\Delta f=1/T`. The ``mesh_valid`` mask marks bins that meet the
+requested spatial resolution. A coarse mesh produces a warning in the
+excited band. Check sensitivity to mesh refinement at those frequencies.
 
 For example, the valid S11 and impedance bins can be read directly:
 
@@ -1030,8 +1257,8 @@ histories satisfy
 
     V_\mathrm{ab}=2V_\mathrm{inc}-Z_0 I_\mathrm{tot}.
 
-Set ``spectrum_limit`` directly on the magnetic-frill source when a limit
-other than the default lambda/10 band is required.
+Set ``spectrum_limit`` on the magnetic-frill source to change the
+warning threshold from its default of ten cells per wavelength.
 
 .. _network-port-output:
 
@@ -1195,12 +1422,13 @@ The principal datasets are:
 * ``incident_relative_dB`` and ``cells_per_minimum_wavelength``: diagnostics
   behind the masks.
 
-The normal output is capped by the requested cells-per-wavelength criterion.
-With ``spectrum_limit='nyquist'``, all native non-negative bins are retained
-for research, including finite values outside the recommended band, while the
-validity masks and lambda/10 advisory ceiling remain present. Algebraically
-undefined values are stored as complex NaNs; finite invalid values are not
-silently clipped.
+All port spectra retain the full non-negative FFT axis. A false
+``mesh_valid`` flag indicates a coarse mesh at that frequency.
+``MeshFrequencyLimit`` gives the last bin before the first shortfall.
+The solver warns about coarse sampling in the excited band unless
+``spectrum_limit='nyquist'`` is set. The mesh flag is independent of
+``valid_S11``, ``valid_Zin`` and ``valid_Yin``. Undefined ratios are
+stored as complex NaNs.
 
 The frequency dataset and validity mask can be plotted directly:
 
@@ -1237,22 +1465,32 @@ magnetic-frill port groups, including ports owned by subgrids. Multiple
 Eigenmode-port and S-parameter output
 -------------------------------------
 
-Each explicitly numbered main-grid eigenmode source or receiver is stored
+**Choose the port group.** The main Yee grid and a standalone DGTD
+domain both write ``/eigenmode_ports/portN``. In a DGTD subgrid, look
+under the subgrid's ``/dgtd`` or ``/dgtd/<id>`` group. A DGTD port records
+``tracking_frequency``, ``tracking_overlap``, ``beta_rad_per_m`` and
+``incident_valid``. See :ref:`dgtd-eigenmode-port` for the fitted aperture
+and its diagnostics.
+
+**Yee ports.** The following datasets describe the FDTD solver. For a
+worked example of the ``mode_tracking`` group, see
+:ref:`tracking-hdf5-results`. Each numbered main-grid port is stored
 below ``/eigenmode_ports/portN``. A direct port owned by an HSG subgrid is
 stored below ``/subgrids/<subgrid ID>/eigenmode_ports/portN`` and uses that
 grid's fine ``dx_dy_dz``, ``dt``, and iteration count. ``frequency`` contains
 the direct-DFT bins.
 ``incident`` and ``outgoing`` have shape ``(nmodes, nfrequencies)``, with
-rows ordered by the one-based ``ModeIndices`` attribute. With exactly one
-active channel, ``S`` is the outgoing coefficient divided by that source-mode
-incident coefficient, so the source group contains modal S11 and other groups
-contain S21, S31, and modal-conversion terms.
+rows ordered by the one-based ``ModeIndices`` attribute. With one isolated
+modal drive, ``S`` is the outgoing coefficient divided by the incident
+coefficient of the driven mode. For a drive on port 1, mode 1, the mode 1
+rows at ports 1 and 2 give S11 and S21 respectively.
 
-Each mode has two audited anchor banks. ``anchor_mode_valid`` selects the
-propagating, one-watt profiles used by TF/SF source synthesis and real-power
-normalization. ``anchor_mode_reference_valid`` selects the successfully
+**Anchor frequencies.** Each mode has two sets of reference fields.
+``anchor_mode_valid`` selects the propagating profiles used by TF/SF
+source synthesis and real-power normalisation. Their reference power is
+1 W in 3D or 1 W/m in 2D. ``anchor_mode_reference_valid`` selects the successfully
 tracked profiles used only by modal monitoring and can include evanescent
-anchors. For generalized-only bins, the applicable contiguous evanescent
+anchors. For generalised-only bins, the applicable contiguous evanescent
 reference run is converted to a common E/H-balanced scale before its E, H,
 and effective index are interpolated with matching branch-local weights.
 Propagating and evanescent anchors are never mixed across cutoff, and
@@ -1287,7 +1525,8 @@ contain those aligned quantities. The recorded transformation convention is
 ``aligned fields = raw fields @ transform``.
 See :ref:`eigenmode-degenerate-theory` for their definitions and thresholds.
 
-The complex ``electric_cross_power_matrix`` and Hermitian ``power_matrix``
+**Power and validity masks.** The complex ``electric_cross_power_matrix``
+and Hermitian ``power_matrix``
 both have shape
 ``(nfrequencies, nmodes, nmodes)``. For a modal coefficient vector
 :math:`c`, its spectral power is
@@ -1297,7 +1536,7 @@ both have shape
     P(c)=\operatorname{Re}\{c^\mathrm{H}Wc\}.
 
 This full quadratic form is required when finite-grid modal profiles are not
-exactly orthogonal. The incident and outgoing arrays are generalized modal
+exactly orthogonal. The incident and outgoing arrays are generalised modal
 travelling-wave coefficients; an individual coefficient magnitude squared is
 not an additive power when ``power_matrix`` is non-diagonal. The electric
 cross-power matrix is retained to reconstruct total-field flux in lossy
@@ -1308,33 +1547,37 @@ has the same shape and records forward real-power support.
 the first marks conditioned incident/outgoing coefficients, and the second
 also requires physical power-wave support and a usable power matrix.
 
-Single-source scattering output includes ``S``, ``coefficient_valid_S``, and
+**Scattering data.** For one isolated drive, the output includes
+``S``, ``coefficient_valid_S``, and
 ``power_wave_valid_S``, all with shape ``(mode, frequency)``. Ratio masks
 additionally require a usable incident denominator above the -60 dB spectrum
 floor. Below-cutoff coefficients may pass ``coefficient_valid_S`` while
 failing ``power_wave_valid_S``; their squared magnitudes are not power
 fractions.
 
-A run with one eigenmode source also writes
+The same run also writes
 ``<output>_sparameters.csv`` with one row per frequency, destination port,
 and destination mode. For a source in a subgrid the filename is
 ``<output>_<subgrid ID>_sparameters.csv``. Ports in different owning grids are
 finalised independently and do not form one cross-grid S matrix.
 
-When every eigenmode port has a passive virtual waveguide and no
+When every FDTD eigenmode port has a passive matched guide and no
 ``EigenmodeExcitation`` is defined, the same HDF5 groups contain the raw
 ``incident`` and ``outgoing`` modal spectra. No ``S`` datasets or
 ``<output>_sparameters.csv`` file are written because there is no active
-incident spectrum by which to normalize them.
+incident spectrum by which to normalise them.
 
-When two or more modal channels are excited simultaneously, the groups also
+With simultaneous modal drives, or a modal drive on the Yee grid and
+an active source in a DGTD subgrid, the groups
 contain the raw ``incident`` and ``outgoing`` spectra and have
 ``ResponseType=driven``. Source groups record ``ExcitationModes``,
 ``DriveAmplitudes``, ``DrivePowers``, ``DrivePhasesDegrees``, ``DriveDelays``,
 and ``DriveWaveformIDs``. Ordinary ``S`` datasets are not written because the
 response is not an independently excited S-matrix column. Driven rows instead
-store ``active_S=b_i/a_i``, ``coefficient_valid_active_S``, and
-``power_wave_valid_active_S``; ``<output>_active_sparameters.csv`` contains the
+store ``active_S=b_i/a_i``, ``coefficient_valid_active_S`` and
+``power_wave_valid_active_S``. Use ``active_S_driven`` to identify these
+rows. Undriven entries in ``active_S`` are NaN.
+``<output>_active_sparameters.csv`` contains the
 same driven-state reflection data and drive weights. Use an
 ``EigenmodeStudy`` for the complete state-independent matrix.
 
@@ -1443,10 +1686,13 @@ ranks; it does not change field normalisation or array ordering.
                     terminal_current_per_port
                     incident_power_per_port
                     accepted_power_per_port
+                    mesh_valid_per_port
+                    terminal_valid_per_port
                     incident_power
                     accepted_power
                     reflected_power
                     incident_relative_db
+                    source_valid
                     mesh_valid
                     terminal_valid
                     gain_valid
@@ -1484,7 +1730,7 @@ coordinates, and the complex relative permittivity and permeability evaluated
 at every transform frequency. The transform-level scalar ``wave_speed`` and
 ``impedance`` are collection metadata for the positive-axis exterior; the
 far-field group uses the appropriate observation half-space for every
-direction. Its normalization attribute is therefore
+direction. Its normalisation attribute is therefore
 ``r * exp(+j*k_observation_halfspace*r) * field``.
 
 For a PEC-backed stack, ``termination`` records ``kind=pec``, its
@@ -1502,12 +1748,12 @@ gprMax real precision.
 The ``time_far_field`` group is produced by ``#ntff_time_far_field`` or its
 array form, or by the corresponding direct layered-time commands. The
 homogeneous form records ``formulation=equivalent_current_1997`` and the
-normalization ``r * field at reduced time t - r/c``. A direct layered result
+normalisation ``r * field at reduced time t - r/c``. A direct layered result
 records ``formulation=planar_layered_equivalent_current_time``, its transform
 and background IDs, path tolerance and safety limit, resolved lossless stack,
 observation-half-space properties, retained impulse counts, and the summed
 absolute amplitudes of paths discarded at the configured threshold. Its
-normalization is ``r * field at reduced time t - r/c_observation``.
+normalisation is ``r * field at reduced time t - r/c_observation``.
 The last axis of both impulse datasets is labelled by its ``response_order``
 attribute as ``Vi_e, Vv_e, Vi_h, Vv_h``.
 
@@ -1608,7 +1854,7 @@ With an ``#ntff_antenna_ports`` association, ``exterior_efficiency`` stores
     \qquad
     \eta_{\mathrm{realized},r}=\frac{P_r}{P_\mathrm{inc}},
 
-and the maximum gain and realized gain in each exterior:
+and the maximum gain and realised gain in each exterior:
 
 .. math::
 
@@ -1621,14 +1867,15 @@ The coupling-efficiency names distinguish these regional quantities from the
 total radiation and total efficiencies. The corresponding validity masks use
 the same mesh, terminal, incident-spectrum, and positive-power checks as the
 ordinary gain outputs. Summing the two accepted coupling efficiencies gives
-``radiation_efficiency``; summing the two realized coupling efficiencies gives
+``radiation_efficiency``; summing the two realised coupling efficiencies gives
 ``total_efficiency`` wherever those quantities are valid.
 
 For a ``#ksir_antenna_ports`` or ``#ntff_antenna_ports`` association, per-port
 powers have shape ``(nports, nfrequencies)``. Total powers and all validity
-masks have shape ``(nfrequencies,)``. Eigenmode ports can normalize either a
-closed KSIR or equivalent-current transform. KSIR rejects an open surface,
-regardless of source type. Here ``nfrequencies`` is the transform frequency
+masks have shape ``(nfrequencies,)``. For Yee eigenmode ports, use
+``#ntff_antenna_ports`` with the equivalent-current transform. DGTD
+eigenmode ports also support gain from a closed KSIR surface. KSIR
+requires all six faces. Here ``nfrequencies`` is the transform frequency
 count: when the eigenmode DFT grid is denser, the per-port modal arrays in the
 far-field ``port_power`` group contain only the matching transform subset. The
 complete modal grid remains in the top-level eigenmode-port group.
@@ -1668,11 +1915,11 @@ derived power can be checked independently. For modal ports those terminal
 arrays and reference impedance are NaN because no artificial voltage/current
 equivalent is introduced; ``representations`` identifies them as
 ``modal_power_waves`` (the retained schema identifier), and ``modal_ports``
-retains the generalized modal amplitudes, electric cross-power matrix, and
+retains the generalised modal amplitudes, electric cross-power matrix, and
 Hermitian forward-wave power matrix. Where the real-power masks are true,
 modal amplitudes have units ``sqrt(W) s`` and their dimensionless quadratic
 matrices produce ``W s**2`` spectral power. A finite coefficient outside that
-mask is a generalized reference-basis amplitude only; its magnitude squared
+mask is a generalised reference-basis amplitude only; its magnitude squared
 is not power. A zero-amplitude
 conventional source remains a terminated port with zero incident voltage; its
 terminal voltage/current and signed accepted power can still be non-zero
@@ -1685,14 +1932,19 @@ with the spatial step, time step, and trace length of the grid that owns it.
 ``terminal_valid`` is also the combined modal-power validity
 mask when a modal port is present. The validity datasets should always be
 applied before plotting. The default
-gain bandwidth includes frequencies whose total incident spectrum is within
-``40 dB`` of its peak and for which the mesh and port reconstruction are
-valid. Invalid derived results are stored as ``NaN`` rather than a plausible
-but ill-conditioned value.
+gain bandwidth includes frequencies where the total incident power is
+within ``40 dB`` of the reference peak and the port reconstruction
+is valid. The reference is the larger of the peak total incident power
+at the requested frequencies and the highest incident power in any
+driven terminal's stored spectrum. Passive loads supply no incident power.
+This keeps a weak frequency from setting its own reference when requested
+alone. Check ``terminal_valid_per_port`` to identify a failed reconstruction.
+``mesh_valid_per_port`` flags coarse sampling without suppressing gain.
+Invalid derived results are stored as ``NaN``.
 
 When requested, ``far_field/<output_id>/fields/rcs`` contains real, linear
 bistatic radar cross section in square metres. It is not stored in dBsm. For
-the range-normalized scattered electric field
+the range-normalised scattered electric field
 :math:`F_\mathrm{s}=r\exp(+jkr)E_\mathrm{s}`, gprMax calculates
 
 .. math::
@@ -1710,6 +1962,32 @@ plane-wave amplitude and its configured start and stop times. A zero incident
 spectrum produces ``NaN`` RCS. Very small incident values are mathematically
 non-zero but can give unreliable results, so the requested frequencies should
 remain within the useful excitation bandwidth.
+
+To suppress weak illumination, set ``rcs_incident_floor_db`` on either
+``NTFFFrequencyTransform`` or ``KSIRFrequencyTransform`` in Python.
+For example, the following transform rejects frequencies whose incident
+power falls more than 40 dB below its peak.
+
+.. code-block:: python
+
+    scene.add(gprMax.NTFFFrequencyTransform(
+        "box", "band", [4e9, 5e9, 6e9], rcs_incident_floor_db=-40
+    ))
+
+The cutoff must be finite and at most zero. Each transform compares its
+frequencies with the peak of the full windowed incident spectrum, including
+when you request just one frequency. The Yee solver retains three electric
+samples per step at one incident reference point for this check. It uses
+a fourfold zero-padded FFT and includes the requested frequency bins when
+finding the peak. If the run stops early, only completed samples contribute.
+Omitting the option preserves the Yee nonzero-power test. DGTD uses its
+solver setting, which defaults to −40 dB.
+
+With a cutoff, the frequency group stores ``incident_relative_power_db`` and
+the Boolean array ``rcs_valid``, plus attributes ``rcs_incident_floor_db`` and
+``incident_peak_spectral_power``. An RCS far-field group links to the same
+validity array. Invalid bins have ``NaN`` RCS in every direction. The cutoff
+leaves complex scattered fields and antenna gain unchanged.
 
 When a frequency transform is associated with a plane wave, its
 ``plane_wave`` subgroup stores the source index, TFSF corners, waveform and
@@ -1784,7 +2062,7 @@ NTFF surfaces must strictly enclose every impressed source. For plane-wave
 scattering models, the associated total-field/scattered-field box must be
 strictly enclosed by the NTFF surface. The integration surface then samples
 the scattered-field region outside the TFSF box, while the associated
-numerical plane wave supplies the incident-field normalization used for RCS.
+numerical plane wave supplies the incident-field normalisation used for RCS.
 Sources and scatterers may reside on an HSG subgrid enclosed by these
 main-grid surfaces. Neither an NTFF surface nor a TFSF correction surface may
 touch or cut the HSG outer coupling surface; an overlapping surface must
@@ -1798,8 +2076,9 @@ strictly enclose the complete subgrid coupling region.
 Surface-impedance reproducibility metadata
 ------------------------------------------
 
-Every output file containing a surface definition has a root group
-``/surface_impedance_models``. Its attributes are:
+The Yee solver writes ``/surface_impedance_models`` when the grid has
+registered surface definitions. Standalone DGTD uses a separate writer.
+The Yee group records the following attributes.
 
 * ``SchemaVersion = 3``;
 * ``TimeConvention = exp(+j*omega*t)``;
@@ -1809,6 +2088,10 @@ Every output file containing a surface definition has a root group
 * ``Units = SI``;
 * ``FDTDTimeStep``.
 
+For FDTD, ``SheetFaceCount`` counts the explicitly stored sheet faces.
+``ExtraElectricSamples`` and ``ExtraMagneticSamples`` give the additional
+field degrees of freedom. They are independent of how many probes you request.
+
 Each definition appears as ``model1``, ``model2``, and so on, in definition
 order. A model group stores ``ID``, ``ModelHashSHA256``, ``Order``, ``D``, fit
 limits, source kind, conductivity, preset/provenance, requested and selected
@@ -1817,26 +2100,30 @@ whether the compiled boundary uses it. The continuous ``A``, ``B``, and ``C``
 arrays are datasets. A preset additionally stores reference temperature and
 resistivity.
 
-For every model used by the compiled boundary, ``fdtd_discrete`` stores the
+Check ``UsedByCompiledBoundary`` before reading ``fdtd_discrete``. A law
+used only inside a DGTD subgrid can appear on the Yee host with this
+flag set to false. In that case the host stores only the continuous law.
+
+For every model used by the Yee boundary, ``fdtd_discrete`` stores the
 exact local ``f`` and ``q`` pole vectors and the ``TimeStep``, ``Z0``, and
-``PassivityChecked`` attributes. Together with the continuous realization,
+``PassivityChecked`` attributes. Together with the continuous realisation,
 these reproduce both the in-place FDTD recurrence and the equivalent FDFD
 transfer. A defined but unused model has no discrete subgroup. The model hash
 covers the continuous model and fitting provenance. The current schema does
-not serialize the complete
+not serialise the complete
 sparse geometry/port map, so geometry reproducibility still depends on the
 input model and normal gprMax output metadata.
 
-An eigenmode port additionally stores ``anchor_complex_neff`` below its
-``/eigenmode_ports/portN`` group. Its complex array has shape
-``(anchor frequency, mode)`` and is aligned with the
-``CandidateAnchorFrequencies`` attribute. The associated
-``anchor_mode_valid`` and ``anchor_mode_reference_valid`` datasets identify
-the usable rows. This is the exact FDFD propagation constant bank used for
-broadband interpolation and makes the FDFD attenuation comparison
-reproducible from the output file.
+A Yee eigenmode port stores dimensionless complex phase indices in
+``anchor_complex_neff``. Its axes follow ``CandidateAnchorFrequencies``
+and ``ModeIndices``. The masks ``anchor_mode_valid`` and
+``anchor_mode_reference_valid`` identify usable entries. Where available,
+``anchor_operator_neff`` supplies the operator indices for interpolation.
+For the propagation constants at the requested output frequencies, read
+``beta`` in rad/m. Its axes are ``(frequency, mode)``, the reverse of
+``incident`` and ``outgoing``.
 
-For example, inspect one used realization with:
+For example, inspect one used realisation with:
 
 .. code-block:: python
 
@@ -1853,10 +2140,81 @@ For example, inspect one used realization with:
         q = wall['fdtd_discrete/q'][...]
         Z0 = wall['fdtd_discrete'].attrs['Z0']
 
+.. _impedance-split-output:
+
+Fields on both sides of an impedance boundary
+----------------------------------------------
+
+An opaque sheet can carry independent field values at the same Yee
+coordinate. The same is true of the electric field where impedance
+voxels touch diagonally. FDTD keeps the normal receiver path, such as
+``/rxs/rx1/Ez``, for the primary value. When that channel has additional
+sides, its ``ExtraTraces`` attribute points to a second dataset, such as
+``/impedance_fields/rxs/rx1/Ez``. Its shape is
+``(recorded samples, extra sides)``. Columns share the primary sample
+interval and time offset. No extra channel is allocated for an ordinary
+probe. The convergence test includes all recorded sides.
+
+The extra traces apply to the six electric and magnetic field components.
+Loop currents (``Ix``, ``Iy``, ``Iz``) use the primary magnetic samples.
+For a current contour that crosses a sheet, record the magnetic fields
+individually and select the side facing the contour.
+
+For example, suppose the first receiver in ``model.h5`` records
+``Ez`` on a sheet. Read the primary trace and any additional sides
+at the same coordinate.
+
+.. code-block:: python
+
+   import h5py
+   import numpy as np
+
+   with h5py.File("model.h5") as data:
+       field = data["rxs/rx1/Ez"]
+       if "ExtraTraces" in field.attrs:
+           extra = data[field.attrs["ExtraTraces"]]
+           traces = np.column_stack((field[:], extra[:]))
+           masks = [field.attrs["RegionMask"], *extra.attrs["RegionMasks"]]
+
+Use the masks to identify the physical side at each position.
+
+* For a normal magnetic sample, mask 1 is the lower-coordinate cell and
+  mask 2 the upper one. The lower side is primary.
+* For an electric edge along axis ``a``, take ``b,c`` as the next axes
+  in cyclic x, y, z order. Each mask is the sum of the quadrant bits
+  1, 2, 4 and 8 for signed positions ``(--), (+-), (++), (-+)`` in
+  the b-c plane. The first retained quadrant in that order selects the
+  primary sector. When PEC constrains a sector, its zero value occupies
+  the primary entry. A four-way crossing can have three extra channels.
+* For example, on a sheet normal to x, an Ez receiver with masks 9
+  and 6 measures the negative and positive x sides, respectively.
+
+Snapshots interpolate the trace facing the centre of each output cell.
+If a coarse cell centre lies exactly on a cut, the first incident trace
+wins. Both HDF5 and VTKHDF snapshots also store the requested native
+samples at split positions under ``/impedance_fields/<component>``.
+``GridPosition`` contains the integer x, y, z indices on the original
+Yee grid. ``Side`` is zero for the primary sample and increases locally.
+``RegionMask`` identifies each side, and ``Values`` holds its native
+field before interpolation. The component group's ``Time`` records
+the staggered field time in seconds. The parent group's ``NativeSpacing``
+records the original grid spacing in metres. These additional datasets
+are outside the VTK image, so a standard viewer reads the cell data.
+
 Snapshots
 ---------
 
-Snapshot files contain a snapshot of the electromagnetic field values of a specified volume of the model domain at a specified point in time during the simulation. By default, snapshot files use version 2.2 of the open source `Visualization ToolKit (VTK) <http://www.vtk.org>`_ VTKHDF format. ParaView 5.12 or newer is required to view these files; the gprMax macro has been tested directly with ParaView 6.0.1. ParaView is an open-source, multi-platform data analysis and visualization application available for Linux, macOS, and Windows. You can optionally output snapshot files using the HDF5 format if desired. HDF5 snapshots include ``origin`` (global x, y, z coordinates), ``dx_dy_dz``, ``nx_ny_nz``, ``iteration``, ``time``, and ``magnetic_time`` attributes. ``time`` is the electric-field time :math:`n\Delta t`, and ``magnetic_time`` is the native staggered magnetic-field time :math:`(n-1/2)\Delta t`; no temporal averaging is applied. A snapshot owned by an HSG subgrid uses its fine-grid iteration and time step and is still positioned in this global coordinate frame.
+A snapshot stores fields in a specified volume at one instant. The default
+format is `Visualization ToolKit (VTK) <http://www.vtk.org>`_ VTKHDF 2.2.
+ParaView 5.12 or newer is required to view these files. The gprMax macro
+has been tested directly with ParaView 6.0.1.
+
+HDF5 snapshots include ``origin`` (global x, y, z coordinates), ``dx_dy_dz``,
+``nx_ny_nz``, ``iteration``, ``time`` and ``magnetic_time``. With output interval
+:math:`\Delta t` the electric-field time is :math:`n\Delta t`. Yee snapshots
+keep the staggered magnetic time :math:`(n-1/2)\Delta t`. An HSG subgrid
+uses its fine-grid iteration and time step. In DGTD both fields have
+the same time. A DGTD subgrid uses the Yee host output interval.
 
 A requested real time is rounded to the nearest full electric-field step
 (halfway values round to the earlier step). An integer iteration selects that
@@ -1865,12 +2223,12 @@ state. Valid indices are zero through one less than the owning grid's number
 of iterations. Spatial collocation of the staggered Yee components within a
 snapshot cell is a separate operation and is unchanged by this timing rule.
 
-All main-grid and subgrid snapshots for a model are written into the same
-snapshot directory. If two snapshots resolve to exactly the same filename,
-gprMax issues a warning because the later output will overwrite the earlier
-one. The comparison includes the file extension, so the same base name may be
-used safely for different formats, for example ``fields.h5`` and
-``fields.vtkhdf``.
+The main Yee grid and HSG subgrids share a snapshot directory. If two
+filenames coincide, gprMax warns that the later output will overwrite
+the earlier one. Each :ref:`DGTD subgrid <dgtd-subgrid-output>` writes
+to a separate subdirectory named after its ID. DGTD rejects duplicate
+filenames within the same region. The comparison includes the extension,
+so ``fields.h5`` and ``fields.vtkhdf`` can coexist.
 
 For a reduced 2-D model, a snapshot contains only the genuine invariant-axis
 field plane: index zero for TM and index one for TE. Bounds spanning the full
@@ -1897,7 +2255,7 @@ The following are steps to get started with viewing snapshot files in Paraview:
 
 #. **Open the file** either from the File menu or toolbar. Paraview should recognise the time series based on the file name and load in all the files.
 #. Click the **Apply** button in the Properties panel. You should see an outline of the snapshot volume.
-#. Use the **Coloring** drop down menu to select the field component you want to visual, e.g. **Ex**, **Ey**, **Ez**, **Hx**, **Hy**, **Hz**.
+#. Use the **Coloring** drop down menu to select the field component you want to visualise, e.g. **Ex**, **Ey**, **Ez**, **Hx**, **Hy**, **Hz**.
 #. From the **Representation** drop down menu select **Surface**.
 #. You can step through or play as an animation the time steps using the **time controls** in the toolbar.
 
@@ -1919,9 +2277,8 @@ also contains the integer cell array ``TagID``. VTKHDF field data stores the
 matching ``geometry_tag_ids`` and ``geometry_tag_names`` arrays; ID zero means
 ``untagged``. The tag array records the final voxelised geometry after ordered
 overwrites and is not affected by dielectric smoothing. It is omitted
-entirely for models without tags. Per-cell-edge geometry views do not export
-tags because zero-thickness edge and plate objects do not yet have tag
-semantics.
+entirely for models without tags. Per-edge Yee geometry views omit tags.
+On a Yee grid, zero-thickness edges and plates have no cell volume to tag.
 
 Both normal and fine geometry views contain typed catalogues of active sources
 and receivers. Localised sources and receiver ports are represented by one

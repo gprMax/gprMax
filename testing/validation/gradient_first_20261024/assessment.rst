@@ -178,9 +178,9 @@ pytest's default temporary directory, resolved by selecting a workspace path.
 
 Reproduce from the repository root, selecting a fresh output directory::
 
-   python -m testing.eigenmode_support.identification.gradient_first_investigation --output NEW_DIRECTORY
-   python -m pytest tests/test_gradient_first_investigation.py tests/test_eigenmode_longitudinal.py tests/test_eigenmode_parity_orientation.py tests/test_eigenmode_auto_symmetry.py -q -p no:cacheprovider --basetemp=FRESH_TEMP_DIRECTORY
-   python -m pytest tests/test_eigenmode_resolved_polarization.py -q -p no:cacheprovider --basetemp=ANOTHER_FRESH_TEMP_DIRECTORY
+   python -m testing.eigenmode.identification.gradient_first_investigation --output NEW_DIRECTORY
+   python -m pytest tests/eigenmode/tracking/test_gradient_first_investigation.py tests/eigenmode/tracking/test_eigenmode_longitudinal.py tests/eigenmode/tracking/test_eigenmode_parity_orientation.py tests/eigenmode/tracking/test_eigenmode_auto_symmetry.py -q -p no:cacheprovider --basetemp=FRESH_TEMP_DIRECTORY
+   python -m pytest tests/eigenmode/tracking/test_eigenmode_resolved_polarization.py -q -p no:cacheprovider --basetemp=ANOTHER_FRESH_TEMP_DIRECTORY
 
 Recommended direction
 ---------------------

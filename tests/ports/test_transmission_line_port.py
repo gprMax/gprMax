@@ -113,6 +113,27 @@ def test_discrete_line_current_deembedding_recovers_known_reflection(port_config
     assert result.zin_current[index] == pytest.approx(expected_impedance, abs=1e-10)
 
 
+def test_coarse_line_warns_and_keeps_reflection(port_config):
+    samples, dt = 128, 1e-12
+    drive = np.cos(2 * np.pi * 5 * np.arange(samples) / samples)
+    source = SimpleNamespace(
+        resistance=50., dl=5e-4, polarisation="z", waveformID="wave",
+        Vinc=drive, Vtotal=1.25 * drive, Iinc=drive / 50, Itotal=0.75 * drive / 50,
+    )
+    grid = SimpleNamespace(
+        iterations=samples, dt=dt, dx=1e-3, dy=1e-3, dz=1e-3,
+        materials=[Material(0, "free_space")],
+    )
+    with pytest.warns(RuntimeWarning, match="coarse mesh.*10 cells") as caught:
+        result = TransmissionLinePortOutput(source, 1).finalise(grid)
+    assert len(caught) == 1
+    assert not result.mesh_valid[5]
+    assert result.valid_s11[5] and result.valid_zin[5]
+    assert result.s11[5] == pytest.approx(0.25)
+    assert result.zin[5] == pytest.approx(50 * 1.25 / 0.75)
+    assert not result.valid_s11[6]
+
+
 def _scene():
     dl = 1e-3
     scene = gprMax.Scene()

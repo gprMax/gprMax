@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from gprMax.grid.coordinates import world_position
+
 from gprMax._version import __version__
 from gprMax.geometry_outputs.geometry_views import GeometryView, Metadata, MPIMetadata
 from gprMax.geometry_outputs.grid_view import GridType, MPIGridView
@@ -51,7 +53,7 @@ class GeometryViewVoxels(GeometryView[GridType]):
         if isinstance(self.grid, SubGridBaseGrid):
             self.origin = self.grid.local_to_global(self.grid_view.start)
         else:
-            self.origin = self.grid_view.start * self.grid.dl
+            self.origin = world_position(self.grid, self.grid_view.start)
 
         self.spacing = self.grid_view.step * self.grid.dl
 
@@ -96,7 +98,7 @@ class MPIGeometryViewVoxels(GeometryViewVoxels["MPIGrid"]):
             else None
         )
 
-        self.origin = self.grid_view.global_start * self.grid.dl
+        self.origin = world_position(self.grid, self.grid_view.global_start)
         self.spacing = self.grid_view.step * self.grid.dl
 
         self.nbytes = self.material_data.nbytes

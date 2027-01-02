@@ -267,7 +267,7 @@ class TestSetMainGridIndices:
     def test_stores_the_cell_indices(self, command, make_subgrid):
         cmd = command()
         sg = make_subgrid()
-        uip = SimpleNamespace(round_to_grid=lambda p: tuple(v * DL for v in p))
+        uip = SimpleNamespace(static_position=lambda p: tuple(v * DL for v in p))
         cmd.set_main_grid_indices(sg, uip, (2, 3, 4), (6, 9, 14))
         assert (sg.i0, sg.j0, sg.k0) == (2, 3, 4)
         assert (sg.i1, sg.j1, sg.k1) == (6, 9, 14)
@@ -275,7 +275,7 @@ class TestSetMainGridIndices:
     def test_stores_the_rounded_coordinates(self, command, make_subgrid):
         cmd = command()
         sg = make_subgrid()
-        uip = SimpleNamespace(round_to_grid=lambda p: tuple(v * DL for v in p))
+        uip = SimpleNamespace(static_position=lambda p: tuple(v * DL for v in p))
         cmd.set_main_grid_indices(sg, uip, (2, 3, 4), (6, 9, 14))
         assert (sg.x1, sg.y1, sg.z1) == pytest.approx((0.002, 0.003, 0.004))
         assert (sg.x2, sg.y2, sg.z2) == pytest.approx((0.006, 0.009, 0.014))

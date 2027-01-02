@@ -49,6 +49,7 @@ for i in range(1, 55):
     mat = gprMax.Material(er=6, se=0, mr=1, sm=0, id="half_space")
     c1 = gprMax.Cylinder(p1=(0.240, 0, 0.080), p2=(0.240, 0.148, 0.080), r=0.010, material_id="pec")
     scene.add(mat)
+    scene.add(gprMax.Box(p1=(0, 0, 0), p2=(x, y, 0.170), material_id="half_space"))
     scene.add(c1)
 
     # Import antenna model and add to model

@@ -26,8 +26,11 @@ from typing import TYPE_CHECKING
 import h5py
 import numpy as np
 
+from gprMax.grid.coordinates import domain_origin, grid_origin
+
 import gprMax.config as config
 from gprMax.grid.fdtd_grid import FDTDGrid
+from gprMax.terminal_geometry import write_endpoints
 
 if TYPE_CHECKING:
     from gprMax.model import Model
@@ -71,7 +74,7 @@ def _create_sample_dataset(group, name, samples):
     return dataset
 
 
-def _write_source_excitation(group, source, grid):
+def _write_source_excitation(group, source, grid, *, iterations=None):
     """Write the exact scalar excitation history consumed by a local source.
 
     The time offset refers to the physical Yee time of sample zero. Source
@@ -81,7 +84,8 @@ def _write_source_excitation(group, source, grid):
     """
 
     source_type = type(source).__name__
-    iterations = int(grid.iterations)
+    if iterations is None:
+        iterations = int(grid.iterations)
     dt = float(grid.dt)
     excitation = group.create_group("excitation")
     excitation.attrs["SchemaVersion"] = SOURCE_EXCITATION_SCHEMA_VERSION
@@ -209,6 +213,25 @@ def _write_frill_source_excitation(group, source, grid):
     _create_sample_dataset(excitation, "samples", source.waveformvalues_wholedt[:iterations])
 
 
+def write_receiver_layout(root, definitions, order="construction"):
+    """Record acquisition identity independently of moving receiver positions."""
+    root.attrs["ReceiverOrderSchemaVersion"] = RECEIVER_ORDER_SCHEMA_VERSION
+    root.attrs["ReceiverTimingSchemaVersion"] = RECEIVER_TIMING_SCHEMA_VERSION
+    root.attrs["ReceiverOrder"] = order
+    if order == "construction" and definitions is not None:
+        root.attrs["ReceiverLayout"] = hashlib.sha256(
+            json.dumps(definitions, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+
+
+def write_receiver_quantity(dataset, component, dt, offset):
+    """Use SI quantities and the solver's physical sample offset."""
+    dataset.attrs.update(
+        SampleInterval=float(dt), TimeSampleOffset=float(offset), Quantity=component,
+        Units={"E": "V/m", "H": "A/m", "I": "A"}[component[0]],
+    )
+
+
 def _receiver_time_offset(component, dt):
     """Return the physical Yee-time offset for a receiver component."""
 
@@ -258,7 +281,10 @@ def write_hdf5_outputfile(outputfile: Path, title: str, model: Model):
     with h5py.File(outputfile, "w") as f:
         f.attrs["gprMax"] = __version__
         f.attrs["Title"] = title
-        f.attrs["Iterations"] = model.iterations
+        if getattr(model, "time_loop_seconds", None) is not None:
+            f.attrs["time_loop_seconds"] = model.time_loop_seconds
+        if getattr(model.G, "convergence", None) is None:
+            f.attrs["Iterations"] = model.iterations
         f.attrs["srcsteps"] = model.srcsteps
         f.attrs["rxsteps"] = model.rxsteps
         write_hd5_data(f, model.G)
@@ -286,13 +312,12 @@ def _global_position(grid, coordx: int, coordy: int, coordz: int, is_subgrid: bo
     """Converts a grid-local (x, y, z) index to a physical position in the
     global/main-grid coordinate frame.
 
-    For the main grid, local index 0 coincides with the global origin so no
-    translation is needed. For a subgrid, SubGridBaseGrid.local_to_global
-    reverses the subgrid's boundary padding and i0/j0/k0 placement offset.
+    Main-grid indices are global here, including gathered MPI output.
+    The subgrid conversion also accounts for its boundary padding.
     """
     if is_subgrid:
         return tuple(grid.local_to_global((coordx, coordy, coordz)))
-    return (coordx * grid.dx, coordy * grid.dy, coordz * grid.dz)
+    return tuple(domain_origin(grid) + (coordx * grid.dx, coordy * grid.dy, coordz * grid.dz))
 
 
 def _write_surface_impedance_metadata(basegrp, grid) -> None:
@@ -312,6 +337,10 @@ def _write_surface_impedance_metadata(basegrp, grid) -> None:
     parent.attrs["FDTDTimeStep"] = float(grid.dt)
 
     system = getattr(grid, "impedance_surfaces", None)
+    split = getattr(system, "split", None)
+    parent.attrs["SheetFaceCount"] = len(getattr(grid, "impedance_sheets", {}))
+    parent.attrs["ExtraElectricSamples"] = split.extra_e.size if split is not None else 0
+    parent.attrs["ExtraMagneticSamples"] = split.extra_h.size if split is not None else 0
     used_ids = set(getattr(system, "model_ids", ()))
     for index, model in enumerate(models.values(), start=1):
         group = parent.create_group(f"model{index}")
@@ -390,8 +419,22 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
 
     # Write meta data for grid
     basegrp.attrs["nx_ny_nz"] = (grid.nx, grid.ny, grid.nz)
+    basegrp.attrs["origin_xyz"] = grid_origin(grid)
     basegrp.attrs["dx_dy_dz"] = (grid.dx, grid.dy, grid.dz)
     basegrp.attrs["dt"] = grid.dt
+    # A reused grid keeps its original allocation and requested time window.
+    # Only the completed prefix belongs to this run, even when a previous
+    # shot left nonzero data in the remainder of the receiver arrays.
+    convergence = getattr(grid, "convergence", None)
+    count = None
+    if convergence is not None:
+        count = grid.completed_iterations
+        if not 1 <= count <= grid.iterations:
+            raise ValueError("FDTD completed sample count is outside its requested time window")
+        basegrp.attrs["Iterations"] = count
+        convergence.write(
+            basegrp.create_group("convergence"), grid.iterations, count, convergence.converged
+        )
     basegrp.attrs["SourceExcitationSchemaVersion"] = SOURCE_EXCITATION_SCHEMA_VERSION
     basegrp.attrs["ReceiverTimingSchemaVersion"] = RECEIVER_TIMING_SCHEMA_VERSION
     excited_network_terminals = [
@@ -433,6 +476,11 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
             group.attrs["Official"] = provenance["official"]
             group.attrs["Source"] = provenance["source"]
 
+    if getattr(grid, "metal64", None) is not None:
+        basegrp.attrs.update(
+            backend="Metal+OpenMP", field_precision="double",
+            operator_arithmetic="software binary64 + CPU FP64",
+        )
     _write_surface_impedance_metadata(basegrp, grid)
 
     if is_subgrid:
@@ -447,6 +495,17 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
         basegrp.attrs["ratio"] = grid.ratio
         basegrp.attrs["interpolation"] = grid.interpolation
         basegrp.attrs["coupling_mode"] = getattr(grid, "coupling_mode", "refining_hsg")
+
+    if getattr(grid, "dgtd_geometry", None) is not None:
+        from .dgtd.patches import owners
+
+        root = basegrp.create_group("dgtd")
+        patches = owners(grid)
+        if len(patches) > 1:
+            root.attrs["patch_count"] = len(patches)
+        for owner in patches:
+            group = root if len(patches) == 1 else root.create_group(owner.dgtd_region.id)
+            owner.dgtd_geometry.write_hdf5(group, owner.dgtd_backend)
 
     # Create group for sources (except transmission lines); add type and positional data attributes
     srclist = (
@@ -466,13 +525,17 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
         grp.attrs["Position"] = _global_position(
             grid, src.xcoord, src.ycoord, src.zcoord, is_subgrid
         )
-        _write_source_excitation(grp, src, grid)
+        if getattr(src, "has_endpoints", False):
+            write_endpoints(grp, src, abs(src.span) * grid.dl["xyz".index(src.polarisation)])
+        _write_source_excitation(grp, src, grid, iterations=count)
 
     # Create group for transmission lines; add positional data, line resistance and
     # line discretisation attributes; write arrays for line voltages and currents
     for tlindex, tl in enumerate(grid.transmissionlines):
         grp = basegrp.create_group("tls/tl" + str(tlindex + 1))
         grp.attrs["Position"] = _global_position(grid, tl.xcoord, tl.ycoord, tl.zcoord, is_subgrid)
+        if getattr(tl, "has_endpoints", False):
+            write_endpoints(grp, tl, abs(tl.span) * grid.dl["xyz".index(tl.polarisation)])
         grp.attrs["Resistance"] = tl.resistance
         grp.attrs["dl"] = tl.dl
         grp.attrs["ID"] = str(tl.ID)
@@ -552,13 +615,10 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
         if public_rxs and getattr(grid, "is_distributed", False):
             raise ValueError("Distributed public receivers require global build indices")
         receiver_order = "runtime"
-    basegrp.attrs["ReceiverOrderSchemaVersion"] = RECEIVER_ORDER_SCHEMA_VERSION
-    basegrp.attrs["ReceiverOrder"] = receiver_order
-    if receiver_order == "construction":
-        if definitions is not None and len(definitions) == len(public_rxs):
-            basegrp.attrs["ReceiverLayout"] = hashlib.sha256(
-                json.dumps(definitions, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
-            ).hexdigest()
+    write_receiver_layout(
+        basegrp, definitions if definitions is not None and len(definitions) == len(public_rxs) else None,
+        receiver_order,
+    )
 
     # Create group, add positional data and write field component arrays for receivers
     for rxindex, rx in enumerate(public_rxs):
@@ -579,10 +639,12 @@ def write_hd5_data(basegrp, grid: FDTDGrid, is_subgrid: bool = False):
             continue
 
         for output in rx.outputs:
-            dataset = grp.create_dataset(output, data=rx.outputs[output])
-            dataset.attrs["SampleInterval"] = float(grid.dt)
-            dataset.attrs["TimeSampleOffset"] = _receiver_time_offset(output, grid.dt)
-            dataset.attrs["Quantity"] = output
+            dataset = grp.create_dataset(output, data=rx.outputs[output][:count])
+            write_receiver_quantity(dataset, output, grid.dt, _receiver_time_offset(output, grid.dt))
+            if output in getattr(rx, "impedance_fields", {}):
+                from .impedance_outputs import write_receiver_fields
+
+                write_receiver_fields(basegrp, grid, rx, dataset, count)
 
     # Managed reusable outputs own their grouped schema. Standalone monitors
     # may write themselves when they are not owned by a grouped writer.

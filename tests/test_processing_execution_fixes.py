@@ -51,7 +51,11 @@ def test_run_nested_includes_never_consults_cwd_study(tmp_path, monkeypatch, req
     )
     with h5py.File(source.with_suffix(".h5")) as output:
         assert "study" not in output
-        assert np.count_nonzero(output["srcs/src1/excitation/samples"]) == 24
+        # 24 electric time levels span 23 current half steps. The
+        # final sample slot is outside the physical drive window.
+        drive = output["srcs/src1/excitation/samples"][:]
+        assert drive.shape == (24,)
+        assert np.all(drive[:-1] != 0) and drive[-1] == 0
         assert np.count_nonzero(output["rxs/rx1/Ez"]) == 23
 
 

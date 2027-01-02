@@ -8,6 +8,8 @@ Introduction
 ============
 
 Practical workflows are in :doc:`sources_ports` and :doc:`studies`.
+See :ref:`dgtd-api-reference` for the commands available on triangles
+and tetrahedra, their arguments and placement in a coupled model.
 The entries here describe the model objects and include their output
 contracts; complete HDF5 schemas are in :doc:`output`.
 
@@ -47,7 +49,14 @@ documented command syntax when writing an input file.
 
 .. note::
 
-    In prior versions of gprMax (<4) the input file could be scripted using Python inserted between two commands (`#python:` and `#end_python:`). This feature is now deprecated and will be removed entirely in later versions. Users are encouraged to move to the new Python API. Antenna models can still be inserted between `#python:` and `#end_python:` commands but will need to make a small change to their input file. An example of this is provided in `examples/gpr/antennas/gssi_1500/antenna_like_GSSI_1500_fs.in`. Alternatively a switch to the Python API can be made using the adjacent `examples/gpr/antennas/gssi_1500/antenna_like_GSSI_1500_fs.py` example.
+    Embedded ``#python:`` blocks are deprecated. To build an antenna from
+    toolbox objects, use the Python API as in
+    :download:`antenna_like_GSSI_1500_fs.py <../../examples/gpr/antennas/gssi_1500/antenna_like_GSSI_1500_fs.py>`.
+    The standalone
+    :download:`antenna_like_GSSI_1500_fs.in <../../examples/gpr/antennas/gssi_1500/antenna_like_GSSI_1500_fs.in>`
+    defines the same antenna at 1 mm resolution using native hash commands.
+    The Python model uses a 250 mm domain along y and the hash model uses
+    188 mm. Use equal domain sizes when comparing their receiver traces.
 
 Example
 =======
@@ -66,7 +75,7 @@ This example is used to give an introduction to the gprMax Python API.
 1. Import the gprMax module.
 2. Objects for the model are created from the gprMax module by passing object parameters as key=value arguments. The adjacent ``.in`` model shows their equivalent positional hash commands.
 3. Create a :class:`gprMax.scene.Scene` object. The scene is a container for all the objects required to define a model. Supply separate Scenes when model definitions differ, or repeat one Scene definition for a stepped acquisition as described below. Each Scene must contain the essential functions and objects required for that model.
-4. Add objects are to the scene.
+4. Add objects to the scene.
 5. Run the simulation.
 
 Unless otherwise specified, the SI system of units is used throughout gprMax:
@@ -78,11 +87,11 @@ Unless otherwise specified, the SI system of units is used throughout gprMax:
 
 It is important to note that gprMax converts spatial and temporal parameters given in **metres** and **seconds** to integer values corresponding to **FDTD cell coordinates** and **iteration number** respectively. Therefore, rounding to the nearest integer number of the user defined values is performed.
 
-The fundamental spatial and temporal discretization steps are denoted as :math:`\Delta x` , :math:`\Delta y`, :math:`\Delta z` and :math:`\Delta t` respectively.
+The fundamental spatial and temporal discretisation steps are denoted as :math:`\Delta x` , :math:`\Delta y`, :math:`\Delta z` and :math:`\Delta t` respectively.
 
 The functions have been grouped into six categories:
 
-* **Essential** - required to run any model, such as the domain size and spatial discretization
+* **Essential** - select a domain and a time window
 * **General** - provide further control over the model
 * **Material** - used to introduce different materials into the model
 * **Object construction** - used to build geometric shapes with different constitutive parameters
@@ -91,9 +100,9 @@ The functions have been grouped into six categories:
 
 Essential functions
 ===================
-Most of the functions are optional but there are some essential functions which are necessary in order to construct any model. For example, none of the media and object functions are necessary to run a model. However, without specifying any objects in the model gprMax will simulate free space (air), which on its own, is not particularly useful for GPR modelling. If you have not specified a functions which is essential in order to run a model, for example the size of the model, gprMax will terminate execution and issue an appropriate error message.
-
-The essential functions are:
+A Python scene needs a domain, a time window and enough information to
+determine its spatial resolution. You can set the resolution explicitly
+or let the selected solver infer it from the physical model.
 
 Running model(s)
 ----------------
@@ -108,18 +117,46 @@ exclusion of zero-amplitude passive-source waveforms.
 Creating a model scene
 ----------------------
 .. autoclass:: gprMax.Scene
-    :members: add
+    :members: add, validate
+
+Use ``print(scene.validate())`` for a preview. Its ``settings``,
+``defaults`` and ``ignored`` attributes are available to scripts.
+``run`` warns about automatic and inactive numerical commands and lists
+their effective settings. Set ``strict=True`` in either call to reject
+ignored commands before solving.
 
 Domain
 ------
 .. autoclass:: gprMax.user_objects.cmds_singleuse.Domain
 
+``Domain(size)`` starts at zero. ``Domain(lower, upper)`` sets both
+corners in metres. This form lets you keep a CAD model at its original
+position, including negative coordinates. The following 40 mm cube is
+centred on the origin.
+
+.. code-block:: python
+
+    lower = (-0.020, -0.020, -0.020)
+    upper = (0.020, 0.020, 0.020)
+    scene.add(gprMax.Domain(lower, upper))
+    scene.add(gprMax.Discretisation((0.0005,) * 3))
+
+Use the same axes for geometry, sources, receivers and output regions.
+The grid starts at ``lower``. Translating the entire model preserves
+its spacing, cell indices and time step.
+
+For standalone DGTD, use ``DGTDDomain(size)`` or
+``DGTDDomain(lower, upper)``. Keep ``Discretisation`` to preserve the
+physical meaning of cell counts and dipole strengths. See
+:ref:`dgtd-migration` for a runnable comparison, :doc:`CAD_solvers` for
+a shared assembly and :ref:`dgtd-api-reference` for solver restrictions.
+
 Domain Mode
 -----------
 .. autoclass:: gprMax.user_objects.cmds_singleuse.DomainMode
 
-For an explicit 2D model, set one component of ``Domain.p1`` to
-``float('inf')`` and add ``DomainMode('TM')`` or ``DomainMode('TE')`` before
+For an explicit 2D model, set one component of the size or upper corner
+to ``float('inf')``. Add ``DomainMode('TM')`` or ``DomainMode('TE')`` before
 the domain is built. The infinite value identifies the invariant axis; it is
 resolved internally to the one-cell TM or two-cell TE Yee-grid thickness.
 
@@ -133,11 +170,15 @@ Discretisation
 --------------
 .. autoclass:: gprMax.user_objects.cmds_singleuse.Discretisation
 
+In a Python FDTD scene this command is optional when a design band or
+voxel pitch is available. Check the reported grid and refine it for
+small features. Input files using hash commands still need ``#dx_dy_dz``.
+
 Time Window
 -----------
 .. autoclass:: gprMax.user_objects.cmds_singleuse.TimeWindow
 
-A minimal three-dimensional scene contains the three essential model objects:
+This minimal three-dimensional scene sets its spacing explicitly.
 
 .. code-block:: python
 
@@ -147,6 +188,17 @@ A minimal three-dimensional scene contains the three essential model objects:
     scene.add(gprMax.TimeWindow(time=12e-9))
 
     gprMax.run(scenes=[scene], n=1, outputfile='minimal_model')
+
+Convergence stopping
+--------------------
+.. autoclass:: gprMax.Convergence
+
+Add ``scene.add(gprMax.Convergence())`` to a supported standalone transient
+to stop after three checks at or below −30 dB relative to peak field energy.
+The progress bar shows energy in dB and consecutive passes. Set
+``dft_tolerance=0.01`` to also check and display relative DFT change. Use ``hide_progress_bars=True, log_level=20``
+to log each check instead. See :ref:`shared-convergence` for frequency selection,
+examples, tolerances, device costs and output metadata.
 
 Repeated runs and Scene selection
 =================================
@@ -336,6 +388,8 @@ Material
 --------
 .. autoclass:: gprMax.user_objects.cmds_multiuse.Material
 
+Both ``er`` and ``mr`` must be finite and at least one.
+
 User-defined material IDs must not contain ``+``. It is reserved for averaged
 and other internally generated materials; use ``_`` instead. This also applies
 to the optional ``id`` of :class:`gprMax.MaterialFromDatabase`. Generated names
@@ -346,7 +400,9 @@ Surface impedance
 -----------------
 .. autoclass:: gprMax.user_objects.cmds_multiuse.SurfaceImpedance
 
-.. include:: _includes/surface_impedance_parameters.rstinc
+.. include:: impedance_surfaces.rst
+   :start-after: .. begin surface_impedance_parameters
+   :end-before: .. end surface_impedance_parameters
 
 Assign the ID to a closed, cell-occupying geometry object. For model choices,
 fit-band selection, geometry, and supported configurations, see
@@ -532,15 +588,13 @@ Tags are flat rather than hierarchical. Larger groups such as ``head`` can be
 formed later by selecting several leaf tags such as ``brain``, ``eyes``, and
 ``cranial_bone``.
 
-Closed impedance volumes
-------------------------
+Impedance volumes and sheets
+----------------------------
 
 Assign a :class:`gprMax.SurfaceImpedance` ID directly as the ``material_id``
-of a supported ordinary geometry object. No separate conversion object is
-needed. ``SurfaceImpedance`` defines the boundary response; assigning its ID
-to geometry creates an opaque impedance volume. Interior fields are excluded,
-not solved using a bulk conductivity. Even a one-cell-thick volume is opaque,
-not a transmissive sheet.
+of a volume or an opaque sheet. Volume interiors are excluded from the
+field solve. A sheet retains the adjacent cells with independent surface
+currents on both sides.
 
 .. code-block:: python
 
@@ -554,18 +608,23 @@ not a transmissive sheet.
         material_id='metal', averaging='n',
     ))
 
-Use a scalar ``material_id`` and finite-volume geometry that occupies mesh cells. Sheets,
-lines, directional assignments, and dielectric smoothing are unavailable
-for this one-sided opaque boundary. Geometry follows declaration order:
-later objects overwrite earlier ones. The final voxel topology is checked after all cutouts.
-Tags remain optional metadata.
+Use a scalar ``material_id`` on a volume, ``Plate``, zero-thickness
+``Triangle`` or zero-thickness ``CylindricalSector``. Lines, directional
+assignments and dielectric smoothing are unavailable for this boundary.
+Later volumes overwrite bulk cells and later sheets replace coincident
+sheet faces. A sheet coincident with a volume boundary must use the same
+impedance as the volume.
 
 For supported primitives, PEC/PMC contacts, symmetry, 2D extrusion,
 clearance, and import/export limitations, see :doc:`impedance_surfaces`.
-Uniform propagation through PML and virtual-guide apertures has additional
-host-material and coverage requirements in :ref:`sibc-pml`. Infinite
-surface resistance gives exact voxel-face PMC; built-in PMC volume geometry
-retains its legacy reflection-plane limitation.
+For a matched guide with impedance walls, set ``matched=True`` on an
+:ref:`internal Yee port plane <virtual-waveguide>`. The walls may end at
+that plane. Extend the :ref:`modal window <sibc-port-aperture>` at least
+one cell into the opaque metal to retain its loss. Keep impedance sheets
+and diagonal contacts outside the window. For a physical continuation
+through the domain PML, see :ref:`sibc-pml`. Infinite surface resistance
+places a PMC at the voxel face. The built-in PMC volume can shift the
+reflection plane by half a cell.
 
 The compiled boundary uses the same discrete surface response in FDTD and
 modal solves. The bulk modal operator uses Yee temporal and longitudinal
@@ -644,6 +703,9 @@ hash-command form.
 Plate
 -----
 .. autoclass:: gprMax.user_objects.cmds_geometry.plate.Plate
+
+For a :ref:`3D DGTD sheet gap <dgtd-args-sheet>`, give the plate a
+``tag`` and omit the material. Use the same tag as the terminal's ``gap``.
 
 Sphere
 ------
@@ -746,7 +808,7 @@ fractal box by its ID and must be added after it:
     ))
     scene.add(gprMax.AddGrass(
         p1=(0, 0, 0.10), p2=(0.30, 0.20, 0.10),
-        frac_dim=1.5, limits=(0.01, 0.03), n_blades=100,
+        frac_dim=1.5, limits=(0.12, 0.14), n_blades=100,
         fractal_box_id='ground', seed=1,
     ))
 
@@ -761,7 +823,10 @@ Geometry Objects Read
 The ``matfile`` argument is no longer supported. To reuse an old HDF5 geometry
 with text material commands, follow :ref:`legacy_geometry_conversion`, then
 use ``geofile="geometry_converted.h5", material_database="geometry_materials"``.
-The insertion coordinates and averaging option remain unchanged.
+If the file has an ``origin_xyz`` attribute, omitting ``p1`` places its
+lower corner at those coordinates. Give ``p1`` to relocate it, or when
+importing a file without a recorded origin. The grid spacing must match.
+See :doc:`CAD_voxelization` for a complete STEP example.
 
 .. include:: _includes/geometry_output_filenames.rstinc
 
@@ -809,6 +874,13 @@ complete ``/ID``, ``/rigidE``, and ``/rigidH`` arrays, those Yee-component
 arrays are authoritative and the option is ignored. Dispersive tissue
 interfaces additionally require ``gprMax.DispersiveAveraging(enabled=True)``.
 Material density and cell-centred geometry tags remain discrete per cell.
+
+In a full geometry export, each nonzero ``/rigidE`` entry fixes an electric
+component. Bit 0 records a volume assignment and bit 1 records an explicitly
+drawn edge or thin face. Keep both bits when copying geometry. Older files
+with a single rigidity flag cannot distinguish these claims at a shared
+sample. Re-export from the original model if a matched aperture or a surface
+impedance contact depends on that distinction.
 
 Source and output functions
 ===========================
@@ -975,28 +1047,50 @@ MATLAB's default fractional bandwidth of 0.5 at -6 dB and starts at the
 -60 dB envelope level; its peak occurs about ``2.781 / freq`` seconds after
 the source start time.
 
-Eigenmode band, ports, excitation, and virtual guides
+Eigenmode band, ports, excitation, and matched guides
 -----------------------------------------------------
 
 .. autoclass:: gprMax.user_objects.cmds_multiuse.EigenmodeBand
 
-.. include:: _includes/eigenmode_band_parameters.rstinc
+.. include:: eigenmode_port.rst
+   :start-after: .. begin eigenmode_band_parameters
+   :end-before: .. end eigenmode_band_parameters
 
 .. autoclass:: gprMax.user_objects.cmds_multiuse.EigenmodePort
 
 .. include:: _includes/eigenmode_port_outputs.rstinc
 
-.. include:: _includes/eigenmode_port_parameters.rstinc
+.. include:: eigenmode_port.rst
+   :start-after: .. begin eigenmode_port_parameters
+   :end-before: .. end eigenmode_port_parameters
+
+Use ``EigenmodePort(..., matched=True)`` for an automatically terminated feed
+or ``matched=False`` to keep the physical model in control of termination.
+For custom settings pass a dictionary, for example
+``matched={"length_cells": 40, "pml_cells": 16}``. The port number belongs
+on ``EigenmodePort``. Both solvers accept these keys.
+
+.. include:: eigenmode_port.rst
+   :start-after: .. begin virtual_waveguide_parameters
+   :end-before: .. end virtual_waveguide_parameters
 
 .. autoclass:: gprMax.user_objects.cmds_multiuse.EigenmodeExcitation
 
 .. include:: _includes/eigenmode_port_outputs.rstinc
 
-.. include:: _includes/eigenmode_excitation_parameters.rstinc
+.. include:: eigenmode_port.rst
+   :start-after: .. begin eigenmode_excitation_parameters
+   :end-before: .. end eigenmode_excitation_parameters
 
 .. autoclass:: gprMax.user_objects.cmds_multiuse.VirtualWaveguide
 
-.. include:: _includes/virtual_waveguide_parameters.rstinc
+The separate declaration ``gprMax.VirtualWaveguide(port=1)`` is for legacy
+FDTD scripts and will be removed in **gprMax 5.0**. It emits a
+``FutureWarning`` and keeps its original Yee sampling and uniformity
+check across an internal plane. Omit ``matched`` on a port
+that still uses this declaration. To migrate, remove the declaration and
+set ``matched=True`` or pass a settings dictionary on the corresponding port.
+DGTD rejects separate guide declarations.
 
 .. autoclass:: gprMax.user_objects.cmds_output.EigenmodeFieldOutput
 
@@ -1004,20 +1098,22 @@ Use ``scene.add(gprMax.EigenmodeFieldOutput(filename="bank", ports=(1, 2)))``
 to export prepared tracked modal profiles to ``bank.modes.h5`` in the run
 output directory, including during geometry-only runs. Omit ``ports`` to
 export all prepared physical ports; ``filename`` defaults to ``port_modes``.
-Export requires a serial 3D main grid. The equivalent hash command and output
-restrictions are described under :ref:`hash-eigenmode-field-output`.
+On Yee grids, export requires a serial 3D main grid. For the hash command
+see :ref:`hash-eigenmode-field-output`. DGTD also exports prepared modes
+in 2D and 3D. See :doc:`DGTD_eigenmode`.
 
-A band selects output frequencies; a port defines a reference plane and
-monitored modes; an excitation drives a channel; a virtual guide provides
-a separate matched continuation. The full workflows and equivalent hash
+A band selects output frequencies. A port defines a reference plane and
+the modes to monitor. An excitation drives a channel. A matched guide
+extends the feed beyond the reference plane. The full workflows and equivalent hash
 commands are in :doc:`eigenmode_port`. See :doc:`input_hash_cmds` for
 the complete command syntax, :doc:`output` for stored arrays, and
 :doc:`eigenmode_port_theory` for numerical methods.
 
-A direct eigenmode model may also be placed wholly inside one HSG subgrid.
-Add its band, ports, waveform (when one is used), and excitation to that same
-subgrid object. With ``autotranslate=True``, the plane coordinates remain
-global physical coordinates:
+Direct and matched eigenmode ports can run inside an HSG subgrid on
+CPU, CUDA or Apple Metal. Add the band, ports, waveform (if used) and
+excitation to the same subgrid. With ``autotranslate=True``, the plane
+coordinates remain global physical coordinates. This example places
+a direct port on the fine grid.
 
 .. code-block:: python
 
@@ -1043,11 +1139,102 @@ observation then run at every fine-grid time step. The complete plane and its
 adjacent staggered Yee stencil must lie strictly inside the subgrid working
 region; a plane touching the HSG coupling surface or entering its auxiliary
 or PML region is rejected. Ports cannot be divided between the main grid and
-a subgrid, or between different subgrids. ``VirtualWaveguide`` can be added
-to the same subgrid and referenced to one of its ports. The auxiliary guide
+a subgrid, or between different subgrids. To attach a matched guide, set
+``matched=True`` on the subgrid's ``EigenmodePort``. The auxiliary guide
 then inherits the fine grid's spatial and temporal steps, material
 cross-section, update coefficients, and iteration count; it is not resampled
 from the coarse main grid.
+
+.. _terminal-geometry:
+
+Placing an electric terminal
+----------------------------
+
+``VoltageSource``, ``TransmissionLine`` and ``NetworkTerminal`` share the same
+placement options. With ``p1`` and ``polarisation``, FDTD uses one Yee edge and
+3D DGTD centres a finite-radius line on the point. To specify both ends,
+pass ``p2`` by keyword. For example, this 50 Ω source spans four edges on a
+Yee grid with 0.5 mm spacing along :math:`z`.
+
+.. code-block:: python
+
+    feed = dict(p1=(0.040, 0.040, 0.030), p2=(0.040, 0.040, 0.032))
+    scene.add(gprMax.VoltageSource(**feed, resistance=50, waveform_id="pulse"))
+
+The endpoints must differ along one axis. The solver infers
+``polarisation`` from that axis and checks any explicit value. Reversing
+the endpoints reverses the voltage and current reference directions.
+The resistance or network applies once across the entire path.
+
+FDTD snaps both endpoints to grid vertices. They must remain distinct.
+Keep all active edges outside the PML and on one MPI rank. A multi-edge
+terminal requires a single nondispersive background material and cannot
+share an electric edge with another terminal. The output stores the
+snapped ``P1`` and ``P2`` in metres, the midpoint as ``Position`` and the full
+``GapLength``. ``GridPosition`` identifies the lower edge index.
+
+In 3D DGTD both placement methods use a finite-radius line. Omit
+``radius`` or use ``radius="auto"`` for automatic sizing. To set the
+radius explicitly, supply a positive length in metres. This option
+applies only to 3D DGTD line terminals. With one
+point the length along ``polarisation`` is 1/10 of the free-space
+wavelength at the design frequency. Supplying ``p2`` sets the length
+directly. Mesh refinement preserves these dimensions. DGTD reports
+the regularisation radius because it affects the input impedance.
+A physical feed gap is usually preferable. Use ``gap`` to select a named
+volume or :ref:`fitted sheet <dgtd-args-sheet>` in 3D DGTD, or an area in
+2D DGTD. Supply ``polarisation`` to choose the field direction. In both
+solvers, ``gap`` takes precedence over any points supplied. The solver
+warns and ignores both points.
+See :ref:`dgtd-terminal-geometry` for examples.
+
+.. _fdtd-volume-terminal:
+
+Tagged FDTD volume feeds
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+In 3D FDTD, set ``gap`` to the geometry tag of a volume between the
+conductors. Supply the direction of current with ``polarisation``.
+The following example uses a 2 mm square contact and a 4 mm gap.
+It assumes a waveform called ``pulse`` and a grid fine enough to
+resolve the contact.
+
+.. code-block:: python
+
+    scene.add(gprMax.Box(
+        p1=(0.039, 0.039, 0.030), p2=(0.041, 0.041, 0.034),
+        material_id="free_space", tag="feed_gap",
+    ))
+    feed = dict(gap="feed_gap", polarisation="z")
+    scene.add(gprMax.TransmissionLine(**feed, resistance=50, waveform_id="pulse"))
+
+To use the same geometry with a voltage source, replace the last line
+with ``scene.add(gprMax.VoltageSource(**feed, resistance=50, waveform_id="pulse"))``.
+For a rational network registered as ``load``, use
+``scene.add(gprMax.NetworkTerminal(**feed, network_id="load", id="port1"))``.
+Add ``NetworkExcitation`` to drive it and ``NetworkPort`` to measure it.
+Only one of these terminals may occupy the gap at a time.
+
+The final voxel labels define the support. A box, a straight cylinder
+or another connected section extruded along a coordinate axis works
+if the section remains identical in every layer. A taper would need
+transverse currents to prevent charge accumulating inside the feed.
+The terminal requires a single active, nondispersive electric material
+and room for the transverse magnetic loops. Keep its edges out of
+the PML, off PEC, clear of other feeds and on one MPI rank. Add the
+tagged region as part of the intended material geometry. An overlapping
+solid added later can overwrite its cells.
+
+The voltage and current refer to the entire volume. A matched line
+specifies the incident wave at the terminal. Its reference resistance
+applies once, regardless of the number of cells. A finite cross section
+spreads current over neighbouring edges, avoiding a line current whose
+effective radius shrinks with mesh spacing. Compare the realised area
+when refining the grid. The source and terminal output attributes
+``GapVolumeGroup``, ``FeedArea`` (m²), ``FeedBounds`` (m) and
+``FeedEdgeCount`` describe the discretised geometry. ``Position`` is
+its centroid and ``P1`` and ``P2`` are the centres of the two end faces.
+See :ref:`dgtd-dipole-yee` for a cylindrical feed on a Yee grid.
 
 Voltage Source
 --------------
@@ -1056,12 +1243,13 @@ Voltage Source
 
 .. include:: _includes/voltage_port_outputs.rstinc
 
-A finite-resistance voltage source is a one-cell Thévenin gap source. It also
-acts as a port: after a supported 3-D simulation, ``source.result`` provides
-the sampled gap voltage together with the frequency-domain port
-quantities. Its physical resistance is the wave-reference impedance. A zero
+A finite-resistance voltage source is a Thévenin gap source.
+After a supported 3D FDTD model or a 2D or 3D DGTD model has solved,
+``source.result`` provides the sampled gap voltage and the frequency-domain
+port quantities. See :ref:`dgtd-terminal-output` for DGTD sampling times.
+The physical resistance is the wave-reference impedance. A zero
 resistance creates a hard source with an independent wave-reference
-impedance: ``reference_impedance`` defaults to 50 Ohms and does not add a
+impedance. ``reference_impedance`` defaults to 50 Ohms and does not add a
 physical resistance to the gap.
 
 .. code-block:: python
@@ -1108,19 +1296,11 @@ physical resistance as the reference impedance:
     )
     scene.add(port)
 
-The default ``spectrum_limit=10`` retains frequencies having at least ten
-cells per shortest material wavelength. A research run can explicitly request
-all native non-negative FFT bins while retaining the normal validity metadata:
-
-.. code-block:: python
-
-    scene.add(gprMax.VoltageSource(
-        p1=(0.050, 0.050, 0.020),
-        polarisation='z', resistance=50,
-        waveform_id='source_wave',
-        id='feed_full',
-        spectrum_limit='nyquist',
-    ))
+The port keeps the full FFT. With ``spectrum_limit=10``, gprMax warns
+when the shortest material wavelength spans fewer than ten Yee cells
+in the excited band. Check ``mesh_valid`` and repeat the calculation on
+a finer mesh to assess the error. Setting ``spectrum_limit="nyquist"``
+silences the warning and retains the default mesh diagnostic.
 
 A hard voltage source can instead emulate an ideal MoM delta-gap excitation.
 Set the source resistance to zero. Its travelling-wave reference impedance
@@ -1244,7 +1424,8 @@ Rational lumped-network terminal
 
     Y(s)=G+sC+\sum_m\frac{r_m}{s-p_m}.
 
-``NetworkTerminal`` places it on one electric Yee edge. It is passive unless
+``NetworkTerminal`` sets the :ref:`terminal geometry <terminal-geometry>`.
+It is passive unless
 a ``NetworkExcitation`` supplies a Thévenin open-circuit waveform. For
 example, a 50 Ohm driven port is
 
@@ -1274,12 +1455,12 @@ current is evaluated analytically at the electric half-step for a linearly
 varying voltage, rather than estimated by averaging its two integer-time
 values. State is stored only for placed terminals. Independent one-port
 rational networks are supported in 3-D on the CPU, CUDA, OpenCL, and Metal
-solvers, including domain-decomposed MPI CPU models; terminals inside
-HSG subgrids use the CPU or CUDA solver. An MPI terminal is advanced only on
+solvers, including domain-decomposed MPI CPU models. Terminals inside
+HSG subgrids use the CPU, CUDA or Metal solver. An MPI terminal is advanced only on
 the rank that owns its electric edge, and its histories are gathered for port
-post-processing. Device runs keep the network recurrence and field correction
-on the compute device
-and copy the completed histories back after the solve. Coupled multiport
+post-processing. Native GPU runs keep the network recurrence and field
+correction on the device and copy the completed histories back after
+the solve. Coupled multiport
 admittance matrices are reserved for a later extension.
 
 For :math:`Y=1/R`, ``NetworkExcitation`` and a conventional finite-resistance
@@ -1293,13 +1474,11 @@ Transmission Line
 
 .. include:: _includes/transmission_line_outputs.rstinc
 
-Every transmission-line source automatically writes its incident and terminal
-voltage/current histories together with ``frequency``, ``S11``, ``Zin``, and
-``Yin`` beneath ``/tls/tlN`` in the model HDF5 output. ``Zin`` is derived from
-the voltage-wave S11 result; ``Zin_current`` is an independent, stagger-aware
-current-wave check. Voltage and transmission-line sources both own their
-terminal outputs, so no separate receiver-port object is required. See
-:ref:`Simulation Output <output>` for the equations and validity masks.
+See :ref:`terminal-geometry` to choose one point, a pair of endpoints
+or a named gap. In FDTD the resistance must be positive and below the
+free-space wave impedance (about 376.73 Ω). A 3D DGTD line accepts any
+positive finite resistance. It uses a matched termination at the gap.
+See :ref:`dgtd-terminal-output` for the DGTD wave histories and spectra.
 
 Magnetic Frill Source
 ---------------------
@@ -1357,11 +1536,9 @@ resulting aperture remains sub-cell. For example:
 The corrected formulation is supported by the CPU, CUDA, OpenCL, and Metal
 solvers and by domain-decomposed MPI CPU models. Its four magnetic feed edges
 may cross internal MPI rank boundaries, and PMC image completion is supported
-at minimum-face symmetry corners. It is also supported inside a CPU or CUDA
-``SubGridHSG``. Add the waveform, PEC ground plane, thin wire, and magnetic
-frill to the same subgrid object,
-using the same global-coordinate convention as other subgrid sources when
-``autotranslate=True``:
+at minimum-face symmetry corners. Inside a ``SubGridHSG`` on CPU, CUDA or
+Metal, add the waveform, PEC ground plane, thin wire and magnetic frill
+to the same subgrid. Use global coordinates when ``autotranslate=True``.
 
 .. code-block:: python
 
@@ -1415,6 +1592,14 @@ normally contain only the source or sources that it needs:
         waveform_id='pulse',
     ))
 
+Plane wave
+----------
+
+.. autofunction:: gprMax.user_objects.cmds_multiuse.PlaneWave
+
+See :doc:`DGTD_plane_wave` for source placement in a DGTD domain or
+subgrid and :ref:`dgtd-args-plane-wave` for the direction conventions.
+
 Plane Wave Angles
 -----------------
 .. autoclass:: gprMax.user_objects.cmds_multiuse.DiscretePlaneWaveAngles
@@ -1462,10 +1647,16 @@ use the CPU, CUDA, OpenCL, and Apple Metal solvers.
 Homogeneous angle/vector plane waves and layered axial plane waves support
 non-dispersive materials and multi-pole Debye, Lorentz, and Drude materials.
 Their auxiliary dispersive state uses the same real or complex precision
-selected for the main grid. A discrete plane wave must be added to the main
-scene, not to a subgrid. Its TFSF box may contain a complete subgrid; where the
-two regions overlap, the box must strictly enclose the subgrid's HSG outer
-coupling surface so that the TFSF correction stencil remains on the main grid.
+selected for the main grid.
+
+In an HSG model, add the plane wave to the main scene. Wherever the TFSF
+box overlaps a subgrid, it must strictly enclose the outer coupling surface
+so the correction stencil stays on the main grid.
+
+For a Yee :doc:`impedance surface <impedance_surfaces>`, use an angle or
+vector plane wave with the entire surface strictly inside the TFSF box.
+The axial formulation cannot be used with these surfaces.
+
 MPI domain decomposition is supported. The auxiliary one-dimensional wave is
 replicated on every rank, and each rank applies only the TFSF corrections for
 the Yee components that it owns. For an axial plane wave, the layered material
@@ -1508,8 +1699,9 @@ and is not subject to this launch convention.
 Termination of the auxiliary 1D grid
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-The auxiliary one-dimensional grid that drives each discrete plane wave ends in
-an absorbing layer. By default the layer is designed for the precision of the
+On a Yee grid the auxiliary one-dimensional grid that drives each discrete
+plane wave ends in an absorbing layer. These options apply only to FDTD.
+By default the layer is designed for the precision of the
 solver: it is ``sum(|m_i|) * N`` 1D cells long, with ``N = 160`` in double
 precision and ``N = 20`` in single precision, a polynomial grading of order
 ``p = 6`` and a target reflection of -320 dB. Its conductivity is normalised
@@ -1591,6 +1783,13 @@ Excitation File
         filepath='measured_waveforms.txt', kind='linear', fill_value=0
     ))
 
+Save the table as ASCII or UTF-8 with or without a byte order mark.
+Use a leading ``time`` column in seconds to preserve the measured sample
+times across grids and solvers. Without that column, gprMax warns and
+assigns each row to a simulation time step starting at zero. It truncates
+extra rows or pads missing rows with zeros. See :ref:`dgtd-migration` for
+a complete file-writing snippet.
+
 Receiver
 --------
 .. autoclass:: gprMax.user_objects.cmds_multiuse.Rx
@@ -1625,7 +1824,7 @@ SAR. Missing or conflicting densities are rejected; ``Radiometry`` uses the
 same electric absorption calculation without density. See :doc:`output` for
 the equations and the supported tensor convention.
 
-``SAR`` selects the final voxelised cells belonging to one or more semantic
+``SAR`` selects FDTD cells or DGTD elements belonging to one or more semantic
 geometry tags. Every selected material must first have a mass density in
 kg/m\ :sup:`3`, assigned with :class:`MaterialDensity` or supplied by a
 material database. For example:
@@ -1653,12 +1852,15 @@ For a 3-D Hertzian dipole, use ``normalisation='current_moment'`` and give
 power flux rather than electric-field amplitude is the required physical
 normalisation.
 Spatial mass averaging is opt-in. With the default ``averaging_masses=()``,
-gprMax writes local cell SAR, absorbed-power density, and per-tag summaries
+gprMax writes local SAR, absorbed-power density and per-tag summaries
 without running the potentially expensive mass-averaging stage. Supply
 ``(0.001, 0.01)`` to request the standard 1 g and 10 g results, or any other
-positive masses in kg for research applications. Density is constant within
-each final tagged cell; only the included volume fraction of a cell changes
-at an averaging-cube boundary.
+positive masses in kg for research applications. FDTD uses the fraction
+of each tagged Yee cell inside the cube. Standalone DGTD and DGTD
+subgrids integrate the mass and electric loss over each tetrahedron's
+intersection with the cube. See :ref:`sar-cube-output` for the search
+positions and output arrays and :ref:`sar-phantom` for a worked
+comparison of the three solvers.
 
 For a one-watt accepted-power result from a named port, use:
 
@@ -1705,8 +1907,8 @@ lambda/8 criterion. ``spectrum_limit='nyquist'`` is an explicit research
 override: it retains the requested frequencies but does not imply spatial
 accuracy. Three- and two-dimensional CPU, CUDA, OpenCL, and Metal models are
 supported on the main grid. MPI domain-decomposed CPU models and
-three-dimensional CPU and CUDA HSG subgrids are also supported. Under MPI, source and
-port normalisation and any requested spatial mass averaging are completed
+three-dimensional HSG subgrids on CPU, CUDA and Metal are also supported.
+Under MPI, source and port normalisation and any requested spatial mass averaging are completed
 globally on the coordinator, so tag volumes and averaging cubes may cross rank
 boundaries. See :ref:`sar-output` for the formulation and HDF5 schema.
 
@@ -1903,7 +2105,7 @@ an enclosed plane wave automatically.
 The ``KSIR*`` classes require a closed ``NTFFSurface``; this rule is independent
 of whether an eigenmode source is present. Traditionally a real guide extends
 through the domain PML and the crossed Huygens face is omitted, which makes
-that open surface unsuitable for KSIR. A ``VirtualWaveguide`` moves the matched
+that open surface unsuitable for KSIR. Setting ``matched=True`` moves the matched
 continuation outside the main domain, allowing the eigenmode-fed antenna to be
 enclosed by either a closed KSIR or closed equivalent-current surface.
 
@@ -1932,12 +2134,14 @@ coordinate:
 This declaration does not build the corresponding substrate or PEC geometry.
 Only directions in the open hemisphere may be requested.
 
-NTFF definitions are main-grid objects, but their notional closed integration
+Yee NTFF definitions are main-grid objects, but their notional closed integration
 surface may enclose complete HSG subgrids. A surface must not touch or cut an
 HSG outer coupling surface: overlapping regions require the NTFF surface to
 strictly enclose that outer surface. Sources and scatterers inside the subgrid
 then contribute through the normal HSG field exchange. A disjoint subgrid is
-permitted. NTFF surfaces cannot be defined inside a subgrid.
+permitted. HSG subgrids cannot own NTFF surfaces. A :doc:`DGTD subgrid
+<DGTD_subgrid>` can own time- and frequency-domain NTFF and KSIR
+monitors. See :doc:`DGTD_NTFF`.
 
 The same interface is available with MPI domain decomposition. Surface patches
 are distributed between ranks and use the existing field halos, while the
@@ -2283,7 +2487,7 @@ time-domain equivalent-current far fields on the CPU, CUDA, OpenCL, and Metal
 solvers. The calculation includes the time-staggering modification of
 Giannopoulos *et al.* [GIAFF1997]_, described in
 :ref:`ntff-equivalent-current-time`. Their ``times`` are reduced times for
-range-normalized far fields, and only samples supported by every surface
+range-normalised far fields, and only samples supported by every surface
 patch are returned.
 
 ``NTFFLayeredTimeTransform`` and its request classes replace homogeneous
@@ -2316,17 +2520,31 @@ For example:
         outputs=('Etheta', 'Ephi'),
     ))
 
+.. _hsg-subgrid-api:
+
 Subgrid
 -------
+
+Use ``SubGridHSG`` for a locally refined Yee grid. For triangles in 2D or
+tetrahedra in 3D, add ``gprMax.SubGridDGTD(p1=..., p2=...)`` to the main
+scene. The DGTD region exchanges fields with the adjacent Yee cells. For a DGTD subgrid alone, omit
+``subgrid=True``. On Apple Silicon, use ``metal=True`` to run both grids in
+:ref:`single precision <dgtd-subgrid-metal>`. See :doc:`DGTD_subgrid` for examples
+and :ref:`dgtd-args-subgrid` for the subgrid arguments.
+
 .. autoclass:: gprMax.SubGridHSG
 
 A subgrid is added to the main scene, but its materials and geometry are added
 to the subgrid object. With ``autotranslate=True`` these objects can use main
-grid coordinates. Refining subgrids support the double-precision CPU and CUDA
-solvers. OpenCL, Metal, and distributed MPI subgrid execution are not supported.
+grid coordinates. Refining HSG subgrids use double precision on CPU and CUDA.
+On Apple Metal, use ``metal=True, gpu_precision="single"`` to run both
+grids, the interface interpolation and the field corrections in single
+precision. With ``gpu_precision="double"``, Metal and OpenMP share the
+Yee arrays. OpenMP handles HSG interpolation and coupling in this mode.
+HSG does not support OpenCL or distributed MPI execution.
 
-Pass ``subgrid=True`` even for a geometry-only preview; a Scene containing
-subgrids without that flag is rejected before model construction. Every subgrid
+Set ``subgrid=True`` for any Scene containing an HSG subgrid, including
+geometry-only previews. Every HSG subgrid
 must have a nonempty ``id`` unique within its Scene. IDs cannot contain path
 separators or NUL, or be ``.`` or ``..``, because they identify HDF5 groups.
 
@@ -2342,8 +2560,8 @@ built.
 through ``SubGridHSG`` to avoid a second, overlapping object API, but it does
 not refine space or time: values are transferred directly on the shared Yee
 lattice, the subgrid-boundary PML and filter are disabled, and no spatial or
-temporal interpolation is performed. It inherits ``cpu_precision`` or
-``gpu_precision`` from the main CPU or CUDA grid respectively. This mode is
+temporal interpolation is performed. The embedded region uses the same
+precision as the main grid. This mode is
 useful, for example, for confining dispersive material
 storage and updates to a local part of a larger model.
 
@@ -2351,11 +2569,11 @@ Only the auxiliary PML around the embedded region is disabled at ``ratio=1``.
 Explicitly added ``PMLSlab`` absorbers remain active at each local time step.
 
 For refining grids, ``interpolation=1`` (linear) and ``filter=True`` are the
-standard defaults. The API also accepts FITPACK spline degrees 2–5 on both CPU
-and CUDA, provided each coarse precursor axis contains more samples than the
-chosen degree. CUDA uses the same spline boundary behaviour as CPU and keeps
-field interpolation on the device. Higher degrees are experimental: numerical
-parity does not establish stability or improve accuracy for every model. Both
+standard defaults. The API also accepts FITPACK spline degrees 2–5 on CPU,
+CUDA and Metal, provided each coarse precursor axis contains more samples
+than the chosen degree. CUDA and native single-precision Metal use the CPU
+spline boundary conditions and keep interpolation on the GPU. Higher degrees
+are experimental. Check stability and accuracy for the chosen model. Both
 options are ignored for ``ratio=1``.
 
 .. note::
@@ -2386,6 +2604,25 @@ options are ignored for ``ratio=1``.
         subgrid=True, autotranslate=True,
     )
 
+DGTD domains and subgrids
+=========================
+
+The :ref:`dgtd-api-reference` groups Python commands by task and shows
+which commands apply in two or three dimensions. For an existing Yee
+model, start with :ref:`dgtd-migration`.
+
+* Choose :ref:`DGTDDomain <dgtd-args-domain>` for the whole domain or add
+  :ref:`SubGridDGTD <dgtd-args-subgrid>` to a Yee scene.
+* Import CAD or an existing mesh with :ref:`GmshGeometry <dgtd-args-gmsh>`
+  or :ref:`a CAD assembly <dgtd-args-step>`.
+* Set the spatial resolution with :ref:`DGTDMesh <dgtd-args-mesh>` and
+  the field order and time integrator with :ref:`DGTDSolver <dgtd-args-solver>`.
+  For a mesh pilot use :ref:`DGTDMeshRefinement <dgtd-args-refinement>`.
+  Its ``hp_refinement`` argument accepts ``True`` or a
+  :ref:`DGTDHPRefinement <dgtd-args-hp>` policy to try local field degrees.
+* Use :ref:`DGTDVolumeDFT <dgtd-volume-dft>` to record electric and
+  magnetic field spectra at selected frequencies on a Cartesian grid
+  inside a 3D standalone domain or DGTD subgrid.
 
 .. _pml-tuning:
 
@@ -2495,7 +2732,7 @@ This recipe is specific to that configuration, not arbitrary custom profiles.
 The full analytical condition and the tested 20,000-step cases are in
 :ref:`impedance-pml-profile-theory`.
 
-The check covers boundary, internal, and virtual-guide PMLs, including
+The check covers boundary, internal, and matched guide PMLs, including
 terminal samples and the global profile before partitioning. Explicit
 ``sigmamax=0`` remains zero; only ``None`` requests automatic conductivity.
 Passing the check excludes the demonstrated failure mechanism, not every
@@ -2538,11 +2775,11 @@ invariant through the slab.
 
 When ``id`` is omitted, gprMax assigns ``internal_pml_1``,
 ``internal_pml_2``, and so on. Internal slabs support the CPU, CUDA, OpenCL,
-and Metal solvers on the main 3D grid. A slab may also be added to an HSG
-subgrid, where it uses the CPU or CUDA solver and the local-grid update cycle,
-including equal-resolution regions with ``ratio=1``. A
-subgrid-owned slab must lie wholly within the working region: overlap with its
-HSG coupling or auxiliary-PML regions is rejected.
+and Metal solvers on the main 3D grid. On CPU, CUDA and Metal, a slab
+inside an :ref:`HSG subgrid <hsg-subgrid-api>` advances at the subgrid's
+local time step, including in equal-resolution regions with ``ratio=1``.
+Keep the entire slab within the working region, clear of the HSG
+coupling and auxiliary PML regions.
 
 Domain-decomposed MPI CPU models are supported. The user declaration remains
 in global coordinates and may cross normal or transverse rank boundaries.

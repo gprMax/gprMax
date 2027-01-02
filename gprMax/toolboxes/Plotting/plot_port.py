@@ -220,11 +220,10 @@ def _diagnostic_valid(group, dataset, values, length):
     if explicit in group:
         return _valid_mask(group, explicit, values, length)
     mask = np.isfinite(values)
-    for name in ("source_valid", "mesh_valid"):
-        if name in group:
-            candidate = np.asarray(group[name], dtype=bool)
-            if candidate.shape == mask.shape:
-                mask &= candidate
+    if "source_valid" in group:
+        candidate = np.asarray(group["source_valid"], dtype=bool)
+        if candidate.shape == mask.shape:
+            mask &= candidate
     return np.asarray(mask, dtype=bool)
 
 

@@ -19,7 +19,7 @@ import decimal
 import itertools
 import logging
 import sys
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from numbers import Integral
 from types import SimpleNamespace
 from typing import Any, Iterable, List, Optional, Tuple, Union
@@ -75,6 +75,17 @@ from gprMax.waveforms import Waveform
 logger = logging.getLogger(__name__)
 
 
+def yee_cfl_step(spacing, invariant_axis, speed):
+    """Compute the Yee CFL step using the same rounding during preview and solve."""
+    inverse_square = sum(1 / h**2 for i, h in enumerate(spacing) if i != invariant_axis)
+    dt = 1 / (speed * np.sqrt(inverse_square))
+    # Retain the legacy downward rounding so binary conversion cannot raise
+    # the time step above the CFL bound.
+    places = decimal.getcontext().prec - 1
+    quantum = decimal.Decimal("1." + "0" * places)
+    return float(decimal.Decimal(dt).quantize(quantum, rounding=decimal.ROUND_FLOOR))
+
+
 class FDTDGrid:
     """Holds attributes associated with entire grid. A convenient way for
     accessing regularly used parameters.
@@ -88,6 +99,7 @@ class FDTDGrid:
         self.name = "main_grid"
         self.mem_use = 0
 
+        self.domain_origin = np.zeros(3, dtype=np.float64)
         self.size = np.zeros(3, dtype=np.int64)
         self.dl = np.ones(3, dtype=np.float64)
         self.dt = 0.0
@@ -194,7 +206,11 @@ class FDTDGrid:
         # components after all ordinary geometry has been resolved.
         self.surface_impedance_models = {}
         self.impedance_marker_models = {}
+        self.impedance_sheets = {}
         self.impedance_surfaces = None
+        self.split_outputs = None
+        self.split_output_host_bytes = 0
+        self.split_output_device_bytes = 0
         # MPI ranks parse the same scene but instantiate a point terminal only
         # on its owning rank. These replicated definitions let later
         # excitation/output commands validate and bind by terminal ID on every
@@ -214,6 +230,7 @@ class FDTDGrid:
         self.eigenmodeports = []
         self.virtual_waveguide_specs = {}
         self.virtual_waveguides = []
+        self._matched_apertures = set()
         self.rxs: List[Rx] = []
         # Replicated on all MPI ranks, including declarations owned elsewhere.
         # Separate from runtime pages and private, source-owned port samplers.
@@ -419,12 +436,20 @@ class FDTDGrid:
             snapshot.initialise_snapfields()
         if self.averagevolumeobjects:
             self._build_components()
+        if any(spec.matched for spec in self.virtual_waveguide_specs.values()):
+            from gprMax.matched_aperture import prepare_matched_apertures
+
+            self._resolve_eigenmode_planes()
+            prepare_matched_apertures(self, electric=not getattr(self, "_matched_electric_built", False))
         self._build_thin_wires()
         self._warn_legacy_pmc_geometry()
         self._2d_mode_grid_update()
         self._terminate_pmls_with_pec()
         self._validate_internal_pmls()
         self._build_symmetry_boundaries()
+        from gprMax.terminal_geometry import validate_terminal_edges
+
+        validate_terminal_edges(self)
         self._create_voltage_source_materials()
         self._build_impedance_surfaces()
         self.initialise_field_arrays()
@@ -752,6 +777,12 @@ class FDTDGrid:
         if self.averagevolumeobjects and not getattr(self, "_electric_components_built", False):
             build_electric_components(self.solid, self.rigidE, self.ID, self)
             self._electric_components_built = True
+            if any(spec.matched for spec in self.virtual_waveguide_specs.values()):
+                from gprMax.matched_aperture import prepare_matched_apertures
+
+                self._resolve_eigenmode_planes()
+                prepare_matched_apertures(self, magnetic=False)
+                self._matched_electric_built = True
 
     def _thin_wire_material(
         self,
@@ -1370,8 +1401,10 @@ class FDTDGrid:
         for dpw in self.discreteplanewaves:
             dpw.grid_init(self)
 
-    def _eigenmode_port_grid_init(self):
-        """Process eigenmode sources and receivers after Yee IDs have been built."""
+    def _resolve_eigenmode_planes(self):
+        """Resolve physical apertures once, before any one-sided material stencils."""
+        if self.eigenmodesources or self.eigenmodereceivers:
+            return
         if self.eigenmodeportdefs and self.eigenmodeband is None:
             raise ValueError("Eigenmode ports require exactly one EigenmodeBand.")
         if self.eigenmodeportdefs and not self.eigenmodeexcitations:
@@ -1380,15 +1413,23 @@ class FDTDGrid:
             ) != set(self.virtual_waveguide_specs):
                 raise ValueError(
                     "Eigenmode ports require at least one EigenmodeExcitation, unless "
-                    "every port has a passive VirtualWaveguide or the run is geometry-only."
+                    "every port is matched (matched=True) or the run is geometry-only."
                 )
             from gprMax.user_objects.cmds_multiuse import build_passive_eigenmode_ports
 
             build_passive_eigenmode_ports(self)
-        elif self.eigenmodeportdefs and not (self.eigenmodesources or self.eigenmodereceivers):
+        elif self.eigenmodeportdefs:
             from gprMax.user_objects.cmds_multiuse import build_eigenmode_runtime_ports
 
             build_eigenmode_runtime_ports(self)
+        if self.virtual_waveguide_specs:
+            from gprMax.matched_aperture import validate_guide_windows
+
+            validate_guide_windows(self)
+
+    def _eigenmode_port_grid_init(self):
+        """Process eigenmode sources and receivers after Yee IDs have been built."""
+        self._resolve_eigenmode_planes()
         source_count = len(self.eigenmodesources)
         expected_sources = len({excitation.port_index for excitation in self.eigenmodeexcitations})
         if (source_count or self.eigenmodereceivers) and source_count != expected_sources:
@@ -1459,7 +1500,13 @@ class FDTDGrid:
         # every component of step_size was <= 0 (e.g. an all-negative
         # step), even though SrcSteps/RxSteps accepted and logged it.
         if any(step_size != 0):
+            study = getattr(config.sim_config, "study", None)
+            registry = getattr(study, "registry", {})
             for item in items:
+                # Absolute study states, including omitted objects restored to
+                # their origins, supersede linear stepping and its bounds check.
+                if getattr(item, "study_id", None) in registry:
+                    continue
                 # The one-time "won't be stepped outside the grid" check
                 # must run on the first model actually processed in this
                 # run - step_number == config.sim_config.model_start, not
@@ -1717,9 +1764,17 @@ class FDTDGrid:
             dtype=np.uint32,
         )
         self._electric_components_built = False
+        self._matched_electric_built = False
+        self._matched_apertures.clear()
 
     def initialise_field_arrays(self):
         """Initialise arrays for the electric and magnetic field components."""
+        if config.sim_config.general.get("metal_fp64"):
+            from gprMax.updates.metal64 import Metal64
+
+            self.metal64 = Metal64.standalone(None, config.get_model_config().device["dev"])
+            self.metal64.allocate(self)
+            return
         self.Ex = np.zeros(
             (self.nx + 1, self.ny + 1, self.nz + 1),
             dtype=config.sim_config.dtypes["float_or_double"],
@@ -1833,6 +1888,11 @@ class FDTDGrid:
             * np.dtype(config.sim_config.dtypes["float_or_double"]).itemsize
         )
 
+        # The matched DGTD bulk curl uses its own uint32 lookup. Keep the
+        # physical material IDs for sources, PML and output on both backends.
+        if getattr(getattr(self, "dgtd", None), "interface_matching", "none") != "none":
+            fieldarrays += self.ID.nbytes
+
         # PML arrays
         pmlarrays = 0
         for k, v in self.pmls["thickness"].items():
@@ -1872,33 +1932,40 @@ class FDTDGrid:
         marker_cell_counts = {
             marker_numid: count for marker_numid, count in marker_cell_counts.items() if count
         }
-        if marker_cell_counts:
+        sheet_counts = Counter(self.impedance_sheets.values())
+        if marker_cell_counts or sheet_counts:
             impedancearrays += self.nx * self.ny * self.nz * np.dtype(np.int32).itemsize
             estimated_state_values = 0
             max_boundary_poles = max(
                 (getattr(material, "poles", 0) for material in self.materials),
                 default=0,
             )
-            for marker_numid, cell_count in marker_cell_counts.items():
-                # Twelve E edges and 24 surface ports per cell are the
-                # isolated-voxel upper bounds for arbitrary unions, cavities,
-                # roughness, and disconnected bodies.
-                edges = 12 * cell_count
-                ports = 24 * cell_count
-                model_id = self.impedance_marker_models[marker_numid]
+            # A voxel has twelve edges and 24 ports. A sheet face can own
+            # four edge samples on each of its two independent sides.
+            records = [
+                (self.impedance_marker_models[numid], 12 * count, 24 * count)
+                for numid, count in marker_cell_counts.items()
+            ]
+            records.extend((model, 8 * count, 8 * count) for model, count in sheet_counts.items())
+            # At a sheet rim one E equation can read both normal H traces.
+            terms = 5 if sheet_counts else 4
+            quadrants = 4 if sheet_counts else 3
+            for model_id, edges, ports in records:
                 order = self.surface_impedance_models[model_id].order
                 # Per boundary edge: edge_info (8 int32), edge_params,
-                # edge_runtime, and edge_fraction (5 real), plus at most four
+                # edge_runtime, and edge_fraction (5 real), plus the
                 # clipped H records (4 int32 + 1 real each). This is the
                 # isolated/rough-voxel upper bound; smooth faces merge several
                 # circulation terms.
-                impedancearrays += edges * (24 * np.dtype(np.int32).itemsize + 9 * real_size)
+                impedancearrays += edges * (
+                    (8 + 4 * terms) * np.dtype(np.int32).itemsize + (5 + terms) * real_size
+                )
                 if max_boundary_poles:
-                    # At most three retained quadrants per boundary E edge.
                     # Each pole has six real coefficients and two state values;
                     # each edge has two instantaneous corrections and an offset.
                     impedancearrays += edges * (
-                        (2 + 3 * max_boundary_poles * 8) * real_size + np.dtype(np.int32).itemsize
+                        (2 + quadrants * max_boundary_poles * 8) * real_size
+                        + np.dtype(np.int32).itemsize
                     )
                 # Each port stores its model/state indices, normal, area,
                 # geometric weight, and two precomputed Z0 ratios. Foster
@@ -1915,12 +1982,7 @@ class FDTDGrid:
             # the diagonal decay/source vectors, one Z0 per model, and the
             # two-int model_info row. Each empty packed pole vector retains a
             # one-real sentinel.
-            referenced_ids = tuple(
-                dict.fromkeys(
-                    self.impedance_marker_models[marker_numid]
-                    for marker_numid in marker_cell_counts
-                )
-            )
+            referenced_ids = {model for model, _, _ in records}
             orders = [self.surface_impedance_models[ID].order for ID in referenced_ids]
             impedancearrays += 2 * len(orders) * np.dtype(np.int32).itemsize
             impedancearrays += (2 * max(1, sum(orders)) + len(orders)) * real_size
@@ -1932,9 +1994,80 @@ class FDTDGrid:
             if max_boundary_poles:
                 impedancearrays += np.dtype(np.int32).itemsize  # final pole offset
 
+            # A diagonal pair of occupied quadrants splits the two retained
+            # sectors of an edge. A sheet can cut up to four edges per face.
+            faces = len(self.impedance_sheets)
+            extra_e = 4 * faces
+            if sum(marker_cell_counts.values()) > 1:
+                mask = np.zeros(material_cell_counts.size, dtype=bool)
+                mask[list(marker_cell_counts)] = True
+                volume = mask[self.solid]
+                for axis in range(3):
+                    cells = np.moveaxis(volume, axis, 0)
+                    a, b = cells[:, :-1, :-1], cells[:, :-1, 1:]
+                    c, d = cells[:, 1:, :-1], cells[:, 1:, 1:]
+                    extra_e += np.count_nonzero((a == d) & (b == c) & (a != b))
+            if extra_e:
+                # Edge and H trace maps, upper-face coordinates and materials,
+                # sector masks and extra E/H fields. Each magnetic plan row
+                # stores one target and eight sources with scalar coefficients.
+                edges = sum(count for _, count, _ in records)
+                impedancearrays += ((1 + terms) * edges + 4 * faces) * np.dtype(np.int32).itemsize
+                impedancearrays += faces * np.dtype(np.intp).itemsize
+                impedancearrays += 2 * extra_e * np.dtype(np.uint8).itemsize
+                impedancearrays += (extra_e + faces) * real_size
+                impedancearrays += (4 * extra_e + faces) * 9 * (np.dtype(np.int64).itemsize + real_size)
+
         mem_use = fieldarrays + solidarray + tagarray + rigidarrays + pmlarrays + impedancearrays
 
         return mem_use
+
+    def account_split_output_memory(self, plan):
+        """Account for the exact requested side fields once their geometry is known.
+
+        The initial model memory estimate precedes impedance compilation and
+        receiver stepping. Repeated geometry can therefore change this total.
+        Views into batch.values and the existing grid fields share storage.
+        """
+        from gprMax.utilities.host_info import mem_check_host
+
+        host = device = 0
+        solver = config.sim_config.general["solver"]
+        if plan is not None:
+            for batch in (plan.receivers, *plan.snapshots.values()):
+                if batch is None:
+                    continue
+                shared = batch.sources.nbytes + batch.values.nbytes
+                host += shared
+                host += sum(cols.nbytes + indices.nbytes for _, cols, indices in batch._parts)
+                if solver in ("cuda", "metal"):
+                    device += shared
+            # Multiple frames of the same window share their geometry.
+            metadata = {
+                id(meta): meta.nbytes
+                for request in (*self.rxs, *self.snapshots)
+                for meta, _ in request.impedance_fields.values()
+            }
+            host += sum(metadata.values())
+
+        # Metal's device buffers also occupy physical system memory.
+        previous = self.split_output_host_bytes
+        self.split_output_device_bytes = device
+        self.split_output_host_bytes = host + (device if solver == "metal" else 0)
+        delta = self.split_output_host_bytes - previous
+        self.mem_use += delta
+        model = config.get_model_config()
+        if getattr(self, "_split_output_model", None) == model.model_num:
+            model.mem_use += delta
+        else:
+            model.mem_use += self.split_output_host_bytes
+            self._split_output_model = model.model_num
+        if plan is not None:
+            mem_check_host(model.mem_use)
+            logger.info(
+                "[%s] Split field output buffers use %d host bytes and %d device bytes.",
+                self.name, host, device,
+            )
 
     def mem_est_dispersive(self):
         """Estimates the amount of memory (RAM) required for dispersive grid arrays.
@@ -2048,31 +2181,9 @@ class FDTDGrid:
 
     def calculate_dt(self):
         """Calculate time step at the CFL limit."""
-        if config.get_model_config().mode in ("2D TMx", "2D TEx"):
-            self.dt = 1 / (
-                config.sim_config.em_consts["c"] * np.sqrt((1 / self.dy**2) + (1 / self.dz**2))
-            )
-        elif config.get_model_config().mode in ("2D TMy", "2D TEy"):
-            self.dt = 1 / (
-                config.sim_config.em_consts["c"] * np.sqrt((1 / self.dx**2) + (1 / self.dz**2))
-            )
-        elif config.get_model_config().mode in ("2D TMz", "2D TEz"):
-            self.dt = 1 / (
-                config.sim_config.em_consts["c"] * np.sqrt((1 / self.dx**2) + (1 / self.dy**2))
-            )
-        else:
-            self.dt = 1 / (
-                config.sim_config.em_consts["c"]
-                * np.sqrt((1 / self.dx**2) + (1 / self.dy**2) + (1 / self.dz**2))
-            )
-
-        # Round down time step to nearest float with precision one less than
-        # hardware maximum. Avoids inadvertently exceeding the CFL due to
-        # binary representation of floating point number.
-        # Preserve legacy CFL rounding so the updated helper doesn't change time steps.
-        places = decimal.getcontext().prec - 1
-        quantum = decimal.Decimal("1." + "0" * places)
-        self.dt = float(decimal.Decimal(self.dt).quantize(quantum, rounding=decimal.ROUND_FLOOR))
+        mode = config.get_model_config().mode
+        axis = "xyz".index(mode[-1]) if mode.startswith("2D") else None
+        self.dt = yee_cfl_step(self.dl, axis, config.sim_config.em_consts["c"])
 
     def calculate_Ix(self, x: int, y: int, z: int) -> float:
         """Calculates the x-component of current at a grid position.

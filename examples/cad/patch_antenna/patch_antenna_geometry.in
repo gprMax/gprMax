@@ -1,0 +1,9 @@
+#title: Probe-fed patch in CAD coordinates
+#domain: -0.01085 -0.01085 -0.00343 0.01085 0.01085 0.00091
+#dx_dy_dz: 0.00007 0.00007 0.00007
+#time_window: 1e-12
+#pml_cells: 0
+
+## Run patch_antenna_geometry.py first. The geometry file stores its origin.
+#geometry_objects_read: output/geometry.h5 materials
+#geometry_view: -0.01085 -0.01085 -0.00343 0.01085 0.01085 0.00091 0.00007 0.00007 0.00007 output/probe_fed_70um_gprmax_geometry_hash n

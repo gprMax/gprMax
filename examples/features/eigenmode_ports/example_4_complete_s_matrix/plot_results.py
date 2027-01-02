@@ -28,6 +28,7 @@ def main():
         modes = result["channel_modes"][...].astype(int)
         matrix = result["S"][...]
         valid = result["power_wave_valid_S"][...].astype(bool)
+        valid &= result["coefficient_valid_S"][...].astype(bool)
 
     if set(zip(ports, modes)) != {(1, 1), (2, 1)}:
         raise ValueError("Expected dominant mode 1 at ports 1 and 2")
@@ -41,8 +42,8 @@ def main():
     figure, axes = plt.subplots(2, 2, figsize=(13, 8), constrained_layout=True)
     entries = (
         (r"$S_{11}$", s11, valid[:, port1, port1]),
-        (r"$S_{21}$", s21, valid[:, port2, port1]),
         (r"$S_{12}$", s12, valid[:, port1, port2]),
+        (r"$S_{21}$", s21, valid[:, port2, port1]),
         (r"$S_{22}$", s22, valid[:, port2, port2]),
     )
     for magnitude_axis, (label, values, mask) in zip(axes.flat, entries):
@@ -64,20 +65,17 @@ def main():
         )[0]
         magnitude_axis.set_title(label)
         magnitude_axis.set_xlabel("Frequency (GHz)")
-        magnitude_axis.set_ylabel("Magnitude (dB; floor -80 dB)", color="tab:blue")
+        magnitude_axis.set_ylabel("Magnitude (dB)", color="tab:blue")
         phase_axis.set_ylabel("Phase (degrees)", color="tab:orange")
         magnitude_axis.tick_params(axis="y", labelcolor="tab:blue")
         phase_axis.tick_params(axis="y", labelcolor="tab:orange")
         magnitude_axis.grid(True, alpha=0.3)
-        magnitude_axis.legend(
-            [magnitude_line, phase_line],
-            [magnitude_line.get_label(), phase_line.get_label()],
-            loc="best",
-        )
 
-    figure.suptitle("Complete dominant-mode S matrix of a gapped microstrip")
+    figure.legend(handles=[magnitude_line, phase_line], loc="outside lower center", ncols=2)
+    figure.suptitle("Matched ports on a shielded microstrip with a 2 mm series gap")
 
     figure.savefig(OUTPUT, dpi=180)
+    plt.close(figure)
     print(f"Wrote {OUTPUT}")
 
 

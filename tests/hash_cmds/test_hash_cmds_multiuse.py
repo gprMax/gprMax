@@ -239,9 +239,22 @@ class TestTransmissionLine:
         assert objs[0].start == pytest.approx(1e-9)
         assert objs[0].stop == pytest.approx(5e-9)
 
+    def test_window_with_spectrum_limit_and_endpoint(self, multicmds_template):
+        multicmds_template["#transmission_line"] = ["x 0 0 0 50 wf1 1e-9 5e-9 nyquist p2 0.002 0 0"]
+        line, = process_multicmds(multicmds_template)
+        assert line.spectrum_limit == "nyquist"
+        assert line.p2 == (0.002, 0, 0)
+        assert line.start == pytest.approx(1e-9)
+        assert line.stop == pytest.approx(5e-9)
+
+    def test_invalid_spectrum_limit_rejected(self, multicmds_template):
+        multicmds_template["#transmission_line"] = ["x 0 0 0 50 wf1 1e-9 5e-9 extra"]
+        with pytest.raises(ValueError, match="could not convert string to float"):
+            process_multicmds(multicmds_template)
+
     @pytest.mark.parametrize(
         "payload",
-        ["x 0 0 0 50", "x 0 0 0 50 wf1 1e-9 5e-9 extra"],
+        ["x 0 0 0 50", "x 0 0 0 50 wf1 1e-9 5e-9 nyquist extra"],
     )
     def test_invalid_arity_rejected(self, multicmds_template, payload):
         multicmds_template["#transmission_line"] = [payload]

@@ -563,14 +563,7 @@ class EigenmodePortMonitor:
         return supported
 
     def _nondegenerate_reference_mask(self, frequencies, mode_position):
-        """Reject a DFT bin only when a solved anchor identifies exact cutoff.
-
-        A tracked evanescent reference basis can provide generalized modal
-        coefficients below cutoff, but sparse anchors cannot locate cutoff
-        between solves. Only a matching raw anchor whose solved effective
-        index is zero to the mode solver's branch tolerance is treated as the
-        forward/backward degeneracy at exact cutoff.
-        """
+        """Exclude exact cutoff at solved anchors. Projected bins are checked in prepare()."""
 
         frequencies = np.asarray(frequencies, dtype=np.float64)
         supported = np.ones(frequencies.shape, dtype=bool)
@@ -764,8 +757,12 @@ class EigenmodePortMonitor:
         impedance = float(em_consts["z0"])
         speed = float(em_consts.get("c", config.SimulationConfig.em_consts["c"]))
 
+        from .eigenmode_ritz_yee import profiles
+
         for frequency_index in range(nf):
+            projected = profiles(self.owner, grid, nominal_frequency[frequency_index], range(nm))
             for mode_position in range(nm):
+                trial = projected.get(mode_position)
                 from_power_bank = bool(uses_power_bank[mode_position, frequency_index])
                 mode_weights = (
                     power_weights[mode_position]
@@ -782,6 +779,13 @@ class EigenmodePortMonitor:
                     operator_neff = np.sum(
                         weights * self.anchor_operator_neff[:, mode_position]
                     )
+                if trial is not None:
+                    phase_neff = trial.neff
+                    operator_neff = trial.operator_neff
+                    self.power_basis_valid[mode_position, frequency_index] = trial.active
+                    self.reference_basis_valid[mode_position, frequency_index] = (
+                        abs(trial.neff) > NEFF_CUTOFF_TOLERANCE
+                    )
                 beta, resolved = modal_propagation(
                     float(self.frequency[frequency_index]),
                     phase_neff,
@@ -796,30 +800,33 @@ class EigenmodePortMonitor:
                 )
                 self.power_basis_valid[mode_position, frequency_index] &= bool(resolved)
                 uses_power_basis = bool(self.power_basis_valid[mode_position, frequency_index])
-                anchor_scale = (
-                    np.ones(self.anchor_frequencies.size, dtype=np.float64)
-                    if from_power_bank
-                    else reference_anchor_scale[:, mode_position]
-                )
-                electric = []
-                magnetic = []
-                for component in range(3):
-                    electric.append(
-                        sum(
-                            mode_weights[anchor, frequency_index]
-                            * anchor_scale[anchor]
-                            * self.anchor_e[anchor][mode_position][component]
-                            for anchor in range(self.anchor_frequencies.size)
-                        )
+                if trial is not None:
+                    electric, magnetic = trial.electric, trial.magnetic
+                else:
+                    anchor_scale = (
+                        np.ones(self.anchor_frequencies.size, dtype=np.float64)
+                        if from_power_bank
+                        else reference_anchor_scale[:, mode_position]
                     )
-                    magnetic.append(
-                        sum(
-                            mode_weights[anchor, frequency_index]
-                            * anchor_scale[anchor]
-                            * self.anchor_h[anchor][mode_position][component]
-                            for anchor in range(self.anchor_frequencies.size)
+                    electric = []
+                    magnetic = []
+                    for component in range(3):
+                        electric.append(
+                            sum(
+                                mode_weights[anchor, frequency_index]
+                                * anchor_scale[anchor]
+                                * self.anchor_e[anchor][mode_position][component]
+                                for anchor in range(self.anchor_frequencies.size)
+                            )
                         )
-                    )
+                        magnetic.append(
+                            sum(
+                                mode_weights[anchor, frequency_index]
+                                * anchor_scale[anchor]
+                                * self.anchor_h[anchor][mode_position][component]
+                                for anchor in range(self.anchor_frequencies.size)
+                            )
+                        )
                 if uses_power_basis:
                     power = float(np.real(self.owner._modal_cross_power(electric, magnetic, grid)))
                     if not np.isfinite(power) or power <= 1e-12:
@@ -907,21 +914,7 @@ class EigenmodePortMonitor:
             0.5 * (self.power_matrix + np.swapaxes(np.conj(self.power_matrix), 1, 2)),
             dtype=complex_dtype,
         )
-        self.power_matrix_valid = np.zeros(nf, dtype=bool)
-        for frequency_index, matrix in enumerate(self.power_matrix):
-            active_modes = np.flatnonzero(self.power_basis_valid[:, frequency_index])
-            if active_modes.size == 0:
-                continue
-            active_matrix = np.asarray(
-                matrix[np.ix_(active_modes, active_modes)],
-                dtype=np.complex128,
-            )
-            if not np.all(np.isfinite(active_matrix)):
-                continue
-            eigenvalues = np.linalg.eigvalsh(active_matrix)
-            scale = max(float(np.max(np.abs(eigenvalues), initial=0.0)), 1.0)
-            tolerance = 64 * np.finfo(real_dtype).eps * scale
-            self.power_matrix_valid[frequency_index] = not np.any(eigenvalues < -tolerance)
+        self.power_matrix_valid = power_matrix_valid(self.power_matrix, self.power_basis_valid, real_dtype)
 
         self.measure = real_dtype.type(measure)
         self.handedness = int(handedness)
@@ -1019,6 +1012,11 @@ class EigenmodePortMonitor:
         self.response_type = "driven" if self.is_source else "passive"
 
     def finalise(self, grid):
+        self.result = self.project_waves(grid)
+        return self.result
+
+    def project_waves(self, grid):
+        """Decompose the current DFTs without publishing an intermediate result."""
         nf, nm = self.electric_dft.shape
         complex_dtype = np.dtype(config.sim_config.dtypes["complex"])
         component_epsilon, condition_limit = _coefficient_precision_limits(complex_dtype)
@@ -1095,7 +1093,7 @@ class EigenmodePortMonitor:
             & np.asarray(self.power_matrix_valid, dtype=bool)[np.newaxis, :]
         )
 
-        self.result = EigenmodePortResult(
+        return EigenmodePortResult(
             frequency=self.frequency.copy(),
             incident=incident,
             outgoing=outgoing,
@@ -1103,7 +1101,6 @@ class EigenmodePortMonitor:
             condition_number=condition,
             coefficient_valid=coefficient_valid,
         )
-        return self.result
 
     def write_hdf5(self, base_group):
         group = base_group.create_group(f"eigenmode_ports/port{self.port_index}")
@@ -1150,6 +1147,7 @@ class EigenmodePortMonitor:
         group.attrs["RequestedAnchorPolicy"] = self.owner.requested_anchor_policy
         group.attrs["ResolvedAnchorPolicy"] = self.owner.resolved_anchor_policy
         group.attrs["Tracking"] = getattr(self.owner, "tracking", "legacy")
+        group.attrs["CrossSectionModeSolver"] = getattr(self.owner, "aperture_solver", "cpu")
         group.attrs["Verification"] = getattr(self.owner, "verification", "fast")
         resolved_anchor_union = self.anchor_frequencies[np.any(self.anchor_mode_valid, axis=1)]
         reference_anchor_union = self.anchor_frequencies[
@@ -1198,6 +1196,26 @@ class EigenmodePortMonitor:
             group["power_wave_valid_active_S"] = self.active_s_power_wave_valid.astype(np.uint8)
 
 
+def power_matrix_valid(matrix_bank, basis, real_dtype):
+    """Check the finite positive-semidefinite block of transporting modes."""
+    valid = np.zeros(len(matrix_bank), dtype=bool)
+    for frequency_index, matrix in enumerate(matrix_bank):
+        active_modes = np.flatnonzero(basis[:, frequency_index])
+        if active_modes.size == 0:
+            continue
+        active_matrix = np.asarray(
+            matrix[np.ix_(active_modes, active_modes)],
+            dtype=np.complex128,
+        )
+        if not np.all(np.isfinite(active_matrix)):
+            continue
+        eigenvalues = np.linalg.eigvalsh(active_matrix)
+        scale = max(float(np.max(np.abs(eigenvalues), initial=0.0)), 1.0)
+        tolerance = 64 * np.finfo(real_dtype).eps * scale
+        valid[frequency_index] = not np.any(eigenvalues < -tolerance)
+    return valid
+
+
 def _incident_ratio_valid(denominator, coefficient_valid, power_wave_mask):
     """Apply the incident-spectrum floor independently to both modal bases."""
 
@@ -1235,7 +1253,15 @@ def _complex_csv_fields(value):
     )
 
 
-def _write_active_sparameters(grid, sources, excitation_modes):
+def excitation_modes(port):
+    modes = getattr(port, "excitation_mode_indices", None)
+    if modes is not None:
+        return tuple(modes)
+    mode = getattr(port, "excitation_mode_index", None)
+    return () if mode is None else (mode,)
+
+
+def _write_active_sparameters(grid, sources):
     """Form state-dependent active reflection coefficients for driven channels."""
 
     reference_frequency = np.asarray(grid.eigenmodeports[0].result.frequency)
@@ -1339,7 +1365,7 @@ def _write_active_sparameters(grid, sources, excitation_modes):
     return output_path
 
 
-def finalise_eigenmode_ports(grid):
+def finalise_eigenmode_ports(grid, *, additional_drive=False):
     for port in grid.eigenmodeports:
         port.finalise(grid)
     sources = [port for port in grid.eigenmodeports if port.is_source]
@@ -1353,21 +1379,14 @@ def finalise_eigenmode_ports(grid):
             port.response_type = "passive"
         return None
 
-    def excitation_modes(port):
-        modes = getattr(port, "excitation_mode_indices", None)
-        if modes is not None:
-            return tuple(modes)
-        mode = getattr(port, "excitation_mode_index", None)
-        return () if mode is None else (mode,)
-
     drive_count = sum(len(excitation_modes(port)) for port in sources)
     # A simultaneous driven state is not an S-matrix column. Report the active
     # reflection coefficient b_i/a_i only for each deliberately driven modal
     # channel, while preserving every raw incident/outgoing wave in HDF5.
-    if drive_count != 1:
+    if drive_count != 1 or additional_drive:
         for port in grid.eigenmodeports:
             port.response_type = "driven"
-        return _write_active_sparameters(grid, sources, excitation_modes)
+        return _write_active_sparameters(grid, sources)
 
     source = sources[0]
     for port in grid.eigenmodeports:

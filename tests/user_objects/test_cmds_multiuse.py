@@ -27,7 +27,6 @@ round-trips), with two new wrinkles:
 Regression checks also cover source/receiver construction and known failure modes.
 """
 
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -222,11 +221,10 @@ class TestVoltageSource:
         assert v.order == 3
         assert v.hash == "#voltage_source"
 
-    def test_validate_rejects_unknown_polarisation(self, stub_grid):
-        stub_grid.waveforms.append(make_waveform("wf1"))
-        v = VoltageSource(p1=(0, 0, 0), polarisation="w", resistance=50, waveform_id="wf1")
-        with pytest.raises(ValueError):
-            v._validate_parameters(stub_grid)
+    @pytest.mark.parametrize("polarisation", ["w", "xy", 1])
+    def test_constructor_rejects_unknown_polarisation(self, polarisation):
+        with pytest.raises(ValueError, match="polarisation must be x, y or z"):
+            VoltageSource(p1=(0, 0, 0), polarisation=polarisation, resistance=50, waveform_id="wf1")
 
     def test_validate_rejects_negative_resistance(self, stub_grid):
         stub_grid.waveforms.append(make_waveform("wf1"))
@@ -509,6 +507,9 @@ class TestRxArrayBoundsValidation:
         uip.discretise_static_point.side_effect = lambda point: np.rint(
             np.asarray(point) / stub_grid.dl
         ).astype(int)
+
+        uip.discretise_vector.side_effect = uip.discretise_static_point.side_effect
+        uip.static_position.side_effect = lambda index: np.asarray(index) * stub_grid.dl
 
         # Mock Rx so its inner build chain does not run; we just want to
         # observe the two check_src_rx_point arguments.

@@ -23,8 +23,7 @@ import h5py
 import numpy as np
 
 from gprMax.geometry_tags import UNTAGGED_NAME, validate_geometry_tag
-from gprMax.material_database import create_database_document, write_database
-from gprMax.materials import validate_user_material_id
+from gprMax.material_database import create_database_document, validate_user_material_id, write_database
 from gprMax.toolboxes.Utilities.output_paths import atomic_output_path
 
 

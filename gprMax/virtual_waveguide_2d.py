@@ -36,7 +36,18 @@ def couple_magnetic(guide):
         aux = _plane(guide, getattr(guide.aux_grid, name))
         stop = count + int(axis == transverse)
         if axis == normal:
-            aux[aperture, :stop] = main[plane, lower : lower + stop]
+            trace = main[plane, lower : lower + stop]
+            if guide.exterior:
+                # The 2D TM bulk kernel skips normal H at both outer walls.
+                # Complete that Yee update using the tangential E on the cut.
+                grid = guide.main_grid
+                electric = getattr(grid, guide.reduced.active_electric[0])
+                edge = _plane(guide, electric)[plane, lower : lower + stop + 1]
+                ids = _plane(guide, grid.ID[normal + 3])[plane, lower : lower + stop]
+                coeffs = grid.updatecoeffsH[ids]
+                sign = -1 if (transverse - normal) % 3 == 1 else 1
+                trace[:] = coeffs[:, 0] * trace + sign * coeffs[:, transverse + 1] * np.diff(edge)
+            aux[aperture, :stop] = trace
         normal_stop = main.shape[0] - int(axis != normal)
         rear = (
             slice(0, plane)
@@ -81,6 +92,9 @@ def couple_electric(guide):
             aux[aperture, selected] = value
             main[plane, lower : lower + stop] = aux[aperture, :stop]
         else:
+            if guide.exterior:
+                # This normal E sample lives outside the main grid.
+                continue
             main_inside = plane if guide.direction_sign < 0 else plane - 1
             main[main_inside, lower : lower + stop] = aux[inside, :stop]
         normal_stop = main.shape[0] - int(axis == normal)
