@@ -528,17 +528,20 @@ class TestPrintOpenclInfo:
 
         assert caplog.text.count("|--->Platform:") == 1
 
-    def test_a_second_platform_gets_its_own_heading(self, caplog):
+    def test_a_second_platform_gets_one_heading_for_all_its_devices(self, caplog):
         caplog.set_level(1)
 
         print_opencl_info(
             {
                 0: _opencl_device(name="A", platform="First"),
                 1: _opencl_device(name="B", platform="Second"),
+                2: _opencl_device(name="C", platform="Second"),
             }
         )
 
-        assert caplog.text.count("|--->Platform:") == 2
+        assert caplog.text.count("Platform: First") == 1
+        assert caplog.text.count("Platform: Second") == 1
+        assert "Device 2:" in caplog.text
 
     def test_an_empty_dictionary_prints_only_the_heading(self, caplog):
         caplog.set_level(1)

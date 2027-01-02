@@ -596,12 +596,12 @@ def print_opencl_info(devs):
     logger.basic("|--->OpenCL:")
     logger.debug(f"PyOpenCL: {cl.VERSION_TEXT}")
 
-    for i, (ID, dev) in enumerate(devs.items()):
-        if i == 0:
-            platform = dev.platform.name
-            logger.basic(f"     |--->Platform: {platform}")
-        if platform != dev.platform.name:
-            logger.basic(f"     |--->Platform: {dev.platform.name}")
+    previous_platform = None
+    for ID, dev in devs.items():
+        platform_name = dev.platform.name
+        if platform_name != previous_platform:
+            logger.basic(f"     |--->Platform: {platform_name}")
+            previous_platform = platform_name
         types = cl.device_type.to_string(dev.type)
         device_type = types
         if "CPU" in types:
