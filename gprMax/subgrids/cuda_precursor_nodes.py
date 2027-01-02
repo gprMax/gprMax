@@ -156,6 +156,7 @@ class CUDAPrecursorMixin:
             tpb: threads per block.
         """
         self.k_gather = kernels["gather_taps"]
+        self.k_terminal = kernels.get("gather_terminal_h")
         self.k_interp = kernels.get("bilinear_interp")
         self.k_rows = kernels.get("spline_rows")
         self.k_columns = kernels.get("spline_columns")
@@ -262,13 +263,33 @@ class CUDAPrecursorMixin:
     def _grid(self, total):
         return ((total + self.tpb - 1) // self.tpb, 1, 1)
 
-    def _gather(self, name, weights):
+    def _terminal_args(self, component):
+        """Additional device pointers and cyclic Yee offsets for the H curl."""
+        i = "xyz".index(component)
+        j, k = (i + 1) % 3, (i + 2) % 3
+        _, ny, nz = self.G.Hx.shape
+        strides = (ny * nz, nz, 1)
+        return (
+            self.main_dev["E" + "xyz"[j]].gpudata,
+            self.main_dev["E" + "xyz"[k]].gpudata,
+            self.G.ID_dev.gpudata,
+            self.G.updatecoeffsH_dev.gpudata,
+            np.int64((3 + i) * self.G.Hx.size),
+            np.int32(self.G.updatecoeffsH_dev.shape[1]),
+            np.int32(j),
+            np.int32(k),
+            np.int64(strides[j]),
+            np.int64(strides[k]),
+        )
+
+    def _gather(self, name, weights, *, terminal=False):
         """Slice, filter and transverse-blend into the coarse scratch buffer."""
         d = self.desc[name]
         w = list(weights) + [0.0] * (4 - len(weights))
         total = d["n_a"] * d["n_b"]
 
-        self.k_gather(
+        kernel = self.k_terminal if terminal else self.k_gather
+        kernel(
             np.int32(d["n_a"]),
             np.int32(d["n_b"]),
             np.int64(d["bases"][0]),
@@ -283,6 +304,7 @@ class CUDAPrecursorMixin:
             self.real(w[3]),
             self.main_dev[d["src"]].gpudata,
             self.scratch[name].gpudata,
+            *(self._terminal_args(d["src"][1]) if terminal else ()),
             block=(self.tpb, 1, 1),
             grid=self._grid(total),
         )
@@ -354,7 +376,7 @@ class CUDAPrecursorMixin:
         for fn in field_names:
             self.dev_0[fn].set(self.dev_1[fn])
 
-    def update_magnetic(self):
+    def update_magnetic(self, *, terminal=False):
         self.update_previous_timestep_fields(self.fn_m)
 
         for obj in self.magnetic_slices:
@@ -365,7 +387,7 @@ class CUDAPrecursorMixin:
                 else self.r_weight
             )
             c1, c2 = calculate_weighting_coefficients(w, self.ratio)
-            self._gather(name, self._h_weights(c1, c2))
+            self._gather(name, self._h_weights(c1, c2), terminal=terminal)
             self._interpolate(name)
 
     def update_electric(self):

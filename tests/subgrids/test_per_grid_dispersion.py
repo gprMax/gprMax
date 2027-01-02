@@ -136,7 +136,7 @@ def test_dispersive_arrays_are_allocated_only_on_grids_that_need_them(
             assert grid.mem_est_dispersive() == 0
 
 
-def _parity_scene(*, use_subgrid):
+def _parity_scene(*, grid_type=None):
     dl = 0.002
     domain = (0.12, 0.12, 0.12)
     subgrid_p1 = (0.038, 0.038, 0.038)
@@ -151,8 +151,8 @@ def _parity_scene(*, use_subgrid):
     scene.add(gprMax.DispersiveAveraging(enabled=True))
 
     owner = scene
-    if use_subgrid:
-        owner = gprMax.SubGridHSG(
+    if grid_type is not None:
+        owner = grid_type(
             p1=subgrid_p1,
             p2=subgrid_p2,
             ratio=1,
@@ -200,23 +200,27 @@ def _receiver(group, name):
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
+    "grid_type,mode",
+    [(gprMax.SubGridHSG, "equal_resolution"), (gprMax.SubGridSHSG, "equal_resolution_shsg")],
+)
+@pytest.mark.parametrize(
     "precision,relative_tolerance",
     [("single", 5e-4), ("double", 1e-10)],
 )
 def test_localised_debye_subgrid_matches_uniform_grid_trace(
-    tmp_path, precision, relative_tolerance
+    tmp_path, precision, relative_tolerance, grid_type, mode
 ):
     plain_output = tmp_path / "plain"
     subgrid_output = tmp_path / "subgrid"
 
     gprMax.run(
-        scenes=[_parity_scene(use_subgrid=False)],
+        scenes=[_parity_scene()],
         outputfile=plain_output,
         cpu_precision=precision,
         hide_progress_bars=True,
     )
     gprMax.run(
-        scenes=[_parity_scene(use_subgrid=True)],
+        scenes=[_parity_scene(grid_type=grid_type)],
         outputfile=subgrid_output,
         subgrid=True,
         autotranslate=True,
@@ -233,7 +237,7 @@ def test_localised_debye_subgrid_matches_uniform_grid_trace(
         embedded = localised["subgrids/local_grid"]
         subgrid_internal = _receiver(embedded, "inside")
 
-        assert embedded.attrs["coupling_mode"] == "equal_resolution"
+        assert embedded.attrs["coupling_mode"] == mode
         assert embedded.attrs["subgrid_pml_thickness"] == 0
         assert embedded.attrs["interpolation"] == 0
         assert not bool(embedded.attrs["filter"])

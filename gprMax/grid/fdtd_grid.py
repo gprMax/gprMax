@@ -2187,7 +2187,7 @@ class FDTDGrid:
 
         return Iz
 
-    def dispersion_analysis(self, iterations: int):
+    def dispersion_analysis(self, iterations: int, *, source_band=None):
         """Check to see if numerical dispersion might be a problem.
 
         Raises:
@@ -2195,7 +2195,10 @@ class FDTDGrid:
         """
         failure = None
         try:
-            results = self._dispersion_analysis(iterations)
+            if source_band is None:
+                results = self._dispersion_analysis(iterations)
+            else:
+                results = self._material_resolution(*source_band)
         except (ValueError, FloatingPointError, OverflowError, ZeroDivisionError) as exc:
             results = None
             failure = str(exc)
@@ -2273,7 +2276,8 @@ class FDTDGrid:
             if not allow_underresolved:
                 raise ValueError(
                     f"Insufficient spatial resolution in material {results['material'].ID!r}: "
-                    f"{results['N']:.3g} cells per {results.get('sampling_kind', 'phase wavelength')}; "
+                    f"{results['N']:.3g} cells per {results.get('sampling_kind', 'phase wavelength')} "
+                    f"on grid [{self.name}] at {results.get('sampling_frequency', results['maxfreq']):g} Hz; "
                     "refine the active spatial steps or reduce the excitation bandwidth. "
                     "For an intentional under-resolved run, use --allow-underresolved "
                     "or allow_underresolved=True in the Python API."
@@ -2330,23 +2334,45 @@ class FDTDGrid:
             results: dict of results from dispersion analysis.
         """
 
-        # deltavp: homogeneous lossless axial phase-velocity error (percentage)
-        # N: minimum sampled phase-wavelength density (or labelled tensor bound)
-        # material: material limiting spatial sampling
-        # maxfreq: maximum significant frequency
-        # error: error message
+        return self._material_resolution(*self._source_band(iterations))
+
+    def _material_resolution(self, maxfreq, error):
+        """Assess the incident band with this grid's own materials, spacing and dt."""
         results = {
             "deltavp": None,
             "N": None,
             "material": None,
-            "maxfreq": [],
-            "error": "",
+            "maxfreq": maxfreq if maxfreq is not None else [],
+            "error": error,
         }
+        if maxfreq is not None:
+            results.update(spatial_resolution(self, maxfreq, config.get_model_config().mode))
+        return results
 
+    @staticmethod
+    def coupled_source_band(grids) -> tuple[float | None, str]:
+        """Combine bandwidths in Hz, never waveform samples on different clocks."""
+        limits = []
+        errors = []
+        for grid in grids:
+            if not any(w.amp != 0 for w in grid.waveforms):
+                continue
+            limit, error = grid._source_band(grid.iterations)
+            if limit is not None:
+                limits.append(limit)
+            if error:
+                errors.append(f"[{grid.name}] {error}")
+        if not limits and not errors:
+            return None, "no non-zero-amplitude waveform detected."
+        return max(limits, default=None), "; ".join(errors)
+
+    def _source_band(self, iterations: int) -> tuple[float | None, str]:
+        """Estimate the maximum significant frequency on the waveform owner's clock."""
         # Inspect nonzero waveform definitions, not rank-local source ownership:
         # an MPI rank or subgrid can receive waves launched elsewhere. A zero
         # amplitude waveform can belong to a passive TL/voltage port and must
         # neither extend the excitation band nor make its estimation fail.
+        limits = []
         errors = []
         active_waveforms = 0
         if self.waveforms:
@@ -2355,7 +2381,7 @@ class FDTDGrid:
                     continue
                 active_waveforms += 1
                 if waveform.type in ["sine", "contsine"]:
-                    results["maxfreq"].append(4 * waveform.freq)
+                    limits.append(4 * waveform.freq)
 
                 elif waveform.type == "impulse":
                     errors.append("impulse waveform used.")
@@ -2404,7 +2430,7 @@ class FDTDGrid:
                             < -config.get_model_config().numdispersion["highestfreqthres"]
                         )
                         if crossings.size:
-                            results["maxfreq"].append(freqs[freqmaxpower + crossings[0]])
+                            limits.append(freqs[freqmaxpower + crossings[0]])
                         else:
                             errors.append(
                                 "waveform spectrum has not decayed to the bandwidth threshold "
@@ -2420,13 +2446,4 @@ class FDTDGrid:
                 errors.append("no non-zero-amplitude waveform detected.")
         else:
             errors.append("no waveform detected.")
-        results["error"] = "; ".join(sorted(set(errors)))
-
-        if results["maxfreq"]:
-            results["maxfreq"] = max(results["maxfreq"])
-
-            results.update(
-                spatial_resolution(self, results["maxfreq"], config.get_model_config().mode)
-            )
-
-        return results
+        return max(limits, default=None), "; ".join(sorted(set(errors)))

@@ -1,6 +1,7 @@
-"""CPU/CUDA HSG dielectric-sphere RCS checked against the independent Mie series.
+"""CPU/CUDA HSG and SHSG dielectric-sphere RCS against the Mie series.
 
 Example: python -m testing.validation.validate_subgrid_dielectric_sphere --gpu 0
+Switched CPU: python -m testing.validation.validate_subgrid_dielectric_sphere --shsg --output-dir mie-shsg
 Use separate output directories for CPU/CUDA and interpolation-order comparisons.
 """
 
@@ -17,7 +18,7 @@ from testing.validation.mie_dielectric import dielectric_sphere_bistatic_rcs
 from testing.validation.validate_dielectric_sphere_rcs import FREQUENCIES, RADIUS, RELATIVE_PERMITTIVITY
 
 
-def build_scene(order=1, threads=4):
+def build_scene(order=1, threads=4, *, switched=False):
     scene = gprMax.Scene()
     centre = (0.081,) * 3
     for obj in (
@@ -28,7 +29,9 @@ def build_scene(order=1, threads=4):
         gprMax.Waveform(wave_type="ricker", amp=1, freq=4.5e9, id="pulse"),
     ):
         scene.add(obj)
-    fine = gprMax.SubGridHSG(p1=(0.054,) * 3, p2=(0.108,) * 3, ratio=3, interpolation=order, id="sphere_grid")
+    bounds = dict(p1=(0.054,) * 3, p2=(0.108,) * 3, ratio=3, id="sphere_grid")
+    grid_type = gprMax.SubGridSHSG if switched else gprMax.SubGridHSG
+    fine = grid_type(**bounds, interpolation=order)
     scene.add(fine)
     fine.add(gprMax.Material(er=RELATIVE_PERMITTIVITY, se=0, mr=1, sm=0, id="dielectric"))
     fine.add(gprMax.Sphere(p1=centre, r=RADIUS, material_id="dielectric"))
@@ -50,6 +53,7 @@ def build_scene(order=1, threads=4):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpu", type=int)
+    parser.add_argument("--shsg", action="store_true", help="Use switched Huygens subgridding")
     parser.add_argument("--order", type=int, choices=range(1, 6), default=1)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--output-dir", type=Path, required=True)
@@ -59,7 +63,7 @@ def main():
     options = {} if args.gpu is None else {"gpu": [args.gpu]}
     start = perf_counter()
     gprMax.run(
-        scenes=[build_scene(args.order, args.threads)],
+        scenes=[build_scene(args.order, args.threads, switched=args.shsg)],
         outputfile=target,
         subgrid=True,
         autotranslate=True,
@@ -79,6 +83,7 @@ def main():
     )
     errors = 10 * np.log10(rcs / mie)
     summary = dict(
+        formulation="SHSG" if args.shsg else "HSG",
         backend="cpu" if args.gpu is None else f"cuda:{args.gpu}",
         order=args.order,
         precision="double",
@@ -96,7 +101,7 @@ def main():
     (args.output_dir / "summary.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary, indent=2), flush=True)
     if not summary["passed"]:
-        raise SystemExit("HSG dielectric-sphere Mie comparison failed the production model's tolerances")
+        raise SystemExit("Subgrid dielectric-sphere Mie comparison failed the production model's tolerances")
 
 
 if __name__ == "__main__":

@@ -27,6 +27,32 @@ import pytest
 from gprMax.toolboxes.Utilities.outputfiles_merge import get_output_data, main, merge_files
 
 
+@pytest.mark.parametrize(
+    "attribute, first, second",
+    [
+        ("coupling_mode", "refining_hsg", "refining_shsg"),
+        ("coupling_mode", "equal_resolution_shsg", "equal_resolution"),
+        ("coupling_mode", None, "refining_shsg"),
+        ("filter", False, True),
+        ("CellIndexOrigin", None, [0.1, 0.2, 0.3]),
+        ("dx_dy_dz", [0.001] * 3, [0.002] * 3),
+        ("nx_ny_nz", None, [30, 40, 50]),
+        ("shsg_main_loss_EH", [0, 0.0375], [0, 0.1]),
+        ("shsg_fine_loss_EH", [0.1, 0.1], [0.1, 0.2]),
+    ],
+)
+def test_merge_rejects_incompatible_subgrid_provenance(tmp_path, attribute, first, second):
+    paths = [tmp_path / "left.h5", tmp_path / "right.h5"]
+    for path, value in zip(paths, (first, second)):
+        _write_output(path)
+        if value is not None:
+            with h5py.File(path, "r+") as f:
+                f["subgrids/fine"].attrs[attribute] = value
+    for pair in (paths, paths[::-1]):
+        with pytest.raises(ValueError, match=attribute):
+            merge_files(pair, merged_outputfile=tmp_path / "combined.h5")
+
+
 def _write_output(
     filename, offset=0, iterations=3, dtype=np.float64, record=True, trace_offset=0.0
 ):
@@ -105,10 +131,60 @@ def _write_output(
         )
 
 
+@pytest.mark.parametrize("path, kind", [
+    ("tls/tl1", "TransmissionLine"), ("frills/frill1", "MagneticFrillSource"),
+])
+def test_rigid_subgrid_translation_preserves_feed_identity(tmp_path, path, kind):
+    files = [tmp_path / "one.h5", tmp_path / "two.h5"]
+    ids = [f"{kind}(45,48,51)", f"{kind}(48,48,51)"]
+    for i, filename in enumerate(files):
+        _write_output(filename)
+        with h5py.File(filename, "r+") as f:
+            grid = f["subgrids/fine"]
+            grid.attrs["CellIndexOrigin"] = (0.030 + 0.003 * i, 0.030, 0.030)
+            grid.attrs["dx_dy_dz"] = (0.001,) * 3
+            grid.attrs["nx_ny_nz"] = (60,) * 3
+            feed = grid.create_group(path)
+            feed.attrs["ID"] = ids[i]
+            feed.attrs["GridPosition"] = (15, 18, 21)
+            feed.attrs["Position"] = (0.045 + 0.003 * i, 0.048, 0.051)
+            feed.attrs["Polarisation"] = "z"
+            feed.attrs["ReferenceImpedance"] = 50
+            feed["Vtotal"] = np.arange(7) + i
+
+    merged = merge_files(files, tmp_path / "merged.h5")
+    with h5py.File(merged, "r") as f:
+        grid = f["subgrids/fine"]
+        assert "ID" not in grid[path].attrs
+        assert list(grid[f"trace_metadata/{path}/ID"].asstr()[:]) == ids
+        np.testing.assert_array_equal(grid[f"{path}/Vtotal"][:, 1], np.arange(6) + 1)
+
+    for attr, value in (
+        ("ID", "other"), ("GridPosition", (16, 18, 21)),
+        ("Polarisation", "x"), ("ReferenceImpedance", 75),
+    ):
+        with h5py.File(files[1], "r+") as f:
+            attrs = f[f"subgrids/fine/{path}"].attrs
+            original = attrs[attr]
+            attrs[attr] = value
+        with pytest.raises(ValueError, match="Voltage-port metadata"):
+            merge_files(files, tmp_path / "invalid.h5")
+        with h5py.File(files[1], "r+") as f:
+            f[f"subgrids/fine/{path}"].attrs[attr] = original
+
+
 def test_merge_preserves_receiver_metadata_and_subgrid_outputs(tmp_path):
     files = [tmp_path / "model1.h5", tmp_path / "model2.h5"]
     _write_output(files[0])
     _write_output(files[1], offset=1)
+
+    # Mix a legacy N-sample line with a native N+1 history. The final
+    # solver endpoint must never appear in the three-row matrix below.
+    with h5py.File(files[1], "a") as output:
+        line = output["tls/tl1"]
+        values = line["Vtotal"][:]
+        del line["Vtotal"]
+        line["Vtotal"] = np.append(values, -999.0)
 
     merged = merge_files(files)
 
@@ -190,6 +266,18 @@ def test_merge_rejects_files_without_receiver_ascans(tmp_path):
 
     with pytest.raises(ValueError, match="does not merge frequency-domain"):
         merge_files([filename])
+
+
+@pytest.mark.parametrize("dataset, length", [("Vtotal", 2), ("Vtotal", 5), ("time_voltage", 4)])
+def test_merge_rejects_invalid_transmission_line_history(tmp_path, dataset, length):
+    source = tmp_path / "model1.h5"
+    _write_output(source, iterations=3)
+    with h5py.File(source, "a") as output:
+        line = output["tls/tl1"]
+        del line[dataset]
+        line[dataset] = np.arange(length, dtype=float)
+    with pytest.raises(ValueError, match=f"tls/tl1/{dataset}"):
+        merge_files([source], tmp_path / "merged.h5")
 
 
 def test_merge_accepts_terminal_voltage_without_point_receiver(tmp_path):

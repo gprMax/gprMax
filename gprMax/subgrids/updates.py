@@ -23,7 +23,9 @@ from gprMax.subgrids.grid import SubGridBaseGrid
 
 from ..updates.cpu_updates import CPUUpdates
 from .precursor_nodes import PrecursorNodes, PrecursorNodesEqualResolution, PrecursorNodesFiltered
+from .subcycling import SubgridPhases
 from .subgrid_hsg import SubGridHSG
+from .subgrid_shsg import SubGridSHSG
 
 logger = logging.getLogger(__name__)
 
@@ -37,22 +39,29 @@ def create_updates(model: Model):
     if config.sim_config.general["solver"] == "cuda":
         from .cuda_subgrid_updates import create_cuda_updates
 
+        if model.subgrids and isinstance(model.subgrids[0], SubGridSHSG):
+            from .shsg_loss import switched_materials
+
+            # Device arrays own their copies once the constructor returns.
+            with switched_materials(model.G, model.subgrids):
+                return create_cuda_updates(model, SubGridSHSG)
         return create_cuda_updates(model, SubGridHSG)
 
     updaters = []
 
     for sg in model.subgrids:
-        sg_type = type(sg)
-        if sg_type == SubGridHSG and sg.equal_resolution:
-            precursors = PrecursorNodesEqualResolution(model.G, sg)
-        elif sg_type == SubGridHSG and sg.filter:
-            precursors = PrecursorNodesFiltered(model.G, sg)
-        elif sg_type == SubGridHSG:
-            precursors = PrecursorNodes(model.G, sg)
-        else:
+        if type(sg) not in (SubGridHSG, SubGridSHSG):
             message = f"{str(sg)} is not a subgrid type"
             logger.error(message)
             raise ValueError(message)
+
+        incoming = sg.outer if isinstance(sg, SubGridSHSG) else sg
+        if sg.equal_resolution:
+            precursors = PrecursorNodesEqualResolution(model.G, incoming)
+        elif sg.filter:
+            precursors = PrecursorNodesFiltered(model.G, incoming)
+        else:
+            precursors = PrecursorNodes(model.G, incoming)
 
         # The main grid may now have a nonzero hard-source E(0). Seed the
         # current electric precursor level before hsg_2 first reads it;
@@ -62,8 +71,9 @@ def create_updates(model: Model):
         sgu = SubgridUpdater(sg, precursors, model.G)
         updaters.append(sgu)
 
-    updates = SubgridUpdates(model.G, updaters)
-    return updates
+    if updaters and isinstance(updaters[0].grid, SubGridSHSG):
+        return SwitchedSubgridUpdates(model.G, updaters)
+    return SubgridUpdates(model.G, updaters)
 
 
 class SubgridUpdates(CPUUpdates):
@@ -83,8 +93,35 @@ class SubgridUpdates(CPUUpdates):
         for sg_updater in self.updaters:
             sg_updater.hsg_2()
 
+    def finalise(self):
+        for updater in self.updaters:
+            updater.finish_subcycling()
+        super().finalise()
 
-class SubgridUpdater(CPUUpdates[SubGridBaseGrid]):
+
+class SwitchedSubgridUpdates(SubgridUpdates):
+    """Scope auxiliary coefficients to solving, never geometry I/O or reuse."""
+
+    def time_start(self):
+        from contextlib import ExitStack
+
+        from .shsg_loss import switched_materials
+
+        # Solver.solve owns cleanup even if a later surface or update fails.
+        self.losses = ExitStack()
+        subgrids = [updater.grid for updater in self.updaters]
+        self.losses.enter_context(switched_materials(self.grid, subgrids))
+        for sg in subgrids:
+            self.losses.enter_context(sg.outer.bind(sg))
+            self.losses.enter_context(sg.inner.bind(sg))
+        super().time_start()
+
+    def cleanup(self):
+        self.losses.close()
+        super().cleanup()
+
+
+class SubgridUpdater(CPUUpdates[SubGridBaseGrid], SubgridPhases):
     """Handles updating the electric and magnetic fields of an HSG subgrid.
     The IS, OS, subgrid region and the electric/magnetic sources are updated
     using the precursor regions.
@@ -142,87 +179,3 @@ class SubgridUpdater(CPUUpdates[SubGridBaseGrid]):
         # update_electric_sources() has just advanced the shared fine-grid
         # iteration counter, so the terminal history index is one behind it.
         return super().update_network_terminals(self.iteration - 1)
-
-    def hsg_1(self):
-        """First half of the subgrid update. Takes the time step up to the main
-        grid magnetic update.
-        """
-
-        G = self.G
-        subgrid = self.grid
-        precursors = self.precursors
-
-        # Copy the main grid electric fields at the IS position
-        precursors.update_electric()
-
-        upper_m = int(subgrid.ratio / 2 - 0.5)
-
-        for m in range(1, upper_m + 1):
-            self.update_electric_a()
-            self.update_electric_pml()
-            precursors.interpolate_magnetic_in_time(int(m + subgrid.ratio / 2 - 0.5))
-            subgrid.update_electric_is(precursors)
-            self.update_electric_sources()
-            self.update_electric_b()
-            self.update_network_terminals()
-            self.store_outputs()
-            self.update_magnetic()
-            self.update_magnetic_pml()
-            precursors.interpolate_electric_in_time(m)
-            subgrid.update_magnetic_is(precursors)
-            self.update_magnetic_sources()
-
-        self.update_electric_a()
-        # Ratio-one construction omits auxiliary boundary slabs, but explicit
-        # internal absorbers still need the ordinary PML corrections.
-        self.update_electric_pml()
-        precursors.calc_exact_magnetic_in_time()
-        subgrid.update_electric_is(precursors)
-        self.update_electric_sources()
-        self.update_electric_b()
-        self.update_network_terminals()
-        self.store_outputs()
-        subgrid.update_electric_os(G)
-
-    def hsg_2(self):
-        """Second half of the subgrid update. Takes the time step up to the main
-        grid electric update.
-        """
-
-        G = self.G
-        subgrid = self.grid
-        precursors = self.precursors
-
-        # Copy the main grid magnetic fields at the IS position
-        precursors.update_magnetic()
-
-        # Before the first fine-grid magnetic update the subgrid is at its
-        # initial E(0), H(-1/2) state.  Record that state explicitly; all
-        # subsequent output is recorded immediately after a complete electric
-        # update, when the same Yee staggering is present again.
-        if self.iteration == 0:
-            self.store_outputs()
-
-        upper_m = int(subgrid.ratio / 2 - 0.5)
-
-        for m in range(1, upper_m + 1):
-            self.update_magnetic()
-            self.update_magnetic_pml()
-            precursors.interpolate_electric_in_time(int(m + subgrid.ratio / 2 - 0.5))
-            subgrid.update_magnetic_is(precursors)
-            self.update_magnetic_sources()
-            self.update_electric_a()
-            self.update_electric_pml()
-            precursors.interpolate_magnetic_in_time(m)
-            subgrid.update_electric_is(precursors)
-            self.update_electric_sources()
-            self.update_electric_b()
-            self.update_network_terminals()
-            self.store_outputs()
-
-        self.update_magnetic()
-        self.update_magnetic_pml()
-        precursors.calc_exact_electric_in_time()
-        subgrid.update_magnetic_is(precursors)
-        self.update_magnetic_sources()
-        subgrid.update_magnetic_os(G)

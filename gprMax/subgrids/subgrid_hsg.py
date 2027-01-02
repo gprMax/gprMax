@@ -25,9 +25,13 @@ from .grid import SubGridBaseGrid
 logger = logging.getLogger(__name__)
 
 
-class SubGridHSG(SubGridBaseGrid):
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
+class HuygensSurfaceUpdates:
+    """CPU corrections shared by HSG and SHSG.
+
+    The historical suffixes describe HSG: *_is drives the fine grid from
+    precursors and *_os drives the main grid from coincident fine samples.
+    SHSG supplies the opposite physical boxes to those same operations.
+    """
 
     def update_magnetic_is(self, precursors):
         """Updates the subgrid nodes at the IS with the currents derived
@@ -654,6 +658,50 @@ class SubGridHSG(SubGridBaseGrid):
             self.n_boundary_cells,
             config.get_model_config().ompthreads,
         )
+
+
+class SubGridHSG(HuygensSurfaceUpdates, SubGridBaseGrid):
+    def check_placement(self, model):
+        """Check HSG precursor support in main-grid cells, before allocating fields."""
+        self.lower = (self.i0, self.j0, self.k0)
+        self.upper = (self.i1, self.j1, self.k1)
+        for axis, lo, hi in zip("xyz", self.lower, self.upper):
+            if hi <= lo:
+                raise ValueError(f"HSG {self.name}: the inner surface must enclose a volume.")
+            # A half-staggered transverse axis has hi-lo samples, not hi-lo+1.
+            if hi - lo <= self.interpolation:
+                raise ValueError(
+                    f"HSG {self.name}: {axis} needs more than {self.interpolation} main "
+                    "cells for the requested interpolation degree."
+                )
+
+        for other in model.subgrids:
+            gaps = sorted(
+                max(lo - other_hi, other_lo - hi)
+                for lo, hi, other_lo, other_hi in zip(
+                    self.lower, self.upper, other.lower, other.upper
+                )
+            )
+            # Both directions matter: each donor returns at its outer surface,
+            # but the receiving grid samples the main field at its inner one.
+            for receiver, donor in ((self, other), (other, self)):
+                sep = donor.is_os_sep
+                # H is both read half a cell outside the inner face and
+                # corrected half a cell outside the neighbour's outer face.
+                # Sharing that sample would make the result order-dependent.
+                # Filtering adds one more cell along the reading normal.
+                reach = sep + int(receiver.filter)
+                # Parallel faces: one transverse coordinate is half-staggered
+                # on both, requiring a positive overlap on that axis. With
+                # perpendicular faces each half-step meets an inward one.
+                parallel = gaps[0] < sep and gaps[1] <= sep and gaps[2] <= reach + 1
+                perpendicular = gaps[1] <= sep and gaps[2] <= reach
+                if parallel or perpendicular:
+                    raise ValueError(
+                        f"HSG {receiver.name}: inner-surface sampling intersects the "
+                        f"coupling region of {donor.name}. For facing boxes leave at "
+                        f"least {reach + 2} main cells between inner surfaces."
+                    )
 
     def print_info(self):
         """Prints information about the subgrid.

@@ -348,8 +348,28 @@ class TestBuild:
 
     def test_two_subgrids_of_the_same_type_are_allowed(self, command, model):
         command(id="one").build(model)
-        command(id="two").build(model)
+        command(id="two", p1=(0.020,) * 3, p2=(0.026,) * 3).build(model)
         assert len(model.subgrids) == 2
+
+    def test_coincident_boxes_are_rejected(self, command, model):
+        command(id="one").build(model)
+        with pytest.raises(ValueError, match="sampling intersects"):
+            command(id="two").build(model)
+
+    @pytest.mark.parametrize("options", [
+        {"is_os_sep": 0}, {"is_os_sep": -1}, {"is_os_sep": 2.5},
+        {"interpolation": 6}, {"interpolation": True}, {"filter": "false"},
+        {"subgrid_pml_thickness": -1},
+    ])
+    def test_invalid_controls(self, command, options):
+        with pytest.raises(ValueError, match=next(iter(options))):
+            command(**options)
+
+    def test_grid_extent_after_snapping(self, command, model):
+        with pytest.raises(ValueError, match="volume"):
+            command(p2=(0.0104, 0.016, 0.016)).build(model)
+        with pytest.raises(ValueError, match="interpolation degree"):
+            command(p2=(0.012, 0.016, 0.016), interpolation=2).build(model)
 
     def test_mixing_subgrid_types_raises(self, command, model):
         command(id="one").build(model)

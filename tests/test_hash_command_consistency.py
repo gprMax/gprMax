@@ -31,7 +31,15 @@ from gprMax.user_objects.user_objects import UserObject
 API_ONLY_OBJECTS = {
     "PMLProps",  # Deprecated compatibility wrapper; use its two replacement commands.
     "SubGridHSG",  # Subgrids are currently defined through the Python API only.
+    "SubGridSHSG",
 }
+
+
+@pytest.mark.parametrize("grid_type", [gprMax.SubGridHSG, gprMax.SubGridSHSG])
+def test_subgrid_labels_are_not_input_commands(grid_type):
+    command = grid_type.hash.fget(None)
+    with pytest.raises(SyntaxError, match=command):
+        check_cmd_names([f"{command}:\n"], checkessential=False)
 
 
 def public_user_object_hashes():

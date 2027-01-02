@@ -17,6 +17,7 @@
 
 import logging
 from copy import copy
+from numbers import Integral
 from typing import List, Tuple, Union
 
 import numpy as np
@@ -25,6 +26,7 @@ from gprMax.grid.fdtd_grid import FDTDGrid
 from gprMax.model import Model
 from gprMax.subgrids.grid import SubGridBaseGrid
 from gprMax.subgrids.mpi_preflight import validate_subgrid_against_mpi
+from gprMax.subgrids.shsg_loss import FINE_LOSS, MAIN_LOSS, loss_pair
 from gprMax.subgrids.subgrid_hsg import SubGridHSG as SubGridHSGUser
 from gprMax.user_inputs import MainGridUserInput
 from gprMax.user_objects.user_objects import (
@@ -50,6 +52,17 @@ def validate_subgrid_id(identifier):
             f"Subgrid ID {identifier!r} must be a nonempty string without path separators "
             "or NUL, and cannot be '.' or '..'."
         )
+
+
+def _check_transfer_options(method, ratio, interpolation, filter):
+    if ratio != 1 and (
+        isinstance(interpolation, bool)
+        or not isinstance(interpolation, Integral)
+        or not 1 <= interpolation <= 5
+    ):
+        raise ValueError(f"{method} interpolation must be a spline degree from 1 to 5.")
+    if not isinstance(filter, bool):
+        raise ValueError(f"{method} filter must be True or False.")
 
 
 class SubGridBase(ModelUserObject):
@@ -144,7 +157,7 @@ class SubGridBase(ModelUserObject):
             )
 
     def setup(self, sg: SubGridBaseGrid, model: Model):
-        """ "Common setup to both all subgrid types."""
+        """Set up a subgrid and validate its placement before registering it."""
         validate_subgrid_id(self.kwargs["id"])
         if any(existing.name == self.kwargs["id"] for existing in model.subgrids):
             raise ValueError(f"Duplicate subgrid ID {self.kwargs['id']!r} in model")
@@ -182,17 +195,6 @@ class SubGridBase(ModelUserObject):
         # Set the indices related to the subgrids main grid placement
         self.set_main_grid_indices(sg, uip, p1, p2)
 
-        """
-        try:
-            uip.check_box_points([sg.i0, sg.j0, sg.k0],
-                                 [sg.i1, sg.j1, sg.k1], cmd_str)
-        except CmdInputError:
-            es_f = 'The subgrid should extend at least {} cells'
-            es = es_f.format(sg.is_os_sep * 2)
-            logger.exception(cmd_str, es)
-            raise ValueError
-        """
-
         self.set_working_region_cells(sg)
         self.set_total_cells(sg)
         self.set_iterations(sg, model)
@@ -201,16 +203,13 @@ class SubGridBase(ModelUserObject):
         # Copy a reference for the main grid to the sub grid
         sg.parent_grid = model.G
 
-        # Inherit the time window from the main grid. Without this, sg.timewindow
-        # stays at the FDTDGrid default of 0.0, so any source built in the subgrid
-        # without an explicit start/stop (stop defaults to grid.timewindow) would
-        # only be active for iteration 0.
+        # The default source stop is inclusive. For N main samples we save
+        # N*r fine samples, including r-1 after the last coincident E sample.
+        # Use the same sample*dt arithmetic as the source gates. Independently
+        # rounded clocks can otherwise drop even the coincident sample.
         sg.timewindow = model.G.timewindow
-
-        # Copy a subgrid reference to self so that children.build(grid, uip)
-        # can access the correct grid. Scene releases this reference even if
-        # construction fails; retaining it would also retain sg.parent_grid.
-        self.subgrid = sg
+        if sg.ratio > 1:
+            sg.timewindow = max(sg.timewindow, (sg.iterations - 1) * sg.dt)
 
         # Copy over built in materials
         sg.materials = [copy(m) for m in model.G.materials if m.type == "builtin"]
@@ -222,7 +221,10 @@ class SubGridBase(ModelUserObject):
                 logger.error(message)
                 raise ValueError(message)
 
-        # Reference the subgrid under the main grid to which it belongs
+        # Check against previously accepted grids before publishing this one.
+        # Scene releases the temporary reference after building the children.
+        sg.check_placement(model)
+        self.subgrid = sg
         model.subgrids.append(sg)
 
 
@@ -283,6 +285,16 @@ class SubGridHSG(SubGridBase):
         interpolation=1,
         filter=True,
     ):
+        if isinstance(is_os_sep, bool) or not isinstance(is_os_sep, Integral) or is_os_sep < 1:
+            raise ValueError("HSG requires a positive integer is_os_sep in main-grid cells.")
+        if ratio != 1:
+            _check_transfer_options("HSG", ratio, interpolation, filter)
+        if ratio != 1 and (
+            isinstance(subgrid_pml_thickness, bool)
+            or not isinstance(subgrid_pml_thickness, Integral)
+            or subgrid_pml_thickness < 0
+        ):
+            raise ValueError("HSG subgrid_pml_thickness must be a non-negative integer.")
         # The HSG formulation fixes this separation. Keep the public argument
         # for API compatibility, but deliberately do not use a supplied value.
         pml_separation = ratio // 2 + 2
@@ -301,7 +313,7 @@ class SubGridHSG(SubGridBase):
         kwargs["p2"] = p2
         kwargs["ratio"] = ratio
         kwargs["id"] = id
-        kwargs["is_os_sep"] = is_os_sep
+        kwargs["is_os_sep"] = int(is_os_sep)
         kwargs["pml_separation"] = pml_separation
         kwargs["subgrid_pml_thickness"] = subgrid_pml_thickness
         kwargs["interpolation"] = interpolation
@@ -319,5 +331,68 @@ class SubGridHSG(SubGridBase):
             sg = CUDASubGridHSG(**self.kwargs)
         else:
             sg = SubGridHSGUser(**self.kwargs)
+        self.setup(sg, model)
+        return sg
+
+
+class SubGridSHSG(SubGridBase):
+    """Switched Huygens subgrid (3D CPU or CUDA).
+
+    Args:
+        p1 (tuple): Lower corner of the inner surface in main-grid metres.
+        p2 (tuple): Upper corner of the inner surface in main-grid metres.
+        ratio (int): Odd refinement ratio, or 1 for direct transfer.
+        id (str): Required unique subgrid name.
+        is_os_sep (int): Separation in main-grid cells (at least three).
+        interpolation (int): Spatial spline degree 1–5, as for HSG. Defaults to 1.
+        filter (bool): Apply the incoming three-point filter (default True).
+            Both interpolation and filtering are disabled for direct 1:1 transfer.
+        main_loss (tuple): Dimensionless (electric, magnetic) numerical losses
+            in the main inner box. Default (0, 0.0375).
+        fine_loss (tuple): Corresponding losses outside the fine outer surface.
+            Default (0.1, 0.1). Each factor must be finite and non-negative.
+    """
+
+    @property
+    def order(self):
+        return 18
+
+    @property
+    def hash(self):
+        return "#subgrid_shsg"
+
+    def __init__(
+        self, p1=None, p2=None, ratio=3, id="", is_os_sep=3, interpolation=1, filter=True,
+        *, main_loss=MAIN_LOSS, fine_loss=FINE_LOSS,
+    ):
+        if not isinstance(is_os_sep, Integral) or is_os_sep < 3:
+            raise ValueError("SHSG requires an integer is_os_sep of at least 3 main-grid cells.")
+        _check_transfer_options("SHSG", ratio, interpolation, filter)
+        # No auxiliary PML. One fine cell outside the outer surface carries
+        # the staggered magnetic correction. The main-domain PML is unchanged.
+        super().__init__(
+            p1=p1,
+            p2=p2,
+            ratio=ratio,
+            id=id,
+            is_os_sep=int(is_os_sep),
+            pml_separation=1,
+            subgrid_pml_thickness=0,
+            interpolation=0 if ratio == 1 else int(interpolation),
+            filter=ratio != 1 and filter,
+            main_loss=loss_pair("main_loss", main_loss),
+            fine_loss=loss_pair("fine_loss", fine_loss),
+        )
+
+    def build(self, model: Model):
+        from gprMax import config
+        from .subgrid_shsg import SubGridSHSG as SHSGGrid
+
+        solver = config.sim_config.general["solver"]
+        if solver not in ("cpu", "cuda") or model.G.is_distributed:
+            raise ValueError("SubGridSHSG requires CPU or CUDA without domain decomposition.")
+        if solver == "cuda":
+            from .cuda_subgrid_hsg import CUDASubGridSHSG as SHSGGrid
+        sg = SHSGGrid(**self.kwargs)
         self.setup(sg, model)
         return sg

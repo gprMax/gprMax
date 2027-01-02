@@ -306,6 +306,16 @@ and refer to the first trace. The merged grid attributes include ``ntraces``
 and identify the content as
 ``real_time_domain_receivers_and_terminal_voltages``.
 
+If you translate an entire subgrid between independently built scenes,
+keep each transmission line or magnetic frill at the same local grid
+index and in the same declaration order. Its automatically generated ID
+contains global coordinates, so the ID may change. The merger verifies
+that change against the subgrid origin, feed position and spacing, and
+still checks the polarisation and impedance. The original IDs are stored
+per trace, for example in ``subgrids/fine/trace_metadata/tls/tl1/ID``.
+There is no single group ID when these names differ. This exception does
+not match arbitrary renamed ports or move feeds within a stationary grid.
+
 This is deliberately an A-scan-to-B-scan utility. It merges the ordinary
 receiver components ``Ex``, ``Ey``, ``Ez``, ``Hx``, ``Hy``, ``Hz``, ``Ix``,
 ``Iy``, and ``Iz``. It also merges the authoritative total terminal voltage

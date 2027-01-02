@@ -737,13 +737,18 @@ def validate_tfsf_subgrid_enclosure(model) -> None:
         box_lower, box_upper = corners[:3], corners[3:]
         for subgrid in model.subgrids:
             outer_lower, outer_upper = _subgrid_outer_bounds(subgrid, model.G)
+            # SHSG samples the incoming fields on the outer surface itself.
+            # Its precursor filter must not straddle a TFSF discontinuity.
+            halo = getattr(subgrid, "precursor_halo", 0)
+            outer_lower -= halo
+            outer_upper += halo
             if not _boxes_overlap(box_lower, box_upper, outer_lower, outer_upper):
                 continue
             if not (np.all(box_lower < outer_lower) and np.all(box_upper > outer_upper)):
                 raise ValueError(
                     f"DiscretePlaneWave[{index}] TFSF box must strictly enclose "
                     f"the complete outer coupling surface of subgrid {subgrid.name!r}, "
-                    "or be disjoint from it."
+                    "including any SHSG precursor stencil, or be disjoint from it."
                 )
 
 

@@ -57,7 +57,7 @@ from .studies import (
     combine_embedded_modal_responses,
     modal_array_weights,
 )
-from .subgrids.user_objects import SubGridHSG
+from .subgrids.user_objects import SubGridHSG, SubGridSHSG
 from .user_objects.cmds_geometry.add_grass import AddGrass
 from .user_objects.cmds_geometry.add_surface_roughness import AddSurfaceRoughness
 from .user_objects.cmds_geometry.add_surface_water import AddSurfaceWater

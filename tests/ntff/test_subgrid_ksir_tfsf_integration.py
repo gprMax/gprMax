@@ -20,21 +20,20 @@
 import h5py
 import numpy as np
 import pytest
-import pytest
 
 import gprMax
 
 
-def _base_scene():
+def _base_scene(grid_type=gprMax.SubGridHSG, *, inset=0):
     scene = gprMax.Scene()
     scene.add(gprMax.Domain(p1=(0.09, 0.09, 0.09)))
     scene.add(gprMax.Discretisation(p1=(0.003, 0.003, 0.003)))
     scene.add(gprMax.TimeWindow(time=1e-9))
     scene.add(gprMax.PMLThickness(thickness=2))
     scene.add(gprMax.OMPThreads(1))
-    subgrid = gprMax.SubGridHSG(
-        p1=(0.03, 0.03, 0.03),
-        p2=(0.06, 0.06, 0.06),
+    subgrid = grid_type(
+        p1=(0.03 + inset,) * 3,
+        p2=(0.06 - inset,) * 3,
         ratio=3,
         id="fine_grid",
     )
@@ -101,8 +100,11 @@ def test_antenna_metrics_use_subgrid_port_and_time_step(tmp_path, resistance):
         assert port_power["gain_valid"][0] == 1
 
 
-def test_tfsf_and_rcs_include_scatterer_inside_subgrid(tmp_path):
-    scene, subgrid = _base_scene()
+def _backscatter(tmp_path, grid_type, target):
+    # Keep the switched outer precursor stencil two additional cells
+    # inside the TFSF boundary. The physical target and drive are unchanged.
+    inset = 0.006 if grid_type is gprMax.SubGridSHSG else 0
+    scene, subgrid = _base_scene(grid_type, inset=inset)
     scene.add(gprMax.Waveform(wave_type="ricker", amp=1, freq=5e9, id="pulse"))
     scene.add(
         gprMax.DiscretePlaneWaveAxial(
@@ -113,13 +115,8 @@ def test_tfsf_and_rcs_include_scatterer_inside_subgrid(tmp_path):
             waveform_id="pulse",
         )
     )
-    subgrid.add(
-        gprMax.Sphere(
-            p1=(0.045, 0.045, 0.045),
-            r=0.004,
-            material_id="pec",
-        )
-    )
+    if target:
+        subgrid.add(gprMax.Sphere(p1=(0.045,) * 3, r=0.004, material_id="pec"))
     scene.add(
         gprMax.NTFFSurface(
             p1=(0.012, 0.012, 0.012),
@@ -143,7 +140,7 @@ def test_tfsf_and_rcs_include_scatterer_inside_subgrid(tmp_path):
     )
     scene.add(backscatter)
 
-    output = tmp_path / "subgrid_rcs"
+    output = tmp_path / ("sphere" if target else "empty")
     gprMax.run(
         scenes=[scene],
         n=1,
@@ -158,7 +155,22 @@ def test_tfsf_and_rcs_include_scatterer_inside_subgrid(tmp_path):
     assert rcs.shape == (1, 1)
     assert np.isfinite(rcs).all()
     assert np.all(rcs >= 0)
-    assert np.max(rcs) > 0
+    return rcs.item()
+
+
+@pytest.mark.parametrize("grid_type", [gprMax.SubGridHSG, gprMax.SubGridSHSG])
+def test_tfsf_and_rcs_include_scatterer_inside_subgrid(tmp_path, grid_type):
+    # Same 90 mm domain, 6 mm PML, source, sphere and surfaces solved
+    # without a subgrid at 1 mm (90^3, double precision). This isolates
+    # coupling error from staircasing of the four-cell-radius sphere.
+    uniform_rcs = 2.4358536592e-5  # m²
+    empty = _backscatter(tmp_path, grid_type, target=False)
+    sphere = _backscatter(tmp_path, grid_type, target=True)
+    # For this fixture require 30 dB contrast to interface scatter and
+    # less than 0.5 dB change in the uncorrected target response.
+    assert sphere > 0
+    assert empty < 1e-3 * sphere
+    assert abs(10 * np.log10(sphere / uniform_rcs)) < 0.5
 
 
 def test_ntff_surface_cannot_cut_subgrid_coupling_region(tmp_path):

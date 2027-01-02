@@ -950,7 +950,7 @@ class PMLProps(ModelUserObject):
 
 
 class SrcSteps(ModelUserObject):
-    """Move the location of all simple sources.
+    """Move simple sources on the main grid. Subgrid sources remain fixed.
 
     Args:
         p1 (tuple of three floats): (dx, dy, dz) increments, in metres, to move all
@@ -1000,7 +1000,7 @@ class SrcSteps(ModelUserObject):
 
 
 class RxSteps(ModelUserObject):
-    """Move the location of all receivers.
+    """Move public main-grid receivers. Subgrid and source-bound receivers remain fixed.
 
     Args:
         p1 (tuple of three floats): (dx, dy, dz) increments, in metres, to move all

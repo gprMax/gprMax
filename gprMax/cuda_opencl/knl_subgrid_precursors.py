@@ -119,6 +119,46 @@ gather_taps = {
     ),
 }
 
+# Last refined half-step only. Apply the bulk H curl at the same taps as
+# gather_taps, leaving the main fields, sources and boundary state untouched.
+gather_terminal_h = {
+    "args_cuda": Template(
+        """
+        __global__ void gather_terminal_h(
+            int n_a, int n_b,
+            long long base0, long long base1, long long base2, long long base3,
+            long long stride_a, long long stride_b,
+            $REAL w0, $REAL w1, $REAL w2, $REAL w3,
+            const $REAL* h, $REAL* dst,
+            const $REAL* ej, const $REAL* ek,
+            const unsigned int* ids, const $REAL* coeffs,
+            long long id_offset, int columns, int j, int k,
+            long long dj, long long dk
+        )
+        """
+    ),
+    "func": Template(
+        """
+    $CUDA_IDX
+    if (i >= n_a * n_b) return;
+    const long long offset = (i / n_b) * stride_a + (i % n_b) * stride_b;
+    const long long bases[] = {base0, base1, base2, base3};
+    const $REAL weights[] = {w0, w1, w2, w3};
+    $REAL sum = 0;
+    #pragma unroll
+    for (int t = 0; t < 4; ++t) {
+        const long long p = bases[t] + offset;
+        const $REAL* row = coeffs + (long long)ids[id_offset + p] * columns;
+        const $REAL next_h = row[0] * h[p]
+                           - row[j+1] * (ek[p+dj] - ek[p])
+                           + row[k+1] * (ej[p+dk] - ej[p]);
+        sum += weights[t] * next_h;
+    }
+    dst[i] = sum;
+    """
+    ),
+}
+
 
 # BILINEAR INTERPOLATION, MAIN GRID - SUBGRID
 #

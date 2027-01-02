@@ -23,6 +23,7 @@ import pytest
 
 import gprMax
 from gprMax.sources import TransmissionLine
+from gprMax.toolboxes.Utilities.outputfiles_merge import get_output_data, merge_files
 
 
 FINE_ITERATIONS = 60
@@ -30,9 +31,10 @@ FEED = (0.048, 0.048, 0.048)
 RECEIVER = (0.050, 0.049, 0.048)
 
 
-def _scene(*, ratio, active, use_subgrid):
+def _scene(*, ratio, active, grid_type):
     scene = gprMax.Scene()
     scene.add(gprMax.Domain(p1=(0.096, 0.096, 0.096)))
+    use_subgrid = grid_type is not None
     spacing = 0.001 * ratio if use_subgrid else 0.001
     scene.add(gprMax.Discretisation(p1=(spacing,) * 3))
     scene.add(gprMax.TimeWindow(iterations=FINE_ITERATIONS // ratio if use_subgrid else FINE_ITERATIONS))
@@ -41,7 +43,7 @@ def _scene(*, ratio, active, use_subgrid):
 
     owner = scene
     if use_subgrid:
-        owner = gprMax.SubGridHSG(
+        owner = grid_type(
             p1=(0.018, 0.018, 0.018),
             p2=(0.078, 0.078, 0.078),
             ratio=ratio,
@@ -79,9 +81,10 @@ def _scene(*, ratio, active, use_subgrid):
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("grid_type", [gprMax.SubGridHSG, gprMax.SubGridSHSG])
 @pytest.mark.parametrize("ratio", [1, 3])
 @pytest.mark.parametrize("active", [False, True], ids=["passive", "active"])
-def test_subgrid_tl_sampling_matches_uniform_fine_grid(tmp_path, monkeypatch, ratio, active):
+def test_subgrid_tl_sampling_matches_uniform_fine_grid(tmp_path, monkeypatch, ratio, active, grid_type):
     """Check real TL updates and current/voltage/field parity before IS returns.
 
     The source is 30 fine cells from each inner surface. The 60-step window
@@ -104,9 +107,12 @@ def test_subgrid_tl_sampling_matches_uniform_fine_grid(tmp_path, monkeypatch, ra
         calls.clear()
         path = tmp_path / ("subgrid" if use_subgrid else "uniform")
         gprMax.run(
-            scenes=[_scene(ratio=ratio, active=active, use_subgrid=use_subgrid)],
+            scenes=[_scene(ratio=ratio, active=active, grid_type=grid_type if use_subgrid else None)],
             outputfile=path,
             subgrid=use_subgrid,
+            # The deliberately short, broadband pulse is resolved locally.
+            # No return from the coarse exterior can reach the measured feed.
+            allow_underresolved=use_subgrid and ratio == 3,
             autotranslate=use_subgrid,
             cpu_precision="double",
             hide_progress_bars=True,
@@ -114,6 +120,15 @@ def test_subgrid_tl_sampling_matches_uniform_fine_grid(tmp_path, monkeypatch, ra
         )
         assert calls == list(range(FINE_ITERATIONS))
         paths.append(path.with_suffix(".h5"))
+        grid_path = "subgrids/fine_grid" if use_subgrid else "/"
+        merged = tmp_path / f"{path.name}_merged.h5"
+        merge_files([paths[-1]], merged)
+        voltage, dt = get_output_data(merged, 1, "Vtotal", grid_path=grid_path, trace_group="tls/tl1")
+        with h5py.File(paths[-1]) as output:
+            grid = output[grid_path]
+            assert dt == grid.attrs["dt"]
+            assert voltage.shape == (FINE_ITERATIONS, 1)
+            np.testing.assert_array_equal(voltage[:, 0], grid["tls/tl1/Vtotal"][:FINE_ITERATIONS])
 
     with h5py.File(paths[0], "r") as plain, h5py.File(paths[1], "r") as nested:
         fine = nested["subgrids/fine_grid"]
